@@ -32,6 +32,7 @@ import { GoogleGenAI } from "@google/genai";
 import { isCloudSqlConfigured } from "./src/db/index.ts";
 import {
   getMasterCheckpointMeta,
+  getOrInitCloudJwtSecret,
   listSchoolBackupsFromCloudSql,
   loadMasterCheckpoint,
   loadNormalizedRelationalState,
@@ -182,35 +183,120 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   }
 }
 
+const knownJwtSecrets = new Set<string>();
+let hasSyncedCanonicalJwtSecret = false;
+let canonicalJwtSecretPromise: Promise<string> | null = null;
+
 let runtimeJwtSecret = (() => {
   const envSecret = process.env.JWT_SECRET;
   if (envSecret && envSecret.trim().length >= 32 && envSecret !== 'fallback_secret_for_dev_only') {
-    return envSecret.trim();
+    const s = envSecret.trim();
+    knownJwtSecrets.add(s);
+    hasSyncedCanonicalJwtSecret = true;
+    return s;
   }
   const secretPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret');
   const legacySecretPath = path.join(process.cwd(), '.jwt_secret');
   try {
     if (fs.existsSync(secretPath)) {
       const stored = fs.readFileSync(secretPath, 'utf8').trim();
-      if (stored.length >= 32) return stored;
+      if (stored.length >= 32) {
+        knownJwtSecrets.add(stored);
+        return stored;
+      }
     }
     if (secretPath !== legacySecretPath && fs.existsSync(legacySecretPath)) {
       const storedLegacy = fs.readFileSync(legacySecretPath, 'utf8').trim();
       if (storedLegacy.length >= 32) {
         try { fs.writeFileSync(secretPath, storedLegacy, { mode: 0o600 }); } catch {}
+        knownJwtSecrets.add(storedLegacy);
         return storedLegacy;
       }
     }
     const generated = crypto.randomBytes(64).toString('hex');
     fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+    knownJwtSecrets.add(generated);
     return generated;
   } catch {
-    return crypto.randomBytes(64).toString('hex');
+    const generated = crypto.randomBytes(64).toString('hex');
+    knownJwtSecrets.add(generated);
+    return generated;
   }
 })();
 
 function getJwtSecret(): string {
   return runtimeJwtSecret;
+}
+
+function setCanonicalJwtSecret(nextSecret: string): void {
+  const clean = String(nextSecret || '').trim();
+  if (clean.length < 32) return;
+  if (runtimeJwtSecret && runtimeJwtSecret.length >= 32) {
+    knownJwtSecrets.add(runtimeJwtSecret);
+  }
+  knownJwtSecrets.add(clean);
+  runtimeJwtSecret = clean;
+  try {
+    const secretPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret');
+    fs.writeFileSync(secretPath, clean, { mode: 0o600 });
+  } catch {}
+  try {
+    if (typeof db !== 'undefined' && db && db.open && tableExists('super_admin_settings')) {
+      db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('system_jwt_secret', ?)").run(clean);
+    }
+  } catch {}
+}
+
+async function ensureCanonicalJwtSecretReady(): Promise<string> {
+  const envSecret = process.env.JWT_SECRET;
+  if (envSecret && envSecret.trim().length >= 32 && envSecret !== 'fallback_secret_for_dev_only') {
+    hasSyncedCanonicalJwtSecret = true;
+    return runtimeJwtSecret;
+  }
+  if (hasSyncedCanonicalJwtSecret) {
+    return runtimeJwtSecret;
+  }
+  if (canonicalJwtSecretPromise) {
+    return canonicalJwtSecretPromise;
+  }
+  canonicalJwtSecretPromise = (async () => {
+    try {
+      if (isCloudSqlConfigured()) {
+        const canonical = await getOrInitCloudJwtSecret(runtimeJwtSecret);
+        if (canonical && canonical.length >= 32) {
+          setCanonicalJwtSecret(canonical);
+          hasSyncedCanonicalJwtSecret = true;
+          return canonical;
+        }
+      }
+      syncRuntimeJwtSecretWithDb(true);
+      hasSyncedCanonicalJwtSecret = true;
+      return runtimeJwtSecret;
+    } catch {
+      return runtimeJwtSecret;
+    } finally {
+      canonicalJwtSecretPromise = null;
+    }
+  })();
+  return canonicalJwtSecretPromise;
+}
+
+function verifyJwtTokenWithFallback(token: string): { user: any | null; err: any | null } {
+  const secretsToTry = [runtimeJwtSecret, ...Array.from(knownJwtSecrets).filter((s) => s !== runtimeJwtSecret)];
+  let lastErr: any = null;
+  for (const secret of secretsToTry) {
+    try {
+      const decoded = jwt.verify(token, secret);
+      return { user: decoded, err: null };
+    } catch (err: any) {
+      lastErr = err;
+      // Expired or malformed tokens should fail immediately without trying alternate secrets
+      if (err?.name === 'TokenExpiredError' || err?.name === 'NotBeforeError') {
+        return { user: null, err };
+      }
+    }
+  }
+  return { user: null, err: lastErr || new Error('Invalid token') };
 }
 const OFFLINE_MODE = process.env.OFFLINE_MODE === 'true';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || (firebaseConfig as any)?.oAuthClientId;
@@ -1972,7 +2058,8 @@ function syncRuntimeJwtSecretWithDb(writeIfMissing = false): void {
     if (!db || !db.open || !tableExists('super_admin_settings')) return;
     const row = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'system_jwt_secret'").get() as any;
     if (row?.value && String(row.value).trim().length >= 32) {
-      runtimeJwtSecret = String(row.value).trim();
+      setCanonicalJwtSecret(String(row.value).trim());
+      hasSyncedCanonicalJwtSecret = true;
     } else if (writeIfMissing && runtimeJwtSecret && runtimeJwtSecret.length >= 32) {
       db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('system_jwt_secret', ?)").run(runtimeJwtSecret);
     }
@@ -2122,17 +2209,20 @@ async function ensureCloudSqlHydrated(): Promise<void> {
 
           ensureApprovedRequestsHaveSchools();
           syncRuntimeJwtSecretWithDb(false);
+          await ensureCanonicalJwtSecretReady().catch(() => {});
           lastSyncedPgVersion = remoteVersion;
           writeLocalPgSyncVersion(remoteVersion);
           saveLocalCheckpointSync({ allowShrink: true });
           bumpServerDataVersion();
         } else if (!hasCompletedInitialPgHydration) {
-          // Local disk cache already matched remote PG version; keep version marker in sync
+          // Local disk cache already matched remote PG version; keep version marker & JWT secret in sync
+          await ensureCanonicalJwtSecretReady().catch(() => {});
           lastSyncedPgVersion = Math.max(lastSyncedPgVersion, remoteVersion);
           writeLocalPgSyncVersion(lastSyncedPgVersion);
         }
       } else if (!hasCompletedInitialPgHydration) {
         // First initialization of Cloud SQL: seed PostgreSQL from current database state
+        await ensureCanonicalJwtSecretReady().catch(() => {});
         syncRuntimeJwtSecretWithDb(true);
         const sqlDump = generateFullSqlDump();
         const stats = getDatabaseStats();
@@ -7161,15 +7251,23 @@ async function startServer() {
     }
   }
 
-  // Database Initialization (local fast boot; Cloud SQL hydration warms in background + /api middleware)
+  // Database Initialization (canonical JWT secret + Cloud SQL hydration before accepting auth requests)
   try {
     await initializeDatabase();
   } catch (e) {
     console.error("Database initialization failed:", e);
   }
+  await Promise.race([
+    ensureCanonicalJwtSecretReady().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 4000)),
+  ]);
   const initialHydrationPromise = ensureCloudSqlHydrated().catch((e) => {
     console.warn("Background Cloud SQL hydration notice:", e?.message || e);
   });
+  await Promise.race([
+    initialHydrationPromise,
+    new Promise((resolve) => setTimeout(resolve, 3500)),
+  ]);
 
   const vitePromise = process.env.NODE_ENV !== "production"
     ? createViteServer({
@@ -7217,11 +7315,17 @@ async function startServer() {
     capturePublicOriginFromReq(req);
     const reqPath = req.path || '';
     if (reqPath !== '/health' && reqPath !== '/app-version' && reqPath !== '/offline/status') {
+      if (!hasSyncedCanonicalJwtSecret) {
+        await Promise.race([
+          ensureCanonicalJwtSecretReady().catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      }
       if (!hasCompletedInitialPgHydration) {
         await Promise.race([
           ensureCloudSqlHydrated().catch(() => {}),
           initialHydrationPromise,
-          new Promise((resolve) => setTimeout(resolve, 4000)),
+          new Promise((resolve) => setTimeout(resolve, 10000)),
         ]);
       } else if (req.method === 'GET' && Date.now() - lastPgCheckAt >= 15000) {
         void ensureCloudSqlHydrated().catch(() => {});
@@ -7387,8 +7491,8 @@ async function startServer() {
     next();
   };
 
-// Strict middleware to verify JWT without automatic bypass
-const authenticateToken = (req: any, res: any, next: any) => {
+// Strict middleware to verify JWT after canonical secret & hydration sync
+const authenticateToken = async (req: any, res: any, next: any) => {
   const authHeader = req.headers['authorization'];
   const requestedYearId = req.headers['x-academic-year-id'];
   const token = authHeader && authHeader.split(' ')[1];
@@ -7397,37 +7501,52 @@ const authenticateToken = (req: any, res: any, next: any) => {
     return res.status(401).json({ error: "Accès refusé. Veuillez vous connecter avec vos identifiants." });
   }
 
-  jwt.verify(token, getJwtSecret(), (err: any, user: any) => {
-    if (err || !user) {
-      return res.status(401).json({ error: "Session expirée ou invalide. Veuillez vous reconnecter." });
-    }
+  if (!hasSyncedCanonicalJwtSecret) {
+    await Promise.race([
+      ensureCanonicalJwtSecretReady().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  }
+  if (!hasCompletedInitialPgHydration) {
+    await Promise.race([
+      ensureCloudSqlHydrated().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+  }
 
-    const dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE id = ?").get(user.id) as any;
-    if (!dbUser) {
-      return res.status(401).json({ error: "Compte utilisateur introuvable." });
-    }
+  const { user, err } = verifyJwtTokenWithFallback(token);
+  if (err || !user) {
+    return res.status(401).json({ error: "Session expirée ou invalide. Veuillez vous reconnecter." });
+  }
 
-    if (dbUser.approuve === 0) {
-      return res.status(403).json({ error: "Ce compte n'est pas encore activé ou approuvé." });
-    }
+  let dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE id = ?").get(user.id) as any;
+  if (!dbUser && user.email) {
+    dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1").get(String(user.email)) as any;
+  }
+  if (!dbUser) {
+    return res.status(401).json({ error: "Compte utilisateur introuvable." });
+  }
 
-    req.user = {
-      ...user,
-      id: dbUser.id,
-      email: dbUser.email,
-      role: dbUser.role,
-      schoolId: dbUser.school_id
-    };
-    req.userId = dbUser.id;
-    req.schoolId = dbUser.school_id;
-    req.anneeId = requestedYearId ? parseInt(requestedYearId as string) : (getActiveYearId(req.schoolId) || 1);
+  if (dbUser.approuve === 0) {
+    return res.status(403).json({ error: "Ce compte n'est pas encore activé ou approuvé." });
+  }
 
-    if (dbUser.enseignant_id) {
-      req.user.enseignant_id = dbUser.enseignant_id;
-    }
+  req.user = {
+    ...user,
+    id: dbUser.id,
+    email: dbUser.email,
+    role: dbUser.role,
+    schoolId: dbUser.school_id
+  };
+  req.userId = dbUser.id;
+  req.schoolId = dbUser.school_id;
+  req.anneeId = requestedYearId ? parseInt(requestedYearId as string) : (getActiveYearId(req.schoolId) || 1);
 
-    return next();
-  });
+  if (dbUser.enseignant_id) {
+    req.user.enseignant_id = dbUser.enseignant_id;
+  }
+
+  return next();
 };
 
 const requireSuperAdmin = (req: any, res: any, next: any) => {
@@ -7443,9 +7562,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     
     if (token) {
       try {
-        const decoded = jwt.verify(token, getJwtSecret()) as any;
-        if (decoded && decoded.id) {
-          const dbUser = db.prepare("SELECT id, email, role, school_id, approuve FROM utilisateurs WHERE id = ?").get(decoded.id) as any;
+        const { user: decoded } = verifyJwtTokenWithFallback(token);
+        if (decoded && (decoded.id || decoded.email)) {
+          let dbUser = decoded.id
+            ? (db.prepare("SELECT id, email, role, school_id, approuve FROM utilisateurs WHERE id = ?").get(decoded.id) as any)
+            : null;
+          if (!dbUser && decoded.email) {
+            dbUser = db.prepare("SELECT id, email, role, school_id, approuve FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1").get(String(decoded.email)) as any;
+          }
           if (dbUser && dbUser.approuve !== 0) {
             (req as any).user = {
               ...decoded,
@@ -7591,10 +7715,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.get("/api/health", (req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    const pgActive = isCloudSqlConfigured();
     res.json({
       status: "ok",
-      primaryDatabase: "firebase_cloud_firestore",
-      database: isCloudSqlConfigured() ? "cloud_firestore_primary" : "cloud_firestore_and_cache",
+      primaryDatabase: pgActive ? "cloud_sql_postgresql" : "local_sqlite",
+      database: pgActive ? "Cloud SQL (PostgreSQL) — Base de données unique" : "SQLite locale",
       firestoreDatabaseId: FIRESTORE_DB_ID,
       firestoreCollections: FIRESTORE_COLLECTIONS,
       cloudSqlVersion: lastSyncedPgVersion,
@@ -23121,6 +23246,7 @@ function executeYearTransition(
       const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ? AND school_id = ?").get(user.role, user.school_id) as any;
       const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
 
+      await ensureCanonicalJwtSecretReady().catch(() => {});
       const token = jwt.sign(
         { 
           id: user.id, 
@@ -23134,7 +23260,7 @@ function executeYearTransition(
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
-        { expiresIn: '24h' }
+        { expiresIn: '7d' }
       );
 
       res.json({ 
@@ -23399,6 +23525,7 @@ function executeYearTransition(
       }
       logActivity(user.id, 'LOGIN_GOOGLE', 'USER', user.id, { email: user.email }, user.school_id);
 
+      await ensureCanonicalJwtSecretReady().catch(() => {});
       const token = jwt.sign(
         { 
           id: user.id, 
@@ -23409,7 +23536,7 @@ function executeYearTransition(
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
-        { expiresIn: '24h' }
+        { expiresIn: '7d' }
       );
 
       const userData = JSON.stringify({
@@ -23675,6 +23802,7 @@ function executeYearTransition(
     const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ? AND school_id = ?").get(user.role, user.school_id) as any;
     const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
     
+    await ensureCanonicalJwtSecretReady().catch(() => {});
     const token = jwt.sign(
       { 
         id: user.id, 
@@ -23687,7 +23815,7 @@ function executeYearTransition(
         lastSeen: new Date().toISOString() 
       },
       getJwtSecret(),
-      { expiresIn: '24h' }
+      { expiresIn: '7d' }
     );
 
     res.json({ 
@@ -23752,6 +23880,48 @@ function executeYearTransition(
     }
 
     res.json(user);
+  });
+
+  app.post("/api/auth/refresh", authenticateToken, async (req: any, res: any) => {
+    try {
+      await ensureCanonicalJwtSecretReady().catch(() => {});
+      const dbUser = db.prepare("SELECT id, nom, email, role, approuve, permissions, enseignant_id, personnel_id, eleve_id, google_id, school_id, is_test_account, is_first_login, must_change_password FROM utilisateurs WHERE id = ?").get(req.user.id) as any;
+      if (!dbUser || dbUser.approuve === 0) {
+        return res.status(401).json({ error: "Compte utilisateur introuvable ou désactivé." });
+      }
+      const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ? AND school_id = ?").get(dbUser.role, dbUser.school_id) as any;
+      const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
+      let parsedPermissions = defaultPermissions;
+      try {
+        if (dbUser.permissions) parsedPermissions = JSON.parse(dbUser.permissions);
+      } catch {}
+
+      const freshToken = jwt.sign(
+        {
+          id: dbUser.id,
+          email: dbUser.email,
+          role: dbUser.role,
+          schoolId: dbUser.school_id,
+          eleve_id: dbUser.eleve_id,
+          enseignant_id: dbUser.enseignant_id,
+          google_id: dbUser.google_id,
+          lastSeen: new Date().toISOString(),
+        },
+        getJwtSecret(),
+        { expiresIn: '7d' }
+      );
+
+      res.json({
+        success: true,
+        token: freshToken,
+        user: {
+          ...dbUser,
+          permissions: parsedPermissions,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Erreur lors du renouvellement de session." });
+    }
   });
 
   // --- AI & GOOGLE AUTH INTEGRATIONS ---
@@ -35127,8 +35297,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       res.json({
         success: true,
         cloudSyncAvailable: pgActive,
-        primaryDatabase: 'firebase_cloud_firestore',
-        provider: pgActive ? 'cloud_firestore_primary' : 'cloud_firestore',
+        primaryDatabase: pgActive ? 'cloud_sql_postgresql' : 'local_sqlite',
+        provider: pgActive ? 'cloud_sql_postgresql' : 'cloud_firestore_mirror',
         firestoreDatabaseId: FIRESTORE_DB_ID,
         firestoreCollections: FIRESTORE_COLLECTIONS,
         cloudSqlVersion: lastSyncedPgVersion,
@@ -35142,14 +35312,21 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.post("/api/super-admin/cloud-vault/reconcile", authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
-      const { vault, prioritizeRemote } = req.body || {};
+      const { vault, prioritizeRemote, forceRestore } = req.body || {};
       if (!vault || !vault.tables || typeof vault.tables !== 'object') {
         return res.status(400).json({ error: "Vault invalide." });
       }
-      let reconciled = reconcileMissingSchoolAccountsFromVault(vault, {
-        prioritizeRemote: prioritizeRemote !== false
-      });
-      reconciled += ensureApprovedRequestsHaveSchools();
+      // When Cloud SQL is active and already holds real data, prevent background browser snapshots from overwriting it
+      const stats = getDatabaseStats();
+      const allowOverwrite = Boolean(forceRestore) || !isCloudSqlConfigured() || !stats.hasRealData;
+      let reconciled = allowOverwrite
+        ? reconcileMissingSchoolAccountsFromVault(vault, {
+            prioritizeRemote: Boolean(forceRestore) && prioritizeRemote !== false
+          })
+        : 0;
+      if (allowOverwrite) {
+        reconciled += ensureApprovedRequestsHaveSchools();
+      }
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       if (reconciled > 0) {
@@ -35187,8 +35364,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       res.json({
         success: true,
         cloudSyncAvailable: pgActive,
-        primaryDatabase: 'firebase_cloud_firestore',
-        database: pgActive ? 'Firebase Cloud Firestore (Principal) & Relais Cloud SQL (PostgreSQL)' : 'Firebase Cloud Firestore (Principal)',
+        primaryDatabase: pgActive ? 'cloud_sql_postgresql' : 'local_sqlite',
+        database: pgActive ? 'Cloud SQL PostgreSQL (Base de données unique & persistante)' : 'SQLite locale',
         firestoreDatabaseId: FIRESTORE_DB_ID,
         firestoreCollections: FIRESTORE_COLLECTIONS,
         cloudSqlVersion: lastSyncedPgVersion,

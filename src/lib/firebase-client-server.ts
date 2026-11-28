@@ -1,12 +1,17 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, setDoc, getDoc } from 'firebase/firestore';
+import { getFirestore, doc } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  firestoreGetDoc as getDoc,
+  firestoreSetDoc as setDoc,
+  withFirestoreRetry,
+} from './firestoreRetry';
 
 // Client SDK initialization on the server
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
-export { doc, setDoc, getDoc };
+export { doc, setDoc, getDoc, withFirestoreRetry };
 
 export enum OperationType {
   CREATE = 'create',

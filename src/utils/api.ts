@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { handleStaticApiFallback } from './cloudFallback';
 import { observeServerHeaders, markLocalDataVersionSeen } from './appUpdater';
+import { auth } from '../lib/firebase';
 
 let rateLimitedUntil = 0;
 let lastNotifyDispatchAt = 0;
+let sessionRefreshPromise: Promise<string | null> | null = null;
+let lastSessionRefreshFailedAt = 0;
 
 export function isRateLimited(): boolean {
   return Date.now() < rateLimitedUntil;
@@ -220,8 +223,64 @@ function shouldSkipMutationBroadcast(url: string): boolean {
     url.includes('/api/school/firestore-reconcile') ||
     url.includes('/api/super-admin/notifications/mark-read') ||
     url.includes('/api/auth/login') ||
+    url.includes('/api/auth/google') ||
+    url.includes('/api/auth/refresh') ||
     url.includes('/api/auth/verify')
   );
+}
+
+export async function trySilentSessionRefresh(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (safeStorageGet('logged_out') === 'true') return null;
+  if (sessionRefreshPromise) return sessionRefreshPromise;
+  if (Date.now() - lastSessionRefreshFailedAt < 5000) return null;
+
+  sessionRefreshPromise = (async () => {
+    try {
+      const fbUser = auth?.currentUser;
+      if (!fbUser || !fbUser.emailVerified) {
+        return null;
+      }
+      const idToken = await fbUser.getIdToken(true);
+      if (!idToken) return null;
+
+      const res = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      if (!res.ok) {
+        lastSessionRefreshFailedAt = Date.now();
+        return null;
+      }
+      const data = await res.json().catch(() => null);
+      if (data?.success && typeof data?.token === 'string' && data.token.length > 10) {
+        try {
+          window.localStorage.setItem('token', data.token);
+          if (data.user) {
+            window.localStorage.setItem('user', JSON.stringify(data.user));
+          }
+          window.dispatchEvent(
+            new CustomEvent('megafixa-session-refreshed', {
+              detail: { token: data.token, user: data.user || null },
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+        return data.token as string;
+      }
+      lastSessionRefreshFailedAt = Date.now();
+      return null;
+    } catch {
+      lastSessionRefreshFailedAt = Date.now();
+      return null;
+    } finally {
+      sessionRefreshPromise = null;
+    }
+  })();
+
+  return sessionRefreshPromise;
 }
 
 const executeSingleFetch = async (
@@ -323,6 +382,27 @@ const executeSingleFetch = async (
     if (timeoutId) clearTimeout(timeoutId);
 
     const resContentType = (res.headers.get('content-type') || '').toLowerCase();
+    const isAuthCredentialEndpoint =
+      url.includes('/api/auth/login') ||
+      url.includes('/api/auth/google') ||
+      url.includes('/api/auth/register') ||
+      url.includes('/api/auth/setup-password');
+
+    if (res.status === 401 && isApiUrl && !isPublicApi && !isAuthCredentialEndpoint && retryCount === 0) {
+      const refreshedToken = await trySilentSessionRefresh();
+      if (refreshedToken) {
+        if (input instanceof Request) {
+          const retryHeaders = new Headers(input.headers);
+          retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+          return executeSingleFetch(new Request(input, { headers: retryHeaders }), init, retryCount + 1);
+        } else {
+          const retryHeaders = new Headers(init?.headers || {});
+          retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+          return executeSingleFetch(input, { ...init, headers: retryHeaders }, retryCount + 1);
+        }
+      }
+    }
+
     if (res.status === 429) {
       const cooldownMs = parseRetryAfterMs(res.headers.get('Retry-After'));
       markRateLimited(cooldownMs);

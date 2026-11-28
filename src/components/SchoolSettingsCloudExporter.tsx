@@ -333,44 +333,35 @@ export const SchoolSettingsCloudExporter: React.FC<SchoolSettingsCloudExporterPr
         const perms = await firestoreDbService.canSyncSchoolSettingsWithFirestore(schoolId);
         setCanCloudWrite(perms.canWrite);
 
-        // On first hydration after page load/refresh, prioritize Firebase Cloud Firestore:
-        // restore missing/newer school config, academic years, classes, students, grades, staff, and subjects
+        // Only hydrate from Firestore mirror automatically if the school on the server is still at default seed state
         if (!hasReconciledOnBootRef.current && perms.canRead) {
           hasReconciledOnBootRef.current = true;
-          const [currentSnapshot, remoteSnapshot, opRestore] = await Promise.all([
-            fetchCurrentSchoolSettingsSnapshot(schoolId),
-            firestoreDbService.getSchoolConfigSnapshot<SchoolSettingsExportSnapshot>(schoolId, {
-              throwOnError: false,
-            }),
-            hasServerWriteRole
-              ? firestoreDbService
-                  .restoreSchoolOperationalDomainFromFirestore(schoolId, { throwOnError: false })
-                  .catch(() => ({ restored: false }))
-              : Promise.resolve({ restored: false }),
-          ]);
+          const currentSnapshot = await fetchCurrentSchoolSettingsSnapshot(schoolId);
+          const serverNeedsInitialRestore = isDefaultSeedSchoolInfo(currentSnapshot?.schoolInfo);
+          if (hasServerWriteRole && serverNeedsInitialRestore) {
+            const [remoteSnapshot, opRestore] = await Promise.all([
+              firestoreDbService.getSchoolConfigSnapshot<SchoolSettingsExportSnapshot>(schoolId, {
+                throwOnError: false,
+              }),
+              firestoreDbService
+                .restoreSchoolOperationalDomainFromFirestore(schoolId, { throwOnError: false })
+                .catch(() => ({ restored: false })),
+            ]);
 
-          const remoteData: any = remoteSnapshot?.data;
-          const remoteSchoolInfo = remoteData?.schoolInfo || (remoteData?.nom ? remoteData : undefined);
-          const localExportTs = Number(getLocalStorageItem(`megafixa_firestore_settings_ts_${schoolId}`) || '0');
-          const remoteUpdatedMs = remoteSnapshot?.updatedAt ? Date.parse(remoteSnapshot.updatedAt) : 0;
-          const remoteIsNewer = Number.isFinite(remoteUpdatedMs) && remoteUpdatedMs > localExportTs + 1500;
-          const shouldRestoreSettings =
-            hasServerWriteRole &&
-            remoteSchoolInfo &&
-            isCustomizedSchoolInfo(remoteSchoolInfo) &&
-            (isDefaultSeedSchoolInfo(currentSnapshot?.schoolInfo) || remoteIsNewer);
-
-          let anyRestored = Boolean(opRestore?.restored);
-          if (shouldRestoreSettings) {
-            const restored = await restoreToServer(remoteSchoolInfo, false);
-            if (restored) {
-              anyRestored = true;
+            const remoteData: any = remoteSnapshot?.data;
+            const remoteSchoolInfo = remoteData?.schoolInfo || (remoteData?.nom ? remoteData : undefined);
+            let anyRestored = Boolean(opRestore?.restored);
+            if (remoteSchoolInfo && isCustomizedSchoolInfo(remoteSchoolInfo)) {
+              const restored = await restoreToServer(remoteSchoolInfo, false);
+              if (restored) {
+                anyRestored = true;
+              }
             }
-          }
-          if (anyRestored) {
-            window.dispatchEvent(new CustomEvent('app:data-updated', { detail: { source: 'firestore' } }));
-            onRestored?.();
-            setLastSavedLabel(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+            if (anyRestored) {
+              window.dispatchEvent(new CustomEvent('app:data-updated', { detail: { source: 'firestore' } }));
+              onRestored?.();
+              setLastSavedLabel(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+            }
           }
         }
 

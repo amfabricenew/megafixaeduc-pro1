@@ -2,12 +2,13 @@ import {
   auth,
   db,
   doc,
-  getDoc,
-  getDocFromServer,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  onSnapshot,
+  firestoreGetDoc,
+  firestoreGetDocFromServer,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  firestoreDeleteDoc,
+  firestoreOnSnapshotWithRetry,
+  isFirestoreRateLimitError,
   handleFirestoreError,
   testFirestoreConnection,
   OperationType,
@@ -122,8 +123,13 @@ function safeReportError(
   error: unknown,
   op: OperationType,
   path: string,
-  throwOnError = true
+  throwOnError = true,
+  allowRateLimitThrow = false
 ): void {
+  if (isFirestoreRateLimitError(error) && !(throwOnError && allowRateLimitThrow)) {
+    console.warn(`[Firestore] Rate-limited (429) on ${op} ${path}; preserving active session.`);
+    return;
+  }
   try {
     handleFirestoreError(error, op, path);
   } catch (wrapped) {
@@ -250,10 +256,16 @@ export const firestoreDbService = {
     const cleanUid = sanitizeFirestoreDocId(uid);
     const path = `${FIRESTORE_COLLECTIONS.users}/${cleanUid}`;
     try {
-      const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.users, cleanUid));
+      const snap = await firestoreGetDoc(doc(db, FIRESTORE_COLLECTIONS.users, cleanUid));
       return snap.exists() ? snap.data() : null;
     } catch (error) {
-      safeReportError(error, OperationType.GET, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.GET,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return null;
     }
   },
@@ -290,10 +302,10 @@ export const firestoreDbService = {
 
     try {
       const ref = doc(db, FIRESTORE_COLLECTIONS.users, cleanUid);
-      const existingSnap = await getDoc(ref).catch(() => null);
+      const existingSnap = await firestoreGetDoc(ref).catch(() => null);
       if (existingSnap?.exists()) {
         if (isSelfBootstrappedAdmin) {
-          await updateDoc(ref, {
+          await firestoreUpdateDoc(ref, {
             email: payload.email,
             role: payload.role,
             ...(payload.school_id !== undefined ? { school_id: payload.school_id } : {}),
@@ -301,17 +313,23 @@ export const firestoreDbService = {
             updatedAt: payload.updatedAt,
           });
         } else {
-          await updateDoc(ref, {
+          await firestoreUpdateDoc(ref, {
             ...(payload.nom ? { nom: payload.nom } : {}),
             updatedAt: payload.updatedAt,
           });
         }
       } else {
-        await setDoc(ref, payload);
+        await firestoreSetDoc(ref, payload);
       }
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? false);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? false,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -320,10 +338,16 @@ export const firestoreDbService = {
     const docId = buildSchoolDocId(schoolId);
     const path = `${FIRESTORE_COLLECTIONS.schools}/${docId}`;
     try {
-      const snap = await getDoc(doc(db, FIRESTORE_COLLECTIONS.schools, docId));
+      const snap = await firestoreGetDoc(doc(db, FIRESTORE_COLLECTIONS.schools, docId));
       return snap.exists() ? snap.data() : null;
     } catch (error) {
-      safeReportError(error, OperationType.GET, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.GET,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return null;
     }
   },
@@ -369,11 +393,11 @@ export const firestoreDbService = {
     try {
       const docRef = doc(db, FIRESTORE_COLLECTIONS.schools, docId);
       if (isSuper) {
-        await setDoc(docRef, payload, { merge: true });
+        await firestoreSetDoc(docRef, payload, { merge: true });
         return true;
       }
       // School admin can only update allowed mutable fields when the school document already exists
-      const existing = await getDoc(docRef).catch(() => null);
+      const existing = await firestoreGetDoc(docRef).catch(() => null);
       if (!existing?.exists()) return false;
       const updateFields: Record<string, any> = {
         nom: payload.nom,
@@ -383,10 +407,16 @@ export const firestoreDbService = {
       if (payload.telephone !== undefined) updateFields.telephone = payload.telephone;
       if (payload.pays !== undefined) updateFields.pays = payload.pays;
       if (payload.devise !== undefined) updateFields.devise = payload.devise;
-      await updateDoc(docRef, updateFields);
+      await firestoreUpdateDoc(docRef, updateFields);
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -394,7 +424,7 @@ export const firestoreDbService = {
   async upsertSuperAdminSetting(
     key: string,
     value: unknown,
-    options: { throwOnError?: boolean } = {}
+    options: { throwOnError?: boolean; skipIfUnchanged?: boolean } = {}
   ): Promise<boolean> {
     if (!assertSignedInAndVerified()) return false;
     const cleanKey = clampStr(String(key || '').trim(), 100);
@@ -407,32 +437,48 @@ export const firestoreDbService = {
       return false;
     }
 
+    const hashKey = `sa_setting:${cleanKey}`;
+    const digest = fastDigest(strValue);
+    if (options.skipIfUnchanged && operationalDomainHashes.get(hashKey) === digest) {
+      return true;
+    }
+
     const docId = buildSuperAdminSettingDocId(cleanKey);
     const path = `${FIRESTORE_COLLECTIONS.superAdminSettings}/${docId}`;
 
     try {
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.superAdminSettings, docId), {
+      await firestoreSetDoc(doc(db, FIRESTORE_COLLECTIONS.superAdminSettings, docId), {
         key: cleanKey,
         value: strValue,
         is_secret: false,
         updatedAt: nowIso(),
       });
+      operationalDomainHashes.set(hashKey, digest);
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
 
   async saveSuperAdminSettingsMap(
     settingsMap: Record<string, unknown>,
-    options: { throwOnError?: boolean } = {}
+    options: { throwOnError?: boolean; force?: boolean } = {}
   ): Promise<number> {
     if (!assertSignedInAndVerified() || !settingsMap) return 0;
     let saved = 0;
     for (const [k, v] of Object.entries(settingsMap)) {
       if (k.startsWith('has_') || SERVER_ONLY_SECRET_KEYS.has(k)) continue;
-      const ok = await this.upsertSuperAdminSetting(k, v, options);
+      const ok = await this.upsertSuperAdminSetting(k, v, {
+        throwOnError: options.throwOnError,
+        skipIfUnchanged: !options.force,
+      });
       if (ok) saved++;
     }
     return saved;
@@ -483,10 +529,16 @@ export const firestoreDbService = {
     }
 
     try {
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.plans, docId), payload, { merge: true });
+      await firestoreSetDoc(doc(db, FIRESTORE_COLLECTIONS.plans, docId), payload, { merge: true });
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -520,10 +572,16 @@ export const firestoreDbService = {
     }
 
     try {
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.schoolRequests, docId), payload, { merge: true });
+      await firestoreSetDoc(doc(db, FIRESTORE_COLLECTIONS.schoolRequests, docId), payload, { merge: true });
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -579,16 +637,16 @@ export const firestoreDbService = {
       let snap;
       if (options.fromServer !== false) {
         try {
-          snap = await getDocFromServer(docRef);
+          snap = await firestoreGetDocFromServer(docRef);
         } catch (serverErr: any) {
           const code = String(serverErr?.code || '');
           if (code === 'permission-denied' || code.includes('permission')) {
             throw serverErr;
           }
-          snap = await getDoc(docRef);
+          snap = await firestoreGetDoc(docRef);
         }
       } else {
-        snap = await getDoc(docRef);
+        snap = await firestoreGetDoc(docRef);
       }
 
       if (!snap.exists()) return null;
@@ -606,7 +664,13 @@ export const firestoreDbService = {
         return null;
       }
     } catch (error) {
-      safeReportError(error, OperationType.GET, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.GET,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return null;
     }
   },
@@ -625,7 +689,7 @@ export const firestoreDbService = {
     const payloadStr = sanitizeSchoolConfigPayload(configData);
 
     try {
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.settings, docId), {
+      await firestoreSetDoc(doc(db, FIRESTORE_COLLECTIONS.settings, docId), {
         school_id: numericSchoolId,
         payload: payloadStr,
         status: 'active',
@@ -633,7 +697,13 @@ export const firestoreDbService = {
       });
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -655,16 +725,16 @@ export const firestoreDbService = {
       let snap;
       if (options.fromServer !== false) {
         try {
-          snap = await getDocFromServer(docRef);
+          snap = await firestoreGetDocFromServer(docRef);
         } catch (serverErr: any) {
           const code = String(serverErr?.code || '');
           if (code === 'permission-denied' || code.includes('permission')) {
             throw serverErr;
           }
-          snap = await getDoc(docRef);
+          snap = await firestoreGetDoc(docRef);
         }
       } else {
-        snap = await getDoc(docRef);
+        snap = await firestoreGetDoc(docRef);
       }
 
       if (!snap.exists()) return null;
@@ -681,7 +751,13 @@ export const firestoreDbService = {
         return null;
       }
     } catch (error) {
-      safeReportError(error, OperationType.GET, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.GET,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return null;
     }
   },
@@ -705,14 +781,20 @@ export const firestoreDbService = {
     const payloadStr = clampStr(sanitized, 790000);
 
     try {
-      await setDoc(doc(db, FIRESTORE_COLLECTIONS.appData, docId), {
+      await firestoreSetDoc(doc(db, FIRESTORE_COLLECTIONS.appData, docId), {
         school_id: numericSchoolId,
         payload: payloadStr,
         updatedAt: nowIso(),
       });
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -735,16 +817,16 @@ export const firestoreDbService = {
       let snap;
       if (options.fromServer !== false) {
         try {
-          snap = await getDocFromServer(docRef);
+          snap = await firestoreGetDocFromServer(docRef);
         } catch (serverErr: any) {
           const code = String(serverErr?.code || '');
           if (code === 'permission-denied' || code.includes('permission')) {
             throw serverErr;
           }
-          snap = await getDoc(docRef);
+          snap = await firestoreGetDoc(docRef);
         }
       } else {
-        snap = await getDoc(docRef);
+        snap = await firestoreGetDoc(docRef);
       }
 
       if (!snap.exists()) return null;
@@ -761,7 +843,13 @@ export const firestoreDbService = {
         return null;
       }
     } catch (error) {
-      safeReportError(error, OperationType.GET, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.GET,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return null;
     }
   },
@@ -784,7 +872,7 @@ export const firestoreDbService = {
       : clampStr(JSON.stringify(sanitizeNestedConfigValue(items ?? {}, 0)), 780000);
 
     try {
-      await setDoc(doc(db, collectionName, cleanId), {
+      await firestoreSetDoc(doc(db, collectionName, cleanId), {
         school_id: numericSchoolId,
         payload: payloadStr,
         status: 'active',
@@ -792,7 +880,13 @@ export const firestoreDbService = {
       });
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.WRITE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.WRITE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -1057,10 +1151,16 @@ export const firestoreDbService = {
     const cleanId = sanitizeFirestoreDocId(docId);
     const path = `${collectionName}/${cleanId}`;
     try {
-      await deleteDoc(doc(db, collectionName, cleanId));
+      await firestoreDeleteDoc(doc(db, collectionName, cleanId));
       return true;
     } catch (error) {
-      safeReportError(error, OperationType.DELETE, path, options.throwOnError ?? true);
+      safeReportError(
+        error,
+        OperationType.DELETE,
+        path,
+        options.throwOnError ?? true,
+        options.throwOnError === true
+      );
       return false;
     }
   },
@@ -1100,10 +1200,15 @@ export const firestoreDbService = {
     } = vault.tables;
 
     for (const sc of school_info) {
-      if (await this.upsertSchoolRecord(sc, { throwOnError: options.throwOnError ?? false })) {
-        counts.schools++;
-      }
       const sid = Number(sc.id);
+      const schoolKey = `school_record:${Number.isFinite(sid) ? Math.trunc(sid) : clampStr(sc.nom, 80)}`;
+      const schoolRecordDigest = fastDigest(JSON.stringify(sc));
+      if (operationalDomainHashes.get(schoolKey) !== schoolRecordDigest) {
+        if (await this.upsertSchoolRecord(sc, { throwOnError: options.throwOnError ?? false })) {
+          operationalDomainHashes.set(schoolKey, schoolRecordDigest);
+          counts.schools++;
+        }
+      }
       if (Number.isFinite(sid) && sid > 0) {
         const snapshotPayload = {
           schemaVersion: 1,
@@ -1148,20 +1253,39 @@ export const firestoreDbService = {
     }
 
     for (const p of plans) {
+      const planDigest = fastDigest(JSON.stringify(p));
+      const pHashKey = `plan:${p.id}`;
+      if (operationalDomainHashes.get(pHashKey) === planDigest) continue;
       if (await this.upsertPlanRecord(p, { throwOnError: options.throwOnError ?? false })) {
+        operationalDomainHashes.set(pHashKey, planDigest);
         counts.plans++;
       }
     }
 
     for (const s of super_admin_settings) {
       if (!s?.key) continue;
-      if (await this.upsertSuperAdminSetting(s.key, s.value, { throwOnError: options.throwOnError ?? false })) {
+      const strVal = clampStr(typeof s.value === 'string' ? s.value : JSON.stringify(s.value ?? ''), 200000);
+      const sHashKey = `sa_setting:${clampStr(String(s.key).trim(), 100)}`;
+      const sDigest = fastDigest(strVal);
+      if (operationalDomainHashes.get(sHashKey) === sDigest) continue;
+      if (
+        await this.upsertSuperAdminSetting(s.key, s.value, {
+          throwOnError: options.throwOnError ?? false,
+          skipIfUnchanged: true,
+        })
+      ) {
         counts.settings++;
       }
     }
 
     for (const r of school_creation_requests) {
+      const reqId = r.id != null ? r.id : r.reference;
+      if (!reqId) continue;
+      const reqHashKey = `req:${buildSchoolRequestDocId(reqId)}`;
+      const reqDigest = fastDigest(JSON.stringify(r));
+      if (operationalDomainHashes.get(reqHashKey) === reqDigest) continue;
       if (await this.upsertSchoolRequestRecord(r, { throwOnError: options.throwOnError ?? false })) {
+        operationalDomainHashes.set(reqHashKey, reqDigest);
         counts.requests++;
       }
     }
@@ -1176,14 +1300,15 @@ export const firestoreDbService = {
     if (!assertSignedInAndVerified()) return () => {};
     const docId = buildSchoolDocId(schoolId);
     const path = `${FIRESTORE_COLLECTIONS.schools}/${docId}`;
-    return onSnapshot(
+    return firestoreOnSnapshotWithRetry(
       doc(db, FIRESTORE_COLLECTIONS.schools, docId),
       (snap) => {
         onData(snap.exists() ? snap.data() : null);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
+        safeReportError(error, OperationType.GET, path, false);
+      },
+      { operationName: `subscribeSchool:${docId}` }
     );
   },
 
@@ -1194,14 +1319,15 @@ export const firestoreDbService = {
     if (!assertSignedInAndVerified()) return () => {};
     const docId = buildSuperAdminSettingDocId(settingKey);
     const path = `${FIRESTORE_COLLECTIONS.superAdminSettings}/${docId}`;
-    return onSnapshot(
+    return firestoreOnSnapshotWithRetry(
       doc(db, FIRESTORE_COLLECTIONS.superAdminSettings, docId),
       (snap) => {
         onData(snap.exists() ? snap.data() : null);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
+        safeReportError(error, OperationType.GET, path, false);
+      },
+      { operationName: `subscribeSuperAdminSetting:${docId}` }
     );
   },
 };

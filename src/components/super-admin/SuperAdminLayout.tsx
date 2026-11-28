@@ -273,7 +273,7 @@ export default function SuperAdminLayout() {
       if (!active) return;
       if (fbUser?.emailVerified) {
         setCloudSyncLinked(true);
-        runCloudSync(true);
+        runCloudSync(false);
       } else if (!serverCloudActive) {
         setCloudSyncLinked(false);
       }

@@ -1,4 +1,4 @@
-import { apiFetch, isRateLimited } from '../utils/api';
+import { apiFetch, isRateLimited, trySilentSessionRefresh } from '../utils/api';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { SchoolPlanDetails } from '../utils/subscriptions';
 
@@ -211,7 +211,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             safeSet('user', serialized);
             setUser(userData);
           }
-        } else if (response.status === 401 || response.status === 403) {
+        } else if (response.status === 401) {
+          const refreshedToken = await trySilentSessionRefresh();
+          if (refreshedToken) {
+            const retryRes = await apiFetch('/api/auth/me', {
+              headers: { 'Authorization': `Bearer ${refreshedToken}` }
+            });
+            if (retryRes.ok) {
+              const userData = await retryRes.json();
+              const serialized = JSON.stringify(userData);
+              userJsonRef.current = serialized;
+              safeSet('user', serialized);
+              setUser(userData);
+              return;
+            }
+          }
+          logout();
+        } else if (response.status === 403) {
           logout();
         } else {
           console.warn(`Auth sync failed with status ${response.status}. Keeping session.`);
@@ -362,10 +378,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    const handleSessionRefreshed = (e: Event) => {
+      const custom = e as CustomEvent<{ user?: User | null }>;
+      if (custom?.detail?.user) {
+        const serialized = JSON.stringify(custom.detail.user);
+        userJsonRef.current = serialized;
+        setUser(custom.detail.user);
+      }
+    };
+
     window.addEventListener('focus', handlePermissionSync);
     window.addEventListener('school_permissions_updated', handlePermissionSync);
     window.addEventListener('school_subscription_updated', handlePermissionSync);
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('megafixa-session-refreshed', handleSessionRefreshed);
 
     return () => {
       clearInterval(interval);
@@ -373,6 +399,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('school_permissions_updated', handlePermissionSync);
       window.removeEventListener('school_subscription_updated', handlePermissionSync);
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('megafixa-session-refreshed', handleSessionRefreshed);
     };
   }, [userId]);
 

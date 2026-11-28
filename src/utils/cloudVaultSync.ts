@@ -1,4 +1,14 @@
-import { auth, db, doc, getDocFromServer, setDoc, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  doc,
+  firestoreGetDocFromServer,
+  firestoreSetDoc,
+  isFirestoreRateLimitError,
+  getFirestoreCooldownRemainingMs,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import { firestoreDbService } from '../services/firestoreDbService';
 import { apiFetch, isRateLimited, markRateLimited } from './api';
 
@@ -9,6 +19,8 @@ const FIRESTORE_CHUNK_SIZE = 650000;
 
 let syncInFlight: Promise<{ reconciled: number; pushed: boolean } | null> | null = null;
 let lastBackgroundSyncAt = 0;
+let lastPushedVaultLength = -1;
+let lastPushedVaultMetaKey = '';
 
 function isEligibleSuperAdminFirebaseSession(): boolean {
   const current = auth.currentUser;
@@ -28,7 +40,7 @@ export async function syncCloudVaultWithFirestore(options: {
   throwOnError?: boolean;
 } = {}): Promise<{ reconciled: number; pushed: boolean } | null> {
   if (syncInFlight) return syncInFlight;
-  if (!options.throwOnError && isRateLimited()) {
+  if (!options.throwOnError && (isRateLimited() || getFirestoreCooldownRemainingMs() > 0)) {
     return null;
   }
   const now = Date.now();
@@ -49,7 +61,7 @@ export async function syncCloudVaultWithFirestore(options: {
       let remoteMeta: any = null;
 
       try {
-        const snap = await getDocFromServer(vaultRef);
+        const snap = await firestoreGetDocFromServer(vaultRef);
         if (snap.exists()) {
           remoteMeta = snap.data();
           if (remoteMeta?.encoding === 'plain-chunked' && Number(remoteMeta?.chunk_count) > 0) {
@@ -58,12 +70,17 @@ export async function syncCloudVaultWithFirestore(options: {
             for (let i = 0; i < chunkCount; i++) {
               const chunkPath = `backups/school_accounts_registry_chunk_${i}`;
               try {
-                const chunkSnap = await getDocFromServer(doc(db, 'backups', `school_accounts_registry_chunk_${i}`));
+                const chunkSnap = await firestoreGetDocFromServer(
+                  doc(db, 'backups', `school_accounts_registry_chunk_${i}`)
+                );
                 if (!chunkSnap.exists() || typeof chunkSnap.data()?.data !== 'string') {
                   throw new Error(`Missing vault chunk ${i}/${chunkCount}`);
                 }
                 parts.push(chunkSnap.data().data);
               } catch (chunkErr: any) {
+                if (isFirestoreRateLimitError(chunkErr) && !options.throwOnError) {
+                  throw chunkErr;
+                }
                 handleFirestoreError(chunkErr, OperationType.GET, chunkPath);
               }
             }
@@ -76,6 +93,13 @@ export async function syncCloudVaultWithFirestore(options: {
           }
         }
       } catch (readErr: any) {
+        if (isFirestoreRateLimitError(readErr)) {
+          markRateLimited(10000);
+          if (!options.throwOnError) {
+            console.warn('[CloudVault] Firestore read rate-limited after retries; skipping cycle cleanly.');
+            return null;
+          }
+        }
         if (options.throwOnError) {
           handleFirestoreError(readErr, OperationType.GET, VAULT_DOC_PATH);
         } else {
@@ -91,7 +115,7 @@ export async function syncCloudVaultWithFirestore(options: {
       let latestVault: any = null;
       let latestStats: any = null;
 
-      if (remoteVault && remoteVault.tables) {
+      if (remoteVault && remoteVault.tables && (options.prioritizeRemote || options.throwOnError)) {
         const reconcileRes = await apiFetch('/api/super-admin/cloud-vault/reconcile', {
           method: 'POST',
           headers: {
@@ -101,6 +125,7 @@ export async function syncCloudVaultWithFirestore(options: {
           body: JSON.stringify({
             vault: remoteVault,
             prioritizeRemote: Boolean(options.prioritizeRemote),
+            forceRestore: Boolean(options.throwOnError && options.prioritizeRemote),
           })
         });
         if (reconcileRes.status === 429) {
@@ -155,6 +180,17 @@ export async function syncCloudVaultWithFirestore(options: {
       }
 
       const vaultJson = JSON.stringify(latestVault);
+      const vaultMetaKey = `${latestStats.schoolCount}:${latestStats.nonDefaultSchoolCount}:${latestStats.nonTestUserCount}:${localReqCount}:${vaultJson.slice(0, 128)}:${vaultJson.slice(-128)}`;
+      if (
+        !options.throwOnError &&
+        !options.allowShrink &&
+        !options.prioritizeRemote &&
+        vaultJson.length === lastPushedVaultLength &&
+        vaultMetaKey === lastPushedVaultMetaKey
+      ) {
+        return { reconciled, pushed: false };
+      }
+
       const nowIso = new Date().toISOString();
       const baseMeta = {
         last_updated: nowIso,
@@ -166,7 +202,7 @@ export async function syncCloudVaultWithFirestore(options: {
 
       try {
         if (new Blob([vaultJson]).size <= FIRESTORE_VAULT_BYTE_LIMIT) {
-          await setDoc(vaultRef, {
+          await firestoreSetDoc(vaultRef, {
             ...baseMeta,
             encoding: 'plain',
             chunk_count: 0,
@@ -180,28 +216,40 @@ export async function syncCloudVaultWithFirestore(options: {
           for (let i = 0; i < chunks.length; i++) {
             const chunkPath = `backups/school_accounts_registry_chunk_${i}`;
             try {
-              await setDoc(doc(db, 'backups', `school_accounts_registry_chunk_${i}`), {
+              await firestoreSetDoc(doc(db, 'backups', `school_accounts_registry_chunk_${i}`), {
                 index: i,
                 total: chunks.length,
                 data: chunks[i],
                 last_updated: nowIso
               });
             } catch (chunkWriteErr: any) {
+              if (isFirestoreRateLimitError(chunkWriteErr) && !options.throwOnError) {
+                throw chunkWriteErr;
+              }
               handleFirestoreError(chunkWriteErr, OperationType.WRITE, chunkPath);
             }
           }
-          await setDoc(vaultRef, {
+          await firestoreSetDoc(vaultRef, {
             ...baseMeta,
             encoding: 'plain-chunked',
             chunk_count: chunks.length,
             vault_json: ''
           });
         }
+        lastPushedVaultLength = vaultJson.length;
+        lastPushedVaultMetaKey = vaultMetaKey;
         await firestoreDbService
           .syncNormalizedEntitiesFromVault(latestVault, { throwOnError: false })
           .catch(() => {});
         return { reconciled, pushed: true };
       } catch (writeErr: any) {
+        if (isFirestoreRateLimitError(writeErr)) {
+          markRateLimited(10000);
+          if (!options.throwOnError) {
+            console.warn('[CloudVault] Firestore write rate-limited after retries; preserving session.');
+            return { reconciled, pushed: false };
+          }
+        }
         if (options.throwOnError) {
           handleFirestoreError(writeErr, OperationType.WRITE, VAULT_DOC_PATH);
         } else {

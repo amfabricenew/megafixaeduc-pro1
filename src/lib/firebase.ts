@@ -20,6 +20,19 @@ import {
   orderBy 
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  withFirestoreRetry,
+  firestoreGetDoc,
+  firestoreGetDocFromServer,
+  firestoreGetDocs,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  firestoreDeleteDoc,
+  firestoreOnSnapshotWithRetry,
+  isFirestoreRateLimitError,
+  isFirestoreTransientError,
+  getFirestoreCooldownRemainingMs,
+} from './firestoreRetry';
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
@@ -78,7 +91,18 @@ export {
   onSnapshot, 
   query, 
   where, 
-  orderBy 
+  orderBy,
+  withFirestoreRetry,
+  firestoreGetDoc,
+  firestoreGetDocFromServer,
+  firestoreGetDocs,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  firestoreDeleteDoc,
+  firestoreOnSnapshotWithRetry,
+  isFirestoreRateLimitError,
+  isFirestoreTransientError,
+  getFirestoreCooldownRemainingMs,
 };
 
 export enum OperationType {
@@ -140,7 +164,16 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
   connectionCheckPromise = (async () => {
     try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
+      await withFirestoreRetry(
+        () => getDocFromServer(doc(db, 'test', 'connection')),
+        {
+          maxRetries: 2,
+          baseDelayMs: 600,
+          rateLimitBaseDelayMs: 1200,
+          maxDelayMs: 5000,
+          operationName: 'testFirestoreConnection',
+        }
+      );
       return true;
     } catch (error: any) {
       const code = String(error?.code || '').toLowerCase();

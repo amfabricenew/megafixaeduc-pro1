@@ -88,6 +88,47 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
   }
 }
 
+export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<string> {
+  if (!isCloudSqlConfigured()) return fallbackSecret;
+  try {
+    const existing = await pgDb
+      .select({ value: superAdminSettings.value })
+      .from(superAdminSettings)
+      .where(eq(superAdminSettings.key, 'system_jwt_secret'))
+      .limit(1);
+
+    const existingVal = existing[0]?.value?.trim();
+    if (existingVal && existingVal.length >= 32) {
+      return existingVal;
+    }
+
+    if (fallbackSecret && fallbackSecret.trim().length >= 32) {
+      await pgDb
+        .insert(superAdminSettings)
+        .values({
+          key: 'system_jwt_secret',
+          value: fallbackSecret.trim(),
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: superAdminSettings.key });
+
+      const afterInsert = await pgDb
+        .select({ value: superAdminSettings.value })
+        .from(superAdminSettings)
+        .where(eq(superAdminSettings.key, 'system_jwt_secret'))
+        .limit(1);
+
+      const finalVal = afterInsert[0]?.value?.trim();
+      if (finalVal && finalVal.length >= 32) {
+        return finalVal;
+      }
+    }
+  } catch (error) {
+    console.warn('[Cloud SQL] JWT secret sync notice:', (error as any)?.message || error);
+  }
+  return fallbackSecret;
+}
+
 export async function loadMasterCheckpoint(): Promise<(CloudCheckpointMeta & { sqlDump: string }) | null> {
   if (!isCloudSqlConfigured()) return null;
   try {
