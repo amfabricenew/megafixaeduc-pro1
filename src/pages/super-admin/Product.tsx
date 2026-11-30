@@ -37,7 +37,6 @@ import {
   resolvePlanFeatureIds,
   isUnlimitedLimit,
 } from '../../constants/productFeatures';
-import { syncCloudVaultWithFirestore } from '../../utils/cloudVaultSync';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -176,7 +175,6 @@ export default function SuperAdminProduct() {
         toast.success("Configuration publiée et appliquée avec succès !");
         await fetchConfig();
         window.dispatchEvent(new Event('school_subscription_updated'));
-        syncCloudVaultWithFirestore({ allowShrink: true }).catch(() => {});
       } else {
         const err = await (res.ok ? settingsRes : res).json().catch(() => ({}));
         throw new Error(err.error || "Erreur de publication");

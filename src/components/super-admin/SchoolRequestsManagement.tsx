@@ -35,7 +35,6 @@ import {
 import toast from 'react-hot-toast';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { syncCloudVaultWithFirestore } from '../../utils/cloudVaultSync';
 import { apiFetch } from '../../utils/api';
 
 function cn(...inputs: ClassValue[]) {
@@ -189,7 +188,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
       setNotifyingRequest(null);
       setNoticeMotif('');
       fetchData();
-      syncCloudVaultWithFirestore().catch(() => {});
     } catch (err: any) {
       toast.error(err.message);
     } finally {
@@ -216,7 +214,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
         setResolvingComplaint(null);
         setComplaintResponse('');
         fetchData();
-        syncCloudVaultWithFirestore().catch(() => {});
       }
     } catch (err) {
       toast.error("Erreur de traitement.");
@@ -275,7 +272,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
       });
       fetchData();
       if (onSchoolApproved) onSchoolApproved();
-      syncCloudVaultWithFirestore().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || "Erreur lors de la validation");
     } finally {
@@ -307,7 +303,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
       setRejectingRequest(null);
       setRejectReason('');
       fetchData();
-      syncCloudVaultWithFirestore().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || "Erreur lors du rejet");
     } finally {
@@ -335,7 +330,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
         setDeletingRequestId(null);
         setDeleteReason('');
         fetchData();
-        syncCloudVaultWithFirestore({ allowShrink: true }).catch(() => {});
       } else {
         toast.error(data.error || "Erreur lors de la suppression.");
       }
@@ -360,7 +354,6 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
       }
       toast.success(data.message || "Demande restaurée dans les dossiers actifs.");
       fetchData();
-      syncCloudVaultWithFirestore().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || "Impossible de restaurer ce dossier.");
     } finally {

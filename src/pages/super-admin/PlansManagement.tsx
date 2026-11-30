@@ -36,7 +36,6 @@ import {
   resolvePlanFeatureIds,
   isUnlimitedLimit,
 } from '../../constants/productFeatures';
-import { syncCloudVaultWithFirestore } from '../../utils/cloudVaultSync';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -119,7 +118,6 @@ export default function PlansManagement() {
         toast.success(nextStatus ? `Offre « ${plan.name} » activée` : `Offre « ${plan.name} » désactivée`);
         setPlans(prev => prev.map(p => p.id === plan.id ? { ...p, is_active: nextStatus } : p));
         window.dispatchEvent(new Event('school_subscription_updated'));
-        syncCloudVaultWithFirestore().catch(() => {});
       } else {
         toast.error("Erreur lors de la mise à jour du statut");
       }
@@ -163,7 +161,6 @@ export default function PlansManagement() {
         );
         fetchPlans();
         window.dispatchEvent(new Event('school_subscription_updated'));
-        syncCloudVaultWithFirestore().catch(() => {});
       } else {
         toast.error("Erreur lors de la mise à jour des fonctionnalités");
       }
@@ -194,7 +191,6 @@ export default function PlansManagement() {
         setIsAdding(false);
         fetchPlans();
         window.dispatchEvent(new Event('school_subscription_updated'));
-        syncCloudVaultWithFirestore().catch(() => {});
       } else {
         toast.error("Erreur lors de l'enregistrement de la formule");
       }
@@ -218,7 +214,6 @@ export default function PlansManagement() {
         setPlans(prev => prev.filter(p => p.id !== planToDelete.id));
         setPlanToDelete(null);
         window.dispatchEvent(new Event('school_subscription_updated'));
-        syncCloudVaultWithFirestore({ allowShrink: true }).catch(() => {});
       } else {
         toast.error("Impossible de supprimer cette formule");
       }

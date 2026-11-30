@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { auth } from '../lib/firebase';
-import { FIRESTORE_STORAGE_CONFIG } from '../lib/firestoreSchema';
 import { firestoreDbService } from '../services/firestoreDbService';
 
 export type FirestoreConnectionState = 'checking' | 'connected' | 'offline';
@@ -19,21 +18,9 @@ const FirebaseContext = createContext<FirebaseContextValue | undefined>(undefine
 export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [firestoreStatus, setFirestoreStatus] = useState<FirestoreConnectionState>('checking');
 
   useEffect(() => {
     let active = true;
-
-    firestoreDbService
-      .verifyConnection()
-      .then((ok) => {
-        if (active) {
-          setFirestoreStatus(ok ? 'connected' : 'offline');
-        }
-      })
-      .catch(() => {
-        if (active) setFirestoreStatus('offline');
-      });
 
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!active) return;
@@ -52,8 +39,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       value={{
         firebaseReady,
         firebaseUser,
-        firestoreStatus,
-        firestoreDatabaseId: FIRESTORE_STORAGE_CONFIG.databaseId,
+        firestoreStatus: 'offline',
+        firestoreDatabaseId: 'postgresql',
         firestoreDbService,
       }}
     >

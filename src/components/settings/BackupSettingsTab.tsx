@@ -23,9 +23,6 @@ import {
   Check,
 } from 'lucide-react';
 import { BackupConfig, BackupSnapshot } from '../../types';
-import { useFirebase } from '../../contexts/FirebaseContext';
-import { firestoreDbService } from '../../services/firestoreDbService';
-import { exportSchoolSettingsToFirestore } from '../SchoolSettingsCloudExporter';
 
 function formatBackupDate(value?: string | null): string {
   if (!value) return 'Automatique en cours';
@@ -39,8 +36,7 @@ function formatBackupDate(value?: string | null): string {
 
 export default function BackupSettingsTab() {
   const confirm = useConfirm();
-  const { firestoreStatus, firestoreDatabaseId } = useFirebase();
-  const [syncingFirebase, setSyncingFirebase] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
 
   const [config, setConfig] = useState<BackupConfig>({
     school_id: 1,
@@ -56,7 +52,7 @@ export default function BackupSettingsTab() {
     include_audit_logs: 1,
     encryption_enabled: 0,
     storage_location: 'cloud',
-    cloud_provider: 'firestore_snapshot',
+    cloud_provider: 'postgresql',
     cloud_endpoint: '',
     cloud_api_key: '',
     notification_email: '',
@@ -311,17 +307,10 @@ export default function BackupSettingsTab() {
             <span className="p-2 bg-indigo-500/20 text-indigo-400 rounded-xl border border-indigo-500/30">
               <Database className="w-5 h-5" />
             </span>
-            <h2 className="text-xl font-bold tracking-tight">Base Principale Firebase Cloud Firestore & Sauvegardes</h2>
-            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
-              firestoreStatus === 'connected'
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
-            }`}>
-              {firestoreStatus === 'connected' ? 'Firebase Connecté (Prioritaire)' : 'Relais Hors-Ligne Prêt'}
-            </span>
+            <h2 className="text-xl font-bold tracking-tight">Centre de Sauvegardes & Restauration</h2>
           </div>
           <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Firebase Cloud Firestore ({firestoreDatabaseId}) est priorisé comme base de données principale pour vos paramètres, classes, élèves, notes et utilisateurs, avec réplication automatique de continuité vers le relais SQL.
+            Vos paramètres, classes, élèves, notes, paiements et utilisateurs sont sauvegardés automatiquement et conservés de manière permanente sur le serveur.
           </p>
         </div>
 
@@ -348,35 +337,37 @@ export default function BackupSettingsTab() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            disabled={syncingFirebase}
+            disabled={creatingBackup}
             onClick={async () => {
-              if (syncingFirebase) return;
-              setSyncingFirebase(true);
+              if (creatingBackup) return;
+              setCreatingBackup(true);
               try {
-                const schoolId = Number(config?.school_id) || 1;
-                const [fbConnected, settingsRes, domainRes] = await Promise.all([
-                  firestoreDbService.verifyConnection(),
-                  exportSchoolSettingsToFirestore(schoolId, { force: true, throwOnError: false }),
-                  firestoreDbService.syncSchoolOperationalDomainToFirestore(schoolId, { force: true, throwOnError: false }),
-                  apiFetch('/api/backups/cloud-sync-test', { method: 'POST' }).catch(() => null),
-                ]);
-                if (fbConnected && (settingsRes.exported || domainRes.syncedSlices > 0)) {
-                  toast.success('Synchronisation Firebase Cloud Firestore réussie !');
-                } else if (fbConnected) {
-                  toast.success('Connexion Firebase Cloud Firestore active (prioritaire).');
+                const res = await apiFetch('/api/backups/create', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    backup_type: 'full',
+                    format: 'sql',
+                    label: `Sauvegarde manuelle (${new Date().toLocaleDateString('fr-FR')})`
+                  })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data?.success) {
+                  toast.success('Sauvegarde complète créée et archivée avec succès !');
+                  fetchData();
                 } else {
-                  toast.error('Firebase Cloud Firestore hors ligne : relais local actif.');
+                  toast.error(data?.error || 'Impossible de créer la sauvegarde.');
                 }
               } catch (err: any) {
-                toast.error(err?.message || 'Erreur lors de la synchronisation Firebase.');
+                toast.error(err?.message || 'Erreur lors de la création de la sauvegarde.');
               } finally {
-                setSyncingFirebase(false);
+                setCreatingBackup(false);
               }
             }}
             className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition-all disabled:opacity-50"
           >
-            <RefreshCw className={`w-4 h-4 ${syncingFirebase ? 'animate-spin' : ''}`} />
-            <span>{syncingFirebase ? 'Synchronisation Firebase...' : 'Synchroniser Firebase maintenant'}</span>
+            <RefreshCw className={`w-4 h-4 ${creatingBackup ? 'animate-spin' : ''}`} />
+            <span>{creatingBackup ? 'Sauvegarde en cours...' : 'Créer une sauvegarde maintenant'}</span>
           </button>
 
           <button
@@ -505,9 +496,9 @@ export default function BackupSettingsTab() {
                 onChange={e => setConfig({ ...config, storage_location: e.target.value as any })}
                 className="w-full p-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-medium"
               >
-                <option value="cloud">Firebase Cloud Firestore (Base Principale)</option>
-                <option value="local_and_cloud">Hybride (Firebase Cloud Firestore + Relais Local)</option>
-                <option value="local">Serveur Local Uniquement</option>
+                <option value="cloud">Serveur Cloud Principal</option>
+                <option value="local_and_cloud">Hybride (Serveur Cloud + Archive Locale)</option>
+                <option value="local">Archive Locale Uniquement</option>
               </select>
             </div>
           </div>

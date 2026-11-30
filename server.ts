@@ -3,7 +3,7 @@ process.env.DISABLE_HMR = 'true';
 import express from "express";
 console.log("[SERVER] server.ts is loading...");
 
-// Mode Hors-Ligne configurable (l'application fonctionne de manière autonome en local avec réplication cloud Firestore)
+// Architecture PostgreSQL (Cloud SQL) — Base de données principale et unique
 export const STRICT_OFFLINE_MODE = false;
 
 import helmet from "helmet";
@@ -42,7 +42,6 @@ import {
 } from "./src/db/cloudPersistence.ts";
 import { getOrCreateUser } from "./src/db/users.ts";
 import firebaseConfig from "./firebase-applet-config.json";
-import { FIRESTORE_STORAGE_CONFIG, FIRESTORE_COLLECTIONS } from "./src/lib/firestoreSchema.ts";
 import { 
   STANDARDIZED_SUBJECTS_CATALOG, 
   SUBJECT_CATEGORIES,
@@ -109,7 +108,6 @@ if (FEDAPAY_SK && FedaPay && typeof (FedaPay as any).setApiKey === 'function') {
 const currentFilename = typeof __filename !== 'undefined' ? __filename : '';
 const currentDirname = typeof __dirname !== 'undefined' ? __dirname : (currentFilename ? path.dirname(currentFilename) : process.cwd());
 
-const FIRESTORE_DB_ID = process.env.FIRESTORE_DATABASE_ID || FIRESTORE_STORAGE_CONFIG.databaseId;
 const PERSISTENT_DATA_DIR = process.env.PERSISTENT_DATA_DIR
   ? path.resolve(process.env.PERSISTENT_DATA_DIR)
   : process.cwd();
@@ -4713,7 +4711,7 @@ db.exec(`
     include_audit_logs INTEGER DEFAULT 1,
     encryption_enabled INTEGER DEFAULT 0,
     storage_location TEXT DEFAULT 'local_and_cloud', -- 'local', 'cloud', 'local_and_cloud'
-    cloud_provider TEXT DEFAULT 'firestore_snapshot', -- 'firestore_snapshot', 'cloud_storage', 's3', 'webhook'
+    cloud_provider TEXT DEFAULT 'postgresql', -- 'postgresql', 'cloud_storage', 's3', 'webhook'
     cloud_endpoint TEXT DEFAULT '',
     cloud_api_key TEXT DEFAULT '',
     notification_email TEXT DEFAULT '',
@@ -7340,10 +7338,12 @@ async function startServer() {
       const urlLower = url.toLowerCase();
       const skipPaths = [
         '/api/auth/login',
+        '/api/auth/refresh',
         '/api/auth/verify',
         '/api/auth/google',
         '/api/backups/cloud-sync-test',
         '/api/super-admin/cloud-vault/reconcile',
+        '/api/school/firestore-reconcile',
         '/api/ai/',
         '/api/super-admin/test-',
         '/api/email/test',
@@ -7388,7 +7388,7 @@ async function startServer() {
           const bgCheckpoint = saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: true }).catch(() => false);
           await Promise.race([
             bgCheckpoint,
-            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+            new Promise<void>((resolve) => setTimeout(resolve, 4500)),
           ]);
         };
 
@@ -7682,7 +7682,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   // API Routes
   app.use((req, res, next) => {
-    res.setHeader("X-App-Mode", isCloudSqlConfigured() ? "Firebase-Firestore-Primary-CloudSQL-Relay" : "Firebase-Firestore-Primary");
+    res.setHeader("X-App-Mode", isCloudSqlConfigured() ? "PostgreSQL-Primary" : "Local-SQLite");
     next();
   });
 
@@ -7691,14 +7691,12 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     res.json({
       strict_offline: false,
       internet_forbidden: false,
-      primaryDatabase: "cloud_firestore",
-      database: usingCloudSql ? "Firebase Cloud Firestore (Principal) & Relais Cloud SQL (PostgreSQL)" : "Firebase Cloud Firestore (Principal)",
-      firestoreDatabaseId: FIRESTORE_DB_ID,
-      firestoreCollections: FIRESTORE_COLLECTIONS,
-      mode: usingCloudSql ? "Firebase Cloud Firestore Prioritaire (+ Relais Cloud SQL)" : "Firebase Cloud Firestore Prioritaire (+ Cache hors-ligne)",
+      primaryDatabase: usingCloudSql ? "cloud_sql_postgresql" : "local_sqlite",
+      database: usingCloudSql ? "PostgreSQL (Cloud SQL) — Base de données principale et unique" : "SQLite locale",
+      mode: usingCloudSql ? "PostgreSQL (Cloud SQL) Principal" : "SQLite locale",
       message: usingCloudSql
-        ? "Firebase Cloud Firestore est actif comme base de données principale avec relais automatique Cloud SQL (PostgreSQL)."
-        : "Firebase Cloud Firestore est actif comme base de données principale avec cache local de continuité."
+        ? "PostgreSQL (Cloud SQL) est actif comme base de données principale et unique de l'application."
+        : "Mode local SQLite actif (variables PostgreSQL non configurées)."
     });
   });
 
@@ -7719,9 +7717,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     res.json({
       status: "ok",
       primaryDatabase: pgActive ? "cloud_sql_postgresql" : "local_sqlite",
-      database: pgActive ? "Cloud SQL (PostgreSQL) — Base de données unique" : "SQLite locale",
-      firestoreDatabaseId: FIRESTORE_DB_ID,
-      firestoreCollections: FIRESTORE_COLLECTIONS,
+      database: pgActive ? "PostgreSQL (Cloud SQL) — Base de données unique" : "SQLite locale",
       cloudSqlVersion: lastSyncedPgVersion,
       hydrated: hasCompletedInitialPgHydration,
       buildId: APP_BUILD_ID,
@@ -9739,10 +9735,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         status: stats.integrity === 'ok' ? "healthy" : "degraded",
         stats,
         cloudStorage: {
-          provider: FIRESTORE_STORAGE_CONFIG.storageProvider,
-          firestoreProjectId: FIRESTORE_STORAGE_CONFIG.projectId,
-          firestoreDatabaseId: FIRESTORE_DB_ID,
-          collections: FIRESTORE_COLLECTIONS
+          provider: isCloudSqlConfigured() ? 'cloud_sql_postgresql' : 'local_sqlite',
+          cloudSqlVersion: lastSyncedPgVersion,
+          hydrated: hasCompletedInitialPgHydration
         }
       });
     } catch (error: any) {
@@ -30005,7 +30000,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           include_users, include_students, include_grades, include_financials,
           include_documents, include_audit_logs, encryption_enabled, storage_location,
           cloud_provider, notification_email, notify_on_success, notify_on_failure
-        ) VALUES (?, 1, 'daily', '02:00', 14, 1, 1, 1, 1, 1, 1, 0, 'local_and_cloud', 'firestore_snapshot', '', 0, 1)
+        ) VALUES (?, 1, 'daily', '02:00', 14, 1, 1, 1, 1, 1, 1, 0, 'local_and_cloud', 'postgresql', '', 0, 1)
       `).run(schoolId);
       conf = db.prepare("SELECT * FROM backup_configurations WHERE school_id = ?").get(schoolId) as any;
     }
@@ -30441,7 +30436,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         include_audit_logs !== undefined ? (include_audit_logs ? 1 : 0) : 1,
         encryption_enabled !== undefined ? (encryption_enabled ? 1 : 0) : 0,
         storage_location || 'local_and_cloud',
-        cloud_provider || 'firestore_snapshot',
+        cloud_provider || 'postgresql',
         cloud_endpoint || '',
         cloud_api_key || '',
         notification_email || '',
@@ -30982,16 +30977,15 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       const latencyMs = Math.max(1, Date.now() - startedAt);
       res.json({
-        success: true,
-        provider: 'firebase_cloud_firestore_primary',
-        firestoreDatabaseId: FIRESTORE_DB_ID,
-        status: 'online',
+        success: pgConfigured ? pgOk : false,
+        provider: pgConfigured ? 'cloud_sql_postgresql' : 'local_sqlite',
+        status: pgConfigured && pgOk ? 'online' : 'degraded',
         latency_ms: latencyMs,
-        cloudSqlRelayActive: pgOk,
+        cloudSqlActive: pgConfigured && pgOk,
         cloudSqlVersion: lastSyncedPgVersion,
-        message: pgOk
-          ? `Firebase Cloud Firestore actif (principal) + relais Cloud SQL opérationnel (v${lastSyncedPgVersion}).`
-          : "Firebase Cloud Firestore configuré comme base de données principale."
+        message: pgConfigured && pgOk
+          ? `PostgreSQL (Cloud SQL) connecté et synchronisé (v${lastSyncedPgVersion}).`
+          : "Impossible de joindre PostgreSQL (Cloud SQL)."
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -35019,6 +35013,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!isUserAdminOrFonde(req.user?.role)) {
         return res.status(403).json({ error: "Accès réservé à l'administrateur de l'établissement." });
       }
+      if (isCloudSqlConfigured()) {
+        return res.json({
+          success: true,
+          restored: false,
+          skipped: true,
+          reason: "postgresql_primary_authoritative"
+        });
+      }
       const schoolId = Number(req.schoolId || 1);
       if (!schoolId) return res.status(400).json({ error: "Identifiant école requis." });
 
@@ -35288,7 +35290,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
-  // Cloud Vault & Firebase Primary Sync Status
+  // Cloud Vault & PostgreSQL Primary Sync Status
   app.get("/api/super-admin/cloud-vault", authenticateToken, requireSuperAdmin, (_req, res) => {
     try {
       const vault = buildSchoolAccountsVault();
@@ -35298,9 +35300,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         success: true,
         cloudSyncAvailable: pgActive,
         primaryDatabase: pgActive ? 'cloud_sql_postgresql' : 'local_sqlite',
-        provider: pgActive ? 'cloud_sql_postgresql' : 'cloud_firestore_mirror',
-        firestoreDatabaseId: FIRESTORE_DB_ID,
-        firestoreCollections: FIRESTORE_COLLECTIONS,
+        provider: pgActive ? 'cloud_sql_postgresql' : 'local_sqlite',
         cloudSqlVersion: lastSyncedPgVersion,
         stats,
         vault
@@ -35338,7 +35338,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         const bgReconcileSave = saveCheckpoint('cloud_vault_reconcile').catch(() => false);
         await Promise.race([
           bgReconcileSave,
-          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          new Promise<void>((resolve) => setTimeout(resolve, 4500)),
         ]);
       }
       res.json({
@@ -35365,9 +35365,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         success: true,
         cloudSyncAvailable: pgActive,
         primaryDatabase: pgActive ? 'cloud_sql_postgresql' : 'local_sqlite',
-        database: pgActive ? 'Cloud SQL PostgreSQL (Base de données unique & persistante)' : 'SQLite locale',
-        firestoreDatabaseId: FIRESTORE_DB_ID,
-        firestoreCollections: FIRESTORE_COLLECTIONS,
+        database: pgActive ? 'PostgreSQL (Cloud SQL) — Base de données unique & persistante' : 'SQLite locale',
         cloudSqlVersion: lastSyncedPgVersion,
         localBackupExists,
         vaultExists,

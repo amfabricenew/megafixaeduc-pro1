@@ -21,7 +21,6 @@ import {
   Bell,
   Search,
   User as UserIcon,
-  Globe,
   Mail,
   Lock,
   History,
@@ -38,9 +37,6 @@ import { useAuth } from '../../contexts/AuthContext';
 import { toggleAIAssistant } from '../AIAssistantWidget';
 import logo from '../../LOGO_MEGFIXAEDEUC_PRO.png';
 import { LanguageSelector } from '../LanguageSelector';
-import { onAuthStateChanged, signInWithPopup } from 'firebase/auth';
-import { auth, googleProvider } from '../../lib/firebase';
-import { syncCloudVaultWithFirestore } from '../../utils/cloudVaultSync';
 import { apiFetch, isRateLimited, markRateLimited } from '../../utils/api';
 
 function cn(...inputs: ClassValue[]) {
@@ -247,124 +243,6 @@ export default function SuperAdminLayout() {
     }, 45000);
     return () => clearInterval(interval);
   }, [fetchNotifications]);
-
-  const [cloudSyncLinked, setCloudSyncLinked] = React.useState<boolean | null>(null);
-  const [cloudSyncBusy, setCloudSyncBusy] = React.useState(false);
-
-  // Mirror and reconcile persisted requests/accounts vault with Firestore when Super Admin has an active Firebase session
-  React.useEffect(() => {
-    if (user?.role !== 'super_admin') return;
-    let active = true;
-    let serverCloudActive = false;
-
-    const runCloudSync = (prioritizeRemote = false) => {
-      syncCloudVaultWithFirestore({ prioritizeRemote })
-        .then((res) => {
-          if (!active || !res) return;
-          if (res.reconciled > 0) {
-            fetchNotifications();
-            window.dispatchEvent(new CustomEvent('megafixa-cloud-reconciled', { detail: res }));
-          }
-        })
-        .catch(() => {});
-    };
-
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      if (!active) return;
-      if (fbUser?.emailVerified) {
-        setCloudSyncLinked(true);
-        runCloudSync(false);
-      } else if (!serverCloudActive) {
-        setCloudSyncLinked(false);
-      }
-    });
-
-    const intervalId = window.setInterval(() => {
-      if (!active) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      runCloudSync(false);
-    }, 60_000);
-
-    let mutationSyncTimer: number | null = null;
-    const handleMutationEvent = () => {
-      if (!active || isRateLimited()) return;
-      if (mutationSyncTimer !== null) {
-        window.clearTimeout(mutationSyncTimer);
-      }
-      mutationSyncTimer = window.setTimeout(() => {
-        mutationSyncTimer = null;
-        if (active && !isRateLimited()) runCloudSync(false);
-      }, 6000);
-    };
-    const handleVisibilityOrHide = () => {
-      if (!active || isRateLimited()) return;
-      if (document.visibilityState === 'hidden') {
-        runCloudSync(false);
-      }
-    };
-
-    window.addEventListener('app:data-updated', handleMutationEvent);
-    window.addEventListener('schoolInfoChanged', handleMutationEvent);
-    document.addEventListener('visibilitychange', handleVisibilityOrHide);
-    window.addEventListener('pagehide', handleMutationEvent);
-
-    const token = localStorage.getItem('token');
-    if (token && !isRateLimited()) {
-      apiFetch('/api/super-admin/persistence-status', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-        .then(r => (r.ok ? r.json() : null))
-        .then(st => {
-          if (active && st?.cloudSyncAvailable) {
-            serverCloudActive = true;
-            setCloudSyncLinked(true);
-          }
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      active = false;
-      if (mutationSyncTimer !== null) {
-        window.clearTimeout(mutationSyncTimer);
-      }
-      window.clearInterval(intervalId);
-      window.removeEventListener('app:data-updated', handleMutationEvent);
-      window.removeEventListener('schoolInfoChanged', handleMutationEvent);
-      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
-      window.removeEventListener('pagehide', handleMutationEvent);
-      unsubscribe();
-    };
-  }, [user?.role, fetchNotifications]);
-
-  const handleLinkCloudVault = async () => {
-    if (cloudSyncBusy) return;
-    setCloudSyncBusy(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-      const res = await syncCloudVaultWithFirestore({ prioritizeRemote: true, throwOnError: true });
-      if (!res) {
-        setCloudSyncLinked(false);
-        toast.error('Utilisez un compte Google Super Admin vérifié pour lier le Cloud Vault.');
-        return;
-      }
-      setCloudSyncLinked(true);
-      toast.success(
-        res.pushed || res.reconciled > 0
-          ? 'Sauvegarde Cloud Vault synchronisée avec succès !'
-          : 'Session Cloud Vault liée (données déjà à jour).'
-      );
-      if (res.reconciled > 0) {
-        fetchNotifications();
-        window.dispatchEvent(new CustomEvent('megafixa-cloud-reconciled', { detail: res }));
-      }
-    } catch (e: any) {
-      toast.error(e?.message || 'Connexion Cloud annulée');
-    } finally {
-      setCloudSyncBusy(false);
-    }
-  };
 
   const markNotificationsAsRead = async (id?: number) => {
     try {
@@ -585,18 +463,6 @@ export default function SuperAdminLayout() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-            {cloudSyncLinked === false && (
-              <button
-                type="button"
-                onClick={handleLinkCloudVault}
-                disabled={cloudSyncBusy}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition-colors"
-                title="Lier le Cloud Vault Firestore pour garantir la réplication cloud"
-              >
-                <Globe size={13} className="text-amber-600" />
-                <span>{cloudSyncBusy ? 'Sync...' : 'Activer Cloud Vault'}</span>
-              </button>
-            )}
             {/* Real-time Notification Dropdown */}
             <div className="relative">
               <button 

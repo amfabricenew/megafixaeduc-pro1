@@ -73,7 +73,6 @@ import SubscriptionGatedView from './SubscriptionGatedView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { LanguageSelector } from './LanguageSelector';
-import { SchoolSettingsCloudExporter } from './SchoolSettingsCloudExporter';
 import SchoolOnboardingReminders from './SchoolOnboardingReminders';
 
 
@@ -962,8 +961,6 @@ export default function Layout() {
           </div>
         </div>
       )}
-
-      <SchoolSettingsCloudExporter mode="headless" />
     </div>
   );
 }

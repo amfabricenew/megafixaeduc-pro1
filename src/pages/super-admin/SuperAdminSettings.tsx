@@ -32,8 +32,6 @@ import {
   MessageCircle
 } from 'lucide-react';
 import SchoolMessagingModal from '../../components/super-admin/SchoolMessagingModal';
-import { syncCloudVaultWithFirestore } from '../../utils/cloudVaultSync';
-import { firestoreDbService } from '../../services/firestoreDbService';
 import { apiFetch } from '../../utils/api';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -299,7 +297,6 @@ export default function SuperAdminSettings() {
         } else {
           await fetchSettings();
         }
-        firestoreDbService.saveSuperAdminSettingsMap(payload, { throwOnError: false }).catch(() => {});
       } else {
         const errData = await response.json().catch(() => null);
         toast.error(errData?.error || `Erreur lors de l'enregistrement (${response.status})`);

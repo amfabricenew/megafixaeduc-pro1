@@ -1,2 +1,1 @@
-export { auth, db } from './lib/firebase';
-
+export { auth } from './lib/firebase';

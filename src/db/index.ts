@@ -23,7 +23,7 @@ export const createPool = () => {
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
       max: 10,
-      connectionTimeoutMillis: 8000,
+      connectionTimeoutMillis: 15000,
       idleTimeoutMillis: 30000,
       statement_timeout: 12000,
     });
@@ -38,3 +38,4 @@ export const createPool = () => {
 const pool = createPool();
 
 export const pgDb = drizzle(pool, { schema });
+export const db = pgDb;

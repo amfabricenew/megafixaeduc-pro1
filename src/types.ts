@@ -164,7 +164,7 @@ export interface BackupConfig {
   include_audit_logs: number;
   encryption_enabled: number;
   storage_location: 'local' | 'cloud' | 'local_and_cloud';
-  cloud_provider: 'firestore_snapshot' | 'cloud_storage' | 's3' | 'webhook';
+  cloud_provider: 'postgresql' | 'firestore_snapshot' | 'cloud_storage' | 's3' | 'webhook';
   cloud_endpoint?: string;
   cloud_api_key?: string;
   notification_email?: string;
