@@ -87,13 +87,16 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       },
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
+        let lastSwCheck = 0;
         const triggerSwCheck = () => {
+          const now = Date.now();
+          if (now - lastSwCheck < 120000) return;
           if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            lastSwCheck = now;
             registration.update().catch(() => {});
           }
         };
-        window.setInterval(triggerSwCheck, 60000);
-        window.addEventListener('focus', triggerSwCheck);
+        window.setInterval(triggerSwCheck, 300000);
       },
       onOfflineReady() {
         console.log('[PWA] MégafixaEduc disponible hors-ligne.');

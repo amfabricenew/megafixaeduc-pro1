@@ -241,23 +241,24 @@ export default function LandingPage() {
 
       {/* Navigation Header */}
       <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200/80 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-20">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between gap-2 h-16 sm:h-20">
             {/* Logo */}
-            <div className="flex items-center gap-3 cursor-pointer" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
+            <div className="flex items-center gap-2 sm:gap-3 cursor-pointer min-w-0" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
               <img 
                 src={logoOfficial} 
                 alt="MégafixaEduc Pro Logo" 
-                className="h-11 w-auto object-contain drop-shadow-sm" 
+                className="h-8 sm:h-11 w-auto object-contain drop-shadow-sm shrink-0" 
                 onError={(e) => {
                   (e.target as HTMLImageElement).src = '/LOGO_MEGFIXAEDEUC_PRO.png';
                 }}
               />
-              <div>
-                <span className="text-xl md:text-2xl font-black tracking-tight text-slate-900 block leading-tight">
-                  Mégafixa<span className="text-primary-600">Educ</span> <span className="text-xs bg-primary-100 text-primary-800 font-bold px-2 py-0.5 rounded-full uppercase ml-1">Pro</span>
+              <div className="min-w-0">
+                <span className="text-[15px] sm:text-xl md:text-2xl font-black tracking-tight text-slate-900 flex items-center leading-tight whitespace-nowrap">
+                  <span>Mégafixa<span className="text-primary-600">Educ</span></span>
+                  <span className="hidden min-[390px]:inline-block text-[10px] sm:text-xs bg-primary-100 text-primary-800 font-bold px-1.5 sm:px-2 py-0.5 rounded-full uppercase ml-1.5 shrink-0">Pro</span>
                 </span>
-                <span className="text-[10px] text-slate-500 font-medium block">Solution Intégrée de Gestion Scolaire</span>
+                <span className="hidden sm:block text-[10px] text-slate-500 font-medium truncate">Solution Intégrée de Gestion Scolaire</span>
               </div>
             </div>
 
@@ -331,30 +332,33 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* Mobile Hamburger Button */}
-            <div className="flex md:hidden items-center gap-2">
-              <LanguageSelector variant="dropdown" />
+            {/* Mobile Header Actions & Hamburger Button */}
+            <div className="flex md:hidden items-center gap-1.5 sm:gap-2 shrink-0">
+              <LanguageSelector
+                variant="dropdown"
+                className="[&>button]:h-9 [&>button]:px-2 sm:[&>button]:px-3 [&>button]:py-0 [&>button]:gap-1 [&>button]:rounded-xl [&>button>span]:hidden sm:[&>button>span]:inline"
+              />
               {user ? (
                 <Link
                   to={user.role === 'super_admin' ? "/super-admin" : "/accueil"}
-                  className="px-3 py-1.5 text-xs font-bold text-white bg-primary-600 rounded-lg shadow-sm flex items-center gap-1"
+                  className="h-9 px-2.5 sm:px-3.5 text-[11px] sm:text-xs font-bold text-white bg-primary-600 hover:bg-primary-700 rounded-xl shadow-sm flex items-center justify-center whitespace-nowrap shrink-0 transition-colors"
                 >
                   {t("Mon Espace")}
                 </Link>
               ) : (
                 <Link
                   to="/login"
-                  className="px-3 py-1.5 text-xs font-bold text-white bg-primary-600 rounded-lg shadow-sm flex items-center gap-1"
+                  className="h-9 px-2.5 sm:px-3.5 text-[11px] sm:text-xs font-bold text-white bg-primary-600 hover:bg-primary-700 rounded-xl shadow-sm flex items-center justify-center whitespace-nowrap shrink-0 transition-colors"
                 >
                   {t("Connexion")}
                 </Link>
               )}
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+                className="h-9 w-9 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 shrink-0 transition-colors"
                 aria-label="Menu"
               >
-                {mobileMenuOpen ? <X size={26} /> : <Menu size={26} />}
+                {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
               </button>
             </div>
           </div>

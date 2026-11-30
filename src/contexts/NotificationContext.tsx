@@ -149,7 +149,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return fetchInFlightRef.current;
     }
     const now = Date.now();
-    if (now - lastFetchAtRef.current < 1500) {
+    if (now - lastFetchAtRef.current < 10000) {
       return;
     }
     lastFetchAtRef.current = now;
@@ -203,7 +203,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       fetchNotifications();
-    }, 45000);
+    }, 90000);
 
     const handleRefresh = () => {
       if (isRateLimited()) return;

@@ -33,6 +33,7 @@ import { isCloudSqlConfigured } from "./src/db/index.ts";
 import {
   getMasterCheckpointMeta,
   getOrInitCloudJwtSecret,
+  getOrInitCloudJwtSecretDetailed,
   listSchoolBackupsFromCloudSql,
   loadMasterCheckpoint,
   loadNormalizedRelationalState,
@@ -245,30 +246,33 @@ function setCanonicalJwtSecret(nextSecret: string): void {
   } catch {}
 }
 
-async function ensureCanonicalJwtSecretReady(): Promise<string> {
+async function ensureCanonicalJwtSecretReady(forceRefresh = false): Promise<string> {
   const envSecret = process.env.JWT_SECRET;
   if (envSecret && envSecret.trim().length >= 32 && envSecret !== 'fallback_secret_for_dev_only') {
     hasSyncedCanonicalJwtSecret = true;
     return runtimeJwtSecret;
   }
-  if (hasSyncedCanonicalJwtSecret) {
+  if (hasSyncedCanonicalJwtSecret && !forceRefresh) {
     return runtimeJwtSecret;
   }
-  if (canonicalJwtSecretPromise) {
+  if (canonicalJwtSecretPromise && !forceRefresh) {
     return canonicalJwtSecretPromise;
   }
   canonicalJwtSecretPromise = (async () => {
     try {
       if (isCloudSqlConfigured()) {
-        const canonical = await getOrInitCloudJwtSecret(runtimeJwtSecret);
-        if (canonical && canonical.length >= 32) {
-          setCanonicalJwtSecret(canonical);
-          hasSyncedCanonicalJwtSecret = true;
-          return canonical;
+        const res = await getOrInitCloudJwtSecretDetailed(runtimeJwtSecret);
+        if (res.secret && res.secret.length >= 32) {
+          setCanonicalJwtSecret(res.secret);
+          if (res.syncedWithDb) {
+            hasSyncedCanonicalJwtSecret = true;
+          }
+          return res.secret;
         }
+      } else {
+        syncRuntimeJwtSecretWithDb(true);
+        hasSyncedCanonicalJwtSecret = true;
       }
-      syncRuntimeJwtSecretWithDb(true);
-      hasSyncedCanonicalJwtSecret = true;
       return runtimeJwtSecret;
     } catch {
       return runtimeJwtSecret;
@@ -7444,19 +7448,36 @@ async function startServer() {
     next();
   }, express.static(uploadsStaticDir));
 
-  // Global Rate Limiter (keyed by authenticated user or client IP with generous quota)
+  // Global Rate Limiter (keyed by JWT user id or client IP; never blocks Super Admin or session checks)
   const globalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 25000,
+    max: 50000,
     keyGenerator: (req: any) => {
       if (req.userId) return `u:${req.userId}`;
+      try {
+        const authHeader = req.headers?.['authorization'];
+        const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (bearerToken) {
+          const decoded: any = jwt.decode(bearerToken);
+          if (decoded?.id) return `u:${decoded.id}`;
+        }
+      } catch {}
       const xff = req.headers?.['x-forwarded-for'];
       const clientIp = typeof xff === 'string' ? xff.split(',')[0].trim() : req.ip;
       return clientIp || 'anon';
     },
     skip: (req) => {
       const p = req.path || '';
-      return p === '/health' || p === '/app-version' || p === '/offline/status';
+      return (
+        p === '/health' ||
+        p === '/app-version' ||
+        p === '/offline/status' ||
+        p === '/auth/me' ||
+        p === '/auth/refresh' ||
+        p === '/notifications' ||
+        p.startsWith('/super-admin/') ||
+        p.startsWith('/send-email')
+      );
     },
     message: { error: "Trop de requêtes, veuillez patienter quelques instants." },
     standardHeaders: true,
@@ -7470,21 +7491,24 @@ async function startServer() {
   });
   app.use("/api/", globalLimiter);
 
-  // Login Rate Limiter (Max 10 failed attempts per 15 minutes per IP)
+  // Login Rate Limiter (passive guard keyed per IP+identifier; never blocks normal operations)
   const loginAttemptsMap = new Map<string, { count: number; resetAt: number }>();
   const loginRateLimiter = (req: any, res: any, next: any) => {
-    const ip = req.ip || req.headers['x-forwarded-for'] || 'unknown_ip';
+    const xff = req.headers?.['x-forwarded-for'];
+    const ip = (typeof xff === 'string' ? xff.split(',')[0].trim() : req.ip) || 'unknown_ip';
+    const rawId = String(req.body?.email || req.body?.username || req.body?.identifiant || '').trim().toLowerCase();
+    const bucketKey = `${ip}:${rawId || 'anon'}`;
     const now = Date.now();
-    const record = loginAttemptsMap.get(ip);
+    const record = loginAttemptsMap.get(bucketKey);
 
     if (record) {
       if (now > record.resetAt) {
-        loginAttemptsMap.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
-      } else if (record.count >= 10) {
+        loginAttemptsMap.delete(bucketKey);
+      } else if (record.count >= 25) {
         const remainingMinutes = Math.ceil((record.resetAt - now) / 60000);
         return res.status(429).json({
           success: false,
-          error: `Trop de tentatives de connexion échouées. Votre adresse IP est temporairement bloquée par mesure de sécurité. Réessayez dans ${remainingMinutes} minute(s).`
+          error: `Trop de tentatives de connexion échouées. Réessayez dans ${remainingMinutes} minute(s).`
         });
       }
     }
@@ -7504,7 +7528,7 @@ const authenticateToken = async (req: any, res: any, next: any) => {
   if (!hasSyncedCanonicalJwtSecret) {
     await Promise.race([
       ensureCanonicalJwtSecretReady().catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 3000)),
+      new Promise((resolve) => setTimeout(resolve, 5000)),
     ]);
   }
   if (!hasCompletedInitialPgHydration) {
@@ -7514,7 +7538,15 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     ]);
   }
 
-  const { user, err } = verifyJwtTokenWithFallback(token);
+  let { user, err } = verifyJwtTokenWithFallback(token);
+  if ((err || !user) && err?.name !== 'TokenExpiredError' && err?.name !== 'NotBeforeError') {
+    // Re-sync canonical JWT secret from PostgreSQL once in case another instance rotated/issued the token
+    await Promise.race([
+      ensureCanonicalJwtSecretReady(true).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3500)),
+    ]);
+    ({ user, err } = verifyJwtTokenWithFallback(token));
+  }
   if (err || !user) {
     return res.status(401).json({ error: "Session expirée ou invalide. Veuillez vous reconnecter." });
   }
@@ -23255,7 +23287,7 @@ function executeYearTransition(
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
-        { expiresIn: '7d' }
+        { expiresIn: '30d' }
       );
 
       res.json({ 
@@ -23531,7 +23563,7 @@ function executeYearTransition(
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
-        { expiresIn: '7d' }
+        { expiresIn: '30d' }
       );
 
       const userData = JSON.stringify({
@@ -23810,7 +23842,7 @@ function executeYearTransition(
         lastSeen: new Date().toISOString() 
       },
       getJwtSecret(),
-      { expiresIn: '7d' }
+      { expiresIn: '30d' }
     );
 
     res.json({ 
@@ -23903,7 +23935,7 @@ function executeYearTransition(
           lastSeen: new Date().toISOString(),
         },
         getJwtSecret(),
-        { expiresIn: '7d' }
+        { expiresIn: '30d' }
       );
 
       res.json({
@@ -35530,7 +35562,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       });
       await Promise.race([
         bgSave,
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
       ]);
       res.json({ success: true, settings: buildSafeSuperAdminSettingsMap() });
     } catch (err: any) {

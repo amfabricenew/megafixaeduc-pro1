@@ -7,6 +7,7 @@ let rateLimitedUntil = 0;
 let lastNotifyDispatchAt = 0;
 let sessionRefreshPromise: Promise<string | null> | null = null;
 let lastSessionRefreshFailedAt = 0;
+let lastProactiveRefreshAt = 0;
 
 export function isRateLimited(): boolean {
   return Date.now() < rateLimitedUntil;
@@ -16,8 +17,8 @@ export function getRateLimitRemainingMs(): number {
   return Math.max(0, rateLimitedUntil - Date.now());
 }
 
-export function markRateLimited(ms = 8000): void {
-  const safeMs = Math.max(2500, Math.min(ms, 25000));
+export function markRateLimited(ms = 4000): void {
+  const safeMs = Math.max(1500, Math.min(ms, 8000));
   const until = Date.now() + safeMs;
   if (until > rateLimitedUntil) {
     rateLimitedUntil = until;
@@ -26,10 +27,10 @@ export function markRateLimited(ms = 8000): void {
 
 // ============================================================================
 // Global Request Queue + Concurrency Cap + In-flight GET Deduplication
-// Prevents simultaneous HTTP bursts from triggering Cloud Run / proxy 429s
+// Paces concurrent GET requests without blocking user mutations or retrying 429s
 // ============================================================================
-const MAX_CONCURRENT_API_REQUESTS = 3;
-const MIN_DISPATCH_GAP_MS = 35;
+const MAX_CONCURRENT_API_REQUESTS = 4;
+const MIN_DISPATCH_GAP_MS = 25;
 const GET_MICRO_CACHE_TTL_MS = 1500;
 
 interface QueuedTask {
@@ -57,14 +58,6 @@ function drainQueue() {
   }
 
   while (activeApiCount < MAX_CONCURRENT_API_REQUESTS && requestQueue.length > 0) {
-    // Pause queued requests while global 429 cooldown is active
-    const rlRemaining = getRateLimitRemainingMs();
-    if (rlRemaining > 0) {
-      const jitter = 180 + Math.floor(Math.random() * 450);
-      queueDrainTimer = setTimeout(drainQueue, rlRemaining + jitter);
-      return;
-    }
-
     const now = Date.now();
     const gapRemaining = lastDispatchAt + MIN_DISPATCH_GAP_MS - now;
     if (gapRemaining > 0) {
@@ -122,21 +115,6 @@ function enqueueApiSlot<T>(
   });
 }
 
-function parseRetryAfterMs(headerVal: string | null): number {
-  if (!headerVal) return 8000;
-  const trimmed = headerVal.trim();
-  const asSeconds = Number(trimmed);
-  if (Number.isFinite(asSeconds) && asSeconds > 0) {
-    return Math.min(Math.max(asSeconds * 1000, 3000), 20000);
-  }
-  const asDate = Date.parse(trimmed);
-  if (Number.isFinite(asDate)) {
-    const diff = asDate - Date.now();
-    if (diff > 0) return Math.min(Math.max(diff, 3000), 20000);
-  }
-  return 8000;
-}
-
 let appSyncChannel: BroadcastChannel | null = null;
 if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
   try {
@@ -176,6 +154,44 @@ const safeStorageGet = (key: string): string | null => {
     return null;
   }
 };
+
+function getJwtRemainingMs(token: string | null): number | null {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    const payload = JSON.parse(json);
+    if (typeof payload?.exp === 'number') {
+      return payload.exp * 1000 - Date.now();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function storeRefreshedSession(token: string, user?: any): void {
+  try {
+    window.localStorage.setItem('token', token);
+    if (user) {
+      window.localStorage.setItem('user', JSON.stringify(user));
+    }
+    window.dispatchEvent(
+      new CustomEvent('megafixa-session-refreshed', {
+        detail: { token, user: user || null },
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function wrapSafeResponse(res: Response): Response {
   return new Proxy(res, {
@@ -222,6 +238,10 @@ function shouldSkipMutationBroadcast(url: string): boolean {
     url.includes('/api/super-admin/cloud-vault/reconcile') ||
     url.includes('/api/school/firestore-reconcile') ||
     url.includes('/api/super-admin/notifications/mark-read') ||
+    url.includes('/api/super-admin/settings') ||
+    url.includes('/api/super-admin/test-') ||
+    url.includes('/api/send-email') ||
+    url.includes('/api/notifications/') ||
     url.includes('/api/auth/login') ||
     url.includes('/api/auth/google') ||
     url.includes('/api/auth/refresh') ||
@@ -229,20 +249,53 @@ function shouldSkipMutationBroadcast(url: string): boolean {
   );
 }
 
-export async function trySilentSessionRefresh(): Promise<string | null> {
+export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (safeStorageGet('logged_out') === 'true') return null;
   if (sessionRefreshPromise) return sessionRefreshPromise;
-  if (Date.now() - lastSessionRefreshFailedAt < 5000) return null;
+  if (!forceJwtRefresh && Date.now() - lastSessionRefreshFailedAt < 10000) return null;
 
   sessionRefreshPromise = (async () => {
     try {
+      const currentToken = safeStorageGet('token');
+
+      // 1. Try native backend rolling session refresh first (works for password + Google logins)
+      if (currentToken) {
+        try {
+          const refreshRes = await fetch('/api/auth/refresh', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${currentToken}`,
+            },
+          });
+          if (refreshRes.ok) {
+            const refreshData = await refreshRes.json().catch(() => null);
+            if (refreshData?.success && typeof refreshData?.token === 'string' && refreshData.token.length > 10) {
+              storeRefreshedSession(refreshData.token, refreshData.user);
+              return refreshData.token as string;
+            }
+          } else if (refreshRes.status === 429 || refreshRes.status >= 500) {
+            // Transient server/proxy response: do NOT mark credentials as failed
+            return null;
+          }
+        } catch {
+          // Network hiccup: fall through to Firebase if available, without wiping session
+          return null;
+        }
+      }
+
+      // 2. Fallback: Firebase authenticated Google session
       const fbUser = auth?.currentUser;
       if (!fbUser || !fbUser.emailVerified) {
+        lastSessionRefreshFailedAt = Date.now();
         return null;
       }
       const idToken = await fbUser.getIdToken(true);
-      if (!idToken) return null;
+      if (!idToken) {
+        lastSessionRefreshFailedAt = Date.now();
+        return null;
+      }
 
       const res = await fetch('/api/auth/google', {
         method: 'POST',
@@ -250,30 +303,19 @@ export async function trySilentSessionRefresh(): Promise<string | null> {
         body: JSON.stringify({ idToken }),
       });
       if (!res.ok) {
-        lastSessionRefreshFailedAt = Date.now();
+        if (res.status === 401 || res.status === 403) {
+          lastSessionRefreshFailedAt = Date.now();
+        }
         return null;
       }
       const data = await res.json().catch(() => null);
       if (data?.success && typeof data?.token === 'string' && data.token.length > 10) {
-        try {
-          window.localStorage.setItem('token', data.token);
-          if (data.user) {
-            window.localStorage.setItem('user', JSON.stringify(data.user));
-          }
-          window.dispatchEvent(
-            new CustomEvent('megafixa-session-refreshed', {
-              detail: { token: data.token, user: data.user || null },
-            })
-          );
-        } catch {
-          // ignore storage errors
-        }
+        storeRefreshedSession(data.token, data.user);
         return data.token as string;
       }
       lastSessionRefreshFailedAt = Date.now();
       return null;
     } catch {
-      lastSessionRefreshFailedAt = Date.now();
       return null;
     } finally {
       sessionRefreshPromise = null;
@@ -281,6 +323,22 @@ export async function trySilentSessionRefresh(): Promise<string | null> {
   })();
 
   return sessionRefreshPromise;
+}
+
+export async function proactiveSessionRefreshIfNeeded(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (safeStorageGet('logged_out') === 'true') return;
+  const now = Date.now();
+  if (now - lastProactiveRefreshAt < 10 * 60 * 1000) return;
+
+  const token = safeStorageGet('token');
+  if (!token) return;
+  const remainingMs = getJwtRemainingMs(token);
+  // Renew automatically whenever less than 25 days remain on the 30-day session token
+  if (remainingMs !== null && remainingMs < 25 * 24 * 60 * 60 * 1000) {
+    lastProactiveRefreshAt = now;
+    await trySilentSessionRefresh(true);
+  }
 }
 
 const executeSingleFetch = async (
@@ -369,13 +427,14 @@ const executeSingleFetch = async (
       }
     };
 
-    if (isApiUrl) {
+    if (isApiUrl && !isMutation) {
       res = await enqueueApiSlot(
-        isMutation ? 'high' : 'normal',
+        'normal',
         init?.signal || controller?.signal,
         runNetworkFetch
       );
     } else {
+      // Execute user-initiated mutations immediately with zero queue delay or retry loops
       res = await runNetworkFetch();
     }
 
@@ -386,7 +445,8 @@ const executeSingleFetch = async (
       url.includes('/api/auth/login') ||
       url.includes('/api/auth/google') ||
       url.includes('/api/auth/register') ||
-      url.includes('/api/auth/setup-password');
+      url.includes('/api/auth/setup-password') ||
+      url.includes('/api/auth/refresh');
 
     if (res.status === 401 && isApiUrl && !isPublicApi && !isAuthCredentialEndpoint && retryCount === 0) {
       const refreshedToken = await trySilentSessionRefresh();
@@ -404,20 +464,14 @@ const executeSingleFetch = async (
     }
 
     if (res.status === 429) {
-      const cooldownMs = parseRetryAfterMs(res.headers.get('Retry-After'));
-      markRateLimited(cooldownMs);
-      const max429Retries = isMutation ? 2 : 1;
-      if (retryCount < max429Retries) {
-        const jitter = 250 + Math.floor(Math.random() * 650);
-        const waitMs = Math.min(cooldownMs, 12000) + jitter;
-        await new Promise(resolve => setTimeout(resolve, waitMs));
-        return executeSingleFetch(input, init, retryCount + 1);
+      // Never loop-retry 429 requests ("tentatives"); briefly pause background polling only
+      if (!isMutation) {
+        markRateLimited(4000);
       }
-    } else {
+    } else if (!isMutation) {
       const isBusinessJson503 = res.status === 503 && resContentType.includes('application/json');
-      if (retryCount < 2 && !isBusinessJson503 && [502, 503, 504].includes(res.status)) {
-        const delay = [900, 1800][retryCount] || 1500;
-        await new Promise(resolve => setTimeout(resolve, delay));
+      if (retryCount < 1 && !isBusinessJson503 && [502, 503, 504].includes(res.status)) {
+        await new Promise(resolve => setTimeout(resolve, 700));
         return executeSingleFetch(input, init, retryCount + 1);
       }
     }
@@ -456,8 +510,9 @@ const executeSingleFetch = async (
     if (init?.signal?.aborted) {
       throw netErr;
     }
-    if (retryCount < 2 && (methodUpper === 'GET' || netErr?.name === 'TypeError')) {
-      await new Promise(resolve => setTimeout(resolve, 400 * (retryCount + 1)));
+    // Only retry idempotent GETs once on transient network drop — never duplicate mutations
+    if (!isMutation && retryCount < 1 && (methodUpper === 'GET' || netErr?.name === 'TypeError')) {
+      await new Promise(resolve => setTimeout(resolve, 400));
       return executeSingleFetch(input, init, retryCount + 1);
     }
 
@@ -539,7 +594,7 @@ export const apiFetch = async (input: RequestInfo | URL, init?: RequestInit, ret
   return wrapSafeResponse(res);
 };
 
-export function useAppSync(onSync: () => void, intervalMs: number = 15000) {
+export function useAppSync(onSync: () => void, intervalMs: number = 45000) {
   const savedHandler = useRef(onSync);
   const lastRunRef = useRef<number>(0);
 
@@ -553,7 +608,7 @@ export function useAppSync(onSync: () => void, intervalMs: number = 15000) {
     const handler = (force = false) => {
       if (isRateLimited()) return;
       const now = Date.now();
-      if (!force && now - lastRunRef.current < 1500) return;
+      if (!force && now - lastRunRef.current < 15000) return;
       lastRunRef.current = now;
       savedHandler.current();
     };
@@ -566,17 +621,14 @@ export function useAppSync(onSync: () => void, intervalMs: number = 15000) {
         handler(true);
       }, 300);
     };
-    const onFocusOrStorage = () => handler(false);
-
-    window.addEventListener('app:data-updated', onUpdated);
-    window.addEventListener('focus', onFocusOrStorage);
-
-    const handleVisibilityChange = () => {
+    const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         handler(false);
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    window.addEventListener('app:data-updated', onUpdated);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'megafixa_last_update') {
@@ -599,7 +651,7 @@ export function useAppSync(onSync: () => void, intervalMs: number = 15000) {
       }
     }
 
-    const effectiveInterval = Math.max(intervalMs, 15000);
+    const effectiveInterval = Math.max(intervalMs, 45000);
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       handler(false);
@@ -608,8 +660,7 @@ export function useAppSync(onSync: () => void, intervalMs: number = 15000) {
     return () => {
       if (updateDebounce) clearTimeout(updateDebounce);
       window.removeEventListener('app:data-updated', onUpdated);
-      window.removeEventListener('focus', onFocusOrStorage);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('storage', handleStorage);
       if (channel) {
         channel.close();

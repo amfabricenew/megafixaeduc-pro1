@@ -180,7 +180,7 @@ export async function checkForAppUpdate(): Promise<void> {
   if (typeof window === 'undefined' || isApplyingUpdate || isStaticFallbackHost()) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   const now = Date.now();
-  if (now - lastUpdateCheckAt < 10000) return;
+  if (now - lastUpdateCheckAt < 60000) return;
   lastUpdateCheckAt = now;
 
   try {
@@ -192,7 +192,7 @@ export async function checkForAppUpdate(): Promise<void> {
       }
     });
     if (res.status === 429) {
-      lastUpdateCheckAt = Date.now() + 25000;
+      lastUpdateCheckAt = Date.now() + 60000;
       return;
     }
     if (!res.ok) return;
@@ -212,10 +212,11 @@ export function initAutoUpdateMonitor(): void {
   if (typeof window === 'undefined' || monitorInitialized || isStaticFallbackHost()) return;
   monitorInitialized = true;
 
-  // Initial check immediately on app load
-  void checkForAppUpdate();
+  // Initial check shortly after mount
+  window.setTimeout(() => {
+    void checkForAppUpdate();
+  }, 2000);
 
-  // Check whenever user switches back to tab, restores focus, or regains connectivity (debounced in checkForAppUpdate)
   const handleTrigger = () => {
     void checkForAppUpdate();
   };
@@ -226,7 +227,6 @@ export function initAutoUpdateMonitor(): void {
     }
   };
 
-  window.addEventListener('focus', handleTrigger);
   window.addEventListener('online', handleTrigger);
   document.addEventListener('visibilitychange', handleVisibility);
 
@@ -240,10 +240,10 @@ export function initAutoUpdateMonitor(): void {
     });
   }
 
-  // Periodic background poll (every 90 seconds) so idle connected dashboards also auto-update without request bursts
+  // Periodic background poll (every 3 minutes) to keep dashboards synchronized without request bursts
   window.setInterval(() => {
     if (document.visibilityState !== 'hidden') {
       void checkForAppUpdate();
     }
-  }, 90000);
+  }, 180000);
 }

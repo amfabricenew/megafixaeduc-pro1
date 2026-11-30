@@ -208,7 +208,6 @@ export default function SuperAdminLayout() {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.status === 429) {
-        markRateLimited(10000);
         return;
       }
       if (res.ok) {
@@ -240,7 +239,7 @@ export default function SuperAdminLayout() {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       fetchNotifications();
-    }, 45000);
+    }, 90000);
     return () => clearInterval(interval);
   }, [fetchNotifications]);
 

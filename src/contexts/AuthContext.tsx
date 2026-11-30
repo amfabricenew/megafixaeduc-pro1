@@ -1,4 +1,4 @@
-import { apiFetch, isRateLimited, trySilentSessionRefresh } from '../utils/api';
+import { apiFetch, isRateLimited, trySilentSessionRefresh, proactiveSessionRefreshIfNeeded } from '../utils/api';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { SchoolPlanDetails } from '../utils/subscriptions';
 
@@ -193,6 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const promise = (async () => {
       try {
+        await proactiveSessionRefreshIfNeeded().catch(() => {});
         const token = safeGet('token');
         if (!token) {
           setLoading(false);
@@ -212,7 +213,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setUser(userData);
           }
         } else if (response.status === 401) {
-          const refreshedToken = await trySilentSessionRefresh();
+          const errPayload = await response.clone().json().catch(() => null);
+          const refreshedToken = await trySilentSessionRefresh(true);
           if (refreshedToken) {
             const retryRes = await apiFetch('/api/auth/me', {
               headers: { 'Authorization': `Bearer ${refreshedToken}` }
@@ -226,9 +228,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               return;
             }
           }
-          logout();
+          // Only log out when backend explicitly confirms session/account invalidation
+          const errText = String(errPayload?.error || '').toLowerCase();
+          if (errText.includes('session') || errText.includes('compte') || errText.includes('refusé')) {
+            logout();
+          }
         } else if (response.status === 403) {
-          logout();
+          const errPayload = await response.clone().json().catch(() => null);
+          const errText = String(errPayload?.error || '').toLowerCase();
+          if (errText.includes('activé') || errText.includes('approuvé') || errText.includes('désactivé')) {
+            logout();
+          }
         } else {
           console.warn(`Auth sync failed with status ${response.status}. Keeping session.`);
         }
@@ -255,8 +265,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.dispatchEvent(new Event('activeSpaceChanged'));
     }
     setUser(userData);
-    refreshPlan();
-    fetchYears();
+    if (userData?.role !== 'super_admin') {
+      refreshPlan();
+      fetchYears();
+    }
   };
 
   const logout = () => {
@@ -304,8 +316,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Verify token with backend before granting access
     refreshUser()
       .then(() => {
-        refreshPlan();
-        fetchYears();
+        try {
+          const cachedUserRaw = safeGet('user');
+          const cachedUser = cachedUserRaw ? JSON.parse(cachedUserRaw) : null;
+          if (cachedUser?.role !== 'super_admin') {
+            refreshPlan();
+            fetchYears();
+          }
+        } catch {
+          refreshPlan();
+          fetchYears();
+        }
       })
       .finally(() => {
         clearTimeout(safetyTimer);
@@ -349,6 +370,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.email, user?.nom, user?.role]);
 
   const userId = user?.id ?? null;
+  const userRole = user?.role ?? null;
 
   useEffect(() => {
     if (!userId) return;
@@ -357,20 +379,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       const now = Date.now();
-      if (now - lastSyncRef.current < 10000) return;
+      if (now - lastSyncRef.current < 30000) return;
       lastSyncRef.current = now;
       refreshUser();
-      refreshPlan();
-      fetchYears();
+      if (userRole !== 'super_admin') {
+        refreshPlan();
+        fetchYears();
+      }
     };
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       refreshUser();
-      refreshPlan();
-      fetchYears();
-    }, 60000);
+      if (userRole !== 'super_admin') {
+        refreshPlan();
+        fetchYears();
+      }
+    }, 180000);
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'school_permissions_version' || e.key === 'user') {
@@ -387,7 +413,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    window.addEventListener('focus', handlePermissionSync);
     window.addEventListener('school_permissions_updated', handlePermissionSync);
     window.addEventListener('school_subscription_updated', handlePermissionSync);
     window.addEventListener('storage', handleStorage);
@@ -395,13 +420,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', handlePermissionSync);
       window.removeEventListener('school_permissions_updated', handlePermissionSync);
       window.removeEventListener('school_subscription_updated', handlePermissionSync);
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('megafixa-session-refreshed', handleSessionRefreshed);
     };
-  }, [userId]);
+  }, [userId, userRole]);
 
   const selectedYear = (Array.isArray(years) && typeof years.find === 'function') ? years.find(y => y.id === selectedYearId) || null : null;
 

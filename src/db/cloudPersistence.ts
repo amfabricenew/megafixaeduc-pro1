@@ -88,8 +88,12 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
   }
 }
 
-export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<string> {
-  if (!isCloudSqlConfigured()) return fallbackSecret;
+export async function getOrInitCloudJwtSecretDetailed(
+  fallbackSecret: string
+): Promise<{ secret: string; syncedWithDb: boolean }> {
+  if (!isCloudSqlConfigured()) {
+    return { secret: fallbackSecret, syncedWithDb: false };
+  }
   try {
     const existing = await pgDb
       .select({ value: superAdminSettings.value })
@@ -99,7 +103,7 @@ export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<s
 
     const existingVal = existing[0]?.value?.trim();
     if (existingVal && existingVal.length >= 32) {
-      return existingVal;
+      return { secret: existingVal, syncedWithDb: true };
     }
 
     if (fallbackSecret && fallbackSecret.trim().length >= 32) {
@@ -120,13 +124,18 @@ export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<s
 
       const finalVal = afterInsert[0]?.value?.trim();
       if (finalVal && finalVal.length >= 32) {
-        return finalVal;
+        return { secret: finalVal, syncedWithDb: true };
       }
     }
   } catch (error) {
     console.warn('[Cloud SQL] JWT secret sync notice:', (error as any)?.message || error);
   }
-  return fallbackSecret;
+  return { secret: fallbackSecret, syncedWithDb: false };
+}
+
+export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<string> {
+  const res = await getOrInitCloudJwtSecretDetailed(fallbackSecret);
+  return res.secret;
 }
 
 export async function loadMasterCheckpoint(): Promise<(CloudCheckpointMeta & { sqlDump: string }) | null> {

@@ -130,6 +130,7 @@ export default function SuperAdminSettings() {
   const [settings, setSettings] = React.useState<any>({});
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [savingEmail, setSavingEmail] = React.useState(false);
   const settingsLoadedRef = React.useRef(false);
 
   // Plans & Payments State (chargés dynamiquement depuis /api/super-admin/plans)
@@ -250,6 +251,7 @@ export default function SuperAdminSettings() {
   }, [activeTab]);
 
   const handleSave = async (customSettings?: any, customMethods?: any[], customLinks?: any) => {
+    if (saving) return;
     setSaving(true);
     try {
       // Ignore React SyntheticEvent / DOM events when passed accidentally by an onClick handler
@@ -294,8 +296,6 @@ export default function SuperAdminSettings() {
         toast.success("Paramètres et moyens de paiement enregistrés avec succès");
         if (resData?.settings && typeof resData.settings === 'object') {
           applySettingsPayload(resData.settings);
-        } else {
-          await fetchSettings();
         }
       } else {
         const errData = await response.json().catch(() => null);
@@ -305,6 +305,54 @@ export default function SuperAdminSettings() {
       toast.error(error?.message || "Erreur lors de l'enregistrement");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveEmailConfig = async (overrides?: Record<string, any>) => {
+    if (savingEmail) return;
+    setSavingEmail(true);
+    try {
+      const merged = { ...settings, ...(overrides || {}) };
+      const emailPayload: Record<string, any> = {
+        email_provider: merged.email_provider ?? (merged.brevo_api_key && (!merged.smtp_host || merged.smtp_host === 'smtp.gmail.com') ? 'brevo_api' : 'smtp'),
+        smtp_host: merged.smtp_host ?? '',
+        smtp_port: merged.smtp_port ?? '587',
+        smtp_user: merged.smtp_user ?? '',
+        smtp_secure: merged.smtp_secure ?? 'false',
+        email_from: merged.email_from ?? '',
+      };
+      if (merged.brevo_api_key !== undefined && String(merged.brevo_api_key).trim() && !/^[•*]+$/.test(String(merged.brevo_api_key).trim())) {
+        emailPayload.brevo_api_key = String(merged.brevo_api_key).trim();
+      }
+      if (merged.smtp_pass !== undefined && String(merged.smtp_pass).trim() && !/^[•*]+$/.test(String(merged.smtp_pass).trim())) {
+        emailPayload.smtp_pass = String(merged.smtp_pass).trim();
+      }
+      if (overrides?.sms_provider !== undefined) {
+        emailPayload.sms_provider = overrides.sms_provider;
+      }
+      if (overrides?.whatsapp_provider !== undefined) {
+        emailPayload.whatsapp_provider = overrides.whatsapp_provider;
+      }
+
+      const response = await apiFetch('/api/super-admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(emailPayload)
+      });
+      if (response.ok) {
+        const resData = await response.json().catch(() => null);
+        toast.success("Configuration Email enregistrée avec succès !");
+        if (resData?.settings && typeof resData.settings === 'object') {
+          applySettingsPayload(resData.settings);
+        }
+      } else {
+        const errData = await response.json().catch(() => null);
+        toast.error(errData?.error || `Erreur lors de l'enregistrement (${response.status})`);
+      }
+    } catch (error: any) {
+      toast.error(error?.message || "Erreur lors de l'enregistrement de la configuration email");
+    } finally {
+      setSavingEmail(false);
     }
   };
 
@@ -1193,19 +1241,18 @@ export default function SuperAdminSettings() {
                     <button
                       type="button"
                       onClick={async () => {
-                        const nextSettings = {
-                          ...settings,
+                        const overrides = {
                           email_provider: 'brevo_api',
                           sms_provider: 'brevo',
                           whatsapp_provider: 'brevo_whatsapp'
                         };
-                        setSettings(nextSettings);
-                        await handleSave(nextSettings);
+                        setSettings((prev: any) => ({ ...prev, ...overrides }));
+                        await handleSaveEmailConfig(overrides);
                       }}
-                      disabled={saving}
+                      disabled={savingEmail || saving}
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shrink-0 transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      Activer Brevo (3 canaux)
+                      {savingEmail ? 'Enregistrement...' : 'Activer Brevo (3 canaux)'}
                     </button>
                   </div>
 
@@ -1353,6 +1400,18 @@ export default function SuperAdminSettings() {
                     </div>
                   </div>
                 )}
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveEmailConfig()}
+                    disabled={savingEmail || saving}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEmail ? <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-white" /> : <Save size={15} />}
+                    <span>{savingEmail ? 'Enregistrement...' : 'Enregistrer la configuration Email'}</span>
+                  </button>
+                </div>
 
                 {/* Test Email Section */}
                 <div className="mt-4 p-5 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-3">
