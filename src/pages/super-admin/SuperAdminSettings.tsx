@@ -10,7 +10,6 @@ import {
   Database, 
   Shield, 
   Save,
-  CheckCircle2,
   AlertCircle,
   Link2,
   Smartphone,
@@ -130,7 +129,6 @@ export default function SuperAdminSettings() {
   const [settings, setSettings] = React.useState<any>({});
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
-  const [savingEmail, setSavingEmail] = React.useState(false);
   const settingsLoadedRef = React.useRef(false);
 
   // Plans & Payments State (chargés dynamiquement depuis /api/super-admin/plans)
@@ -267,12 +265,23 @@ export default function SuperAdminSettings() {
       const currentMethods = customMethods !== undefined ? customMethods : paymentMethods;
       const currentLinks = customLinks !== undefined ? customLinks : planPaymentLinks;
       const rawSettings = { ...(safeCustomSettings || settings) };
+      const serverManagedEmailKeys = new Set([
+        'email_provider',
+        'brevo_api_key',
+        'smtp_host',
+        'smtp_port',
+        'smtp_user',
+        'smtp_pass',
+        'smtp_secure',
+        'email_from',
+      ]);
       for (const key of Object.keys(rawSettings)) {
         if (
           rawSettings[key] === undefined ||
           key.startsWith('has_') ||
           key === 'super_admin_config_customized' ||
-          key === 'super_admin_config_updated_at'
+          key === 'super_admin_config_updated_at' ||
+          serverManagedEmailKeys.has(key)
         ) {
           delete rawSettings[key];
         }
@@ -308,97 +317,10 @@ export default function SuperAdminSettings() {
     }
   };
 
-  const handleSaveEmailConfig = async (overrides?: Record<string, any>) => {
-    if (savingEmail) return;
-    setSavingEmail(true);
-    try {
-      const merged = { ...settings, ...(overrides || {}) };
-      const emailPayload: Record<string, any> = {
-        email_provider: merged.email_provider ?? (merged.brevo_api_key && (!merged.smtp_host || merged.smtp_host === 'smtp.gmail.com') ? 'brevo_api' : 'smtp'),
-        smtp_host: merged.smtp_host ?? '',
-        smtp_port: merged.smtp_port ?? '587',
-        smtp_user: merged.smtp_user ?? '',
-        smtp_secure: merged.smtp_secure ?? 'false',
-        email_from: merged.email_from ?? '',
-      };
-      if (merged.brevo_api_key !== undefined && String(merged.brevo_api_key).trim() && !/^[•*]+$/.test(String(merged.brevo_api_key).trim())) {
-        emailPayload.brevo_api_key = String(merged.brevo_api_key).trim();
-      }
-      if (merged.smtp_pass !== undefined && String(merged.smtp_pass).trim() && !/^[•*]+$/.test(String(merged.smtp_pass).trim())) {
-        emailPayload.smtp_pass = String(merged.smtp_pass).trim();
-      }
-      if (overrides?.sms_provider !== undefined) {
-        emailPayload.sms_provider = overrides.sms_provider;
-      }
-      if (overrides?.whatsapp_provider !== undefined) {
-        emailPayload.whatsapp_provider = overrides.whatsapp_provider;
-      }
-
-      const response = await apiFetch('/api/super-admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(emailPayload)
-      });
-      if (response.ok) {
-        const resData = await response.json().catch(() => null);
-        toast.success("Configuration Email enregistrée avec succès !");
-        if (resData?.settings && typeof resData.settings === 'object') {
-          applySettingsPayload(resData.settings);
-        }
-      } else {
-        const errData = await response.json().catch(() => null);
-        toast.error(errData?.error || `Erreur lors de l'enregistrement (${response.status})`);
-      }
-    } catch (error: any) {
-      toast.error(error?.message || "Erreur lors de l'enregistrement de la configuration email");
-    } finally {
-      setSavingEmail(false);
-    }
-  };
-
-  const [testEmailAddress, setTestEmailAddress] = React.useState('');
-  const [testEmailLoading, setTestEmailLoading] = React.useState(false);
   const [testSmsPhone, setTestSmsPhone] = React.useState('');
   const [testSmsLoading, setTestSmsLoading] = React.useState(false);
   const [testWhatsappPhone, setTestWhatsappPhone] = React.useState('');
   const [testWhatsappLoading, setTestWhatsappLoading] = React.useState(false);
-
-  const handleTestEmail = async () => {
-    setTestEmailLoading(true);
-    try {
-      const response = await apiFetch('/api/super-admin/test-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          toEmail: testEmailAddress || undefined,
-          overrideConfig: {
-            email_provider: settings.email_provider,
-            brevo_api_key: settings.brevo_api_key,
-            smtp_host: settings.smtp_host,
-            smtp_port: settings.smtp_port,
-            smtp_user: settings.smtp_user,
-            smtp_pass: settings.smtp_pass,
-            smtp_secure: settings.smtp_secure,
-            email_from: settings.email_from
-          }
-        })
-      });
-      const data = await response.json();
-      if (response.ok && data.success) {
-        if (data.simulated) {
-          toast(data.message, { icon: 'ℹ️' });
-        } else {
-          toast.success(data.message || "Email de test envoyé avec succès !");
-        }
-      } else {
-        toast.error(data.error || data.message || "Échec de l'envoi de l'email de test");
-      }
-    } catch (err: any) {
-      toast.error(err.message || "Erreur lors du test d'envoi");
-    } finally {
-      setTestEmailLoading(false);
-    }
-  };
 
   const handleTestSms = async () => {
     if (!testSmsPhone.trim()) {
@@ -416,8 +338,7 @@ export default function SuperAdminSettings() {
             sms_provider: settings.sms_provider,
             sms_api_key: settings.sms_api_key,
             sms_auth_token: settings.sms_auth_token,
-            sms_sender_id: settings.sms_sender_id,
-            brevo_api_key: settings.brevo_api_key
+            sms_sender_id: settings.sms_sender_id
           }
         })
       });
@@ -458,8 +379,7 @@ export default function SuperAdminSettings() {
             whatsapp_account_sid: settings.whatsapp_account_sid,
             whatsapp_auth_token: settings.whatsapp_auth_token,
             whatsapp_phone_number_id: settings.whatsapp_phone_number_id,
-            whatsapp_api_url: settings.whatsapp_api_url,
-            brevo_api_key: settings.brevo_api_key
+            whatsapp_api_url: settings.whatsapp_api_url
           }
         })
       });
@@ -558,8 +478,8 @@ export default function SuperAdminSettings() {
   const tabs = [
     { id: 'general', label: 'Général', icon: Settings },
     { id: 'payment', label: 'Moyens de Paiement', icon: CreditCard },
-    { id: 'email', label: 'Emails & Notifications', icon: Mail },
-    { id: 'schools_messaging', label: 'Passerelles Écoles (SMTP & SMS)', icon: Smartphone },
+    { id: 'email', label: 'SMS, WhatsApp & Notifications', icon: Smartphone },
+    { id: 'schools_messaging', label: 'Passerelles Écoles (SMTP & SMS)', icon: School },
     { id: 'security', label: 'Sécurité & API', icon: Shield },
     { id: 'maintenance', label: 'Maintenance', icon: Database },
   ];
@@ -1204,255 +1124,6 @@ export default function SuperAdminSettings() {
               </div>
 
               <section className="space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest">Configuration Email (Brevo / SMTP / Gmail)</h3>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSettings((prev: any) => ({
-                          ...prev,
-                          email_provider: 'smtp',
-                          smtp_host: 'smtp-relay.brevo.com',
-                          smtp_port: '587',
-                          smtp_secure: 'false'
-                        }));
-                        toast.success("Paramètres Relais SMTP Brevo (smtp-relay.brevo.com:587) appliqués !");
-                      }}
-                      className="text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                    >
-                      Pré-remplir Relais SMTP Brevo
-                    </button>
-                    <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg">
-                      Brevo API / SMTP / Gmail
-                    </span>
-                  </div>
-                </div>
-
-                {/* Quick Brevo Multi-Channel Card */}
-                <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h4 className="text-xs font-bold text-emerald-950">Passerelle Tout-en-Un Brevo (Email, SMS & WhatsApp)</h4>
-                      <p className="text-[11px] text-emerald-800/90 mt-0.5 leading-relaxed">
-                        Renseignez votre clé API Brevo (<code className="font-mono bg-white/80 px-1 rounded">xkeysib-...</code>) pour envoyer vos emails via l'API HTTP v3 (sans blocage de port SMTP) et alimenter automatiquement les canaux SMS & WhatsApp.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const overrides = {
-                          email_provider: 'brevo_api',
-                          sms_provider: 'brevo',
-                          whatsapp_provider: 'brevo_whatsapp'
-                        };
-                        setSettings((prev: any) => ({ ...prev, ...overrides }));
-                        await handleSaveEmailConfig(overrides);
-                      }}
-                      disabled={savingEmail || saving}
-                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shrink-0 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {savingEmail ? 'Enregistrement...' : 'Activer Brevo (3 canaux)'}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-600">Mode d'envoi Email</label>
-                      <select
-                        value={settings.email_provider || (settings.brevo_api_key && (!settings.smtp_host || settings.smtp_host === 'smtp.gmail.com') ? 'brevo_api' : 'smtp')}
-                        onChange={(e) => handleChange('email_provider', e.target.value)}
-                        className="w-full px-4 py-2.5 bg-white border border-emerald-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 font-medium"
-                      >
-                        <option value="smtp">Serveur SMTP (Brevo SMTP Relay / Gmail / Custom)</option>
-                        <option value="brevo_api">Brevo API Transactionnelle v3 (HTTPS - Recommandé Cloud)</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-bold text-slate-600">Clé API Brevo Globale (xkeysib-...)</label>
-                        {(settings.has_brevo_api_key || settings.brevo_api_key === '••••••••') && (
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                            ✓ Clé enregistrée en sécurité
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        type="password"
-                        value={settings.brevo_api_key || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const isBrevoKey = val.trim().startsWith('xkeysib-');
-                          setSettings((prev: any) => {
-                            const isDefaultHost = !prev.smtp_host || prev.smtp_host === 'smtp.gmail.com';
-                            return {
-                              ...prev,
-                              brevo_api_key: val,
-                              ...(isBrevoKey && isDefaultHost && (!prev.email_provider || prev.email_provider === 'smtp')
-                                ? { email_provider: 'brevo_api' }
-                                : {}),
-                              ...(isBrevoKey && (!prev.sms_provider || prev.sms_provider === 'simulation')
-                                ? { sms_provider: 'brevo' }
-                                : {}),
-                              ...(isBrevoKey && (!prev.whatsapp_provider || prev.whatsapp_provider === 'simulation')
-                                ? { whatsapp_provider: 'brevo_whatsapp' }
-                                : {})
-                            };
-                          });
-                        }}
-                        placeholder="xkeysib-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        className="w-full px-4 py-2.5 bg-white border border-emerald-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500/20"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {(settings.email_provider || (settings.brevo_api_key && (!settings.smtp_host || settings.smtp_host === 'smtp.gmail.com') ? 'brevo_api' : 'smtp')) === 'smtp' ? (
-                  <>
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/60 text-xs text-slate-600 space-y-1">
-                      <p className="font-semibold text-slate-800">💡 Astuce Brevo Relais SMTP / Gmail :</p>
-                      <p>
-                        Pour <strong>Brevo SMTP</strong> : Hôte <code className="font-mono">smtp-relay.brevo.com</code>, Port <code className="font-mono">587</code>, Utilisateur = votre login SMTP Brevo, Mot de passe = votre clé SMTP (<code className="font-mono">xsmtpsib-...</code>). Pour <strong>Gmail</strong> : utilisez un mot de passe d'application Google (16 caractères).
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <label className="text-xs font-bold text-slate-500">Serveur SMTP</label>
-                        <input 
-                          type="text" 
-                          value={settings.smtp_host || ''} 
-                          onChange={(e) => handleChange('smtp_host', e.target.value)}
-                          placeholder="smtp-relay.brevo.com ou smtp.gmail.com"
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label className="text-xs font-bold text-slate-500">Port (587 ou 465 pour SSL)</label>
-                        <input 
-                          type="text" 
-                          value={settings.smtp_port || '587'} 
-                          onChange={(e) => {
-                            const portVal = e.target.value;
-                            setSettings((prev: any) => ({
-                              ...prev,
-                              smtp_port: portVal,
-                              smtp_secure: portVal.trim() === '465' ? 'true' : 'false'
-                            }));
-                          }}
-                          placeholder="587"
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label className="text-xs font-bold text-slate-500">Utilisateur / Login SMTP</label>
-                        <input 
-                          type="text" 
-                          value={settings.smtp_user || ''} 
-                          onChange={(e) => handleChange('smtp_user', e.target.value)}
-                          placeholder="ex: 8a1b2c@smtp-brevo.com ou direction@ecole.com"
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-xs font-bold text-slate-500">Mot de passe SMTP / Clé SMTP Brevo</label>
-                          {(settings.has_smtp_pass || settings.smtp_pass === '••••••••') && (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                              ✓ Enregistré en sécurité
-                            </span>
-                          )}
-                        </div>
-                        <input 
-                          type="password" 
-                          value={settings.smtp_pass || ''} 
-                          onChange={(e) => handleChange('smtp_pass', e.target.value)}
-                          placeholder="xsmtpsib-... ou mot de passe d'application"
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
-                      </div>
-                      <div className="space-y-2 md:col-span-2">
-                        <label className="text-xs font-bold text-slate-500">Nom & Adresse Expéditeur (From)</label>
-                        <input 
-                          type="text" 
-                          value={settings.email_from || ''} 
-                          onChange={(e) => handleChange('email_from', e.target.value)}
-                          placeholder='"MégafixaEduc Pro" <direction@ecole.com>'
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="grid grid-cols-1 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-500">Nom & Adresse Email Expéditeur vérifiée dans Brevo (From)</label>
-                      <input
-                        type="text"
-                        value={settings.email_from || ''}
-                        onChange={(e) => handleChange('email_from', e.target.value)}
-                        placeholder='"MégafixaEduc Pro" <votre-email-verifie@domaine.com>'
-                        className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-emerald-500/20 font-medium"
-                      />
-                      <p className="text-[11px] text-slate-400">
-                        Assurez-vous que cet email expéditeur est bien validé dans votre compte Brevo (Expéditeurs & IP).
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSaveEmailConfig()}
-                    disabled={savingEmail || saving}
-                    className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    {savingEmail ? <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-white" /> : <Save size={15} />}
-                    <span>{savingEmail ? 'Enregistrement...' : 'Enregistrer la configuration Email'}</span>
-                  </button>
-                </div>
-
-                {/* Test Email Section */}
-                <div className="mt-4 p-5 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-3">
-                  <div className="flex items-center gap-2 text-indigo-900 font-bold text-xs uppercase tracking-wider">
-                    <Mail size={16} />
-                    <span>Tester la délivrabilité d'envoi d'email (Réel)</span>
-                  </div>
-                  <p className="text-xs text-indigo-700/80">
-                    Enregistrez d'abord vos paramètres ci-dessus, puis saisissez votre adresse pour recevoir un email de confirmation immédiat.
-                  </p>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <input
-                      type="email"
-                      placeholder="votre-adresse-email@gmail.com"
-                      value={testEmailAddress}
-                      onChange={(e) => setTestEmailAddress(e.target.value)}
-                      className="flex-1 px-4 py-2.5 bg-white border border-indigo-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleTestEmail}
-                      disabled={testEmailLoading}
-                      className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                    >
-                      {testEmailLoading ? (
-                        <>
-                          <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                          <span>Envoi en cours...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={15} />
-                          <span>Envoyer l'email de test</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </section>
-
-              <section className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest">Passerelle SMS & WhatsApp</h3>
                   <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-lg">
@@ -1463,7 +1134,6 @@ export default function SuperAdminSettings() {
                 {(() => {
                   const hasGlobalBrevo = Boolean(
                     settings.has_brevo_api_key ||
-                    String(settings.brevo_api_key || '').trim().startsWith('xkeysib-') ||
                     String(settings.sms_api_key || '').trim().startsWith('xkeysib-')
                   );
                   const effectiveSmsProvider =
@@ -1500,7 +1170,7 @@ export default function SuperAdminSettings() {
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-xs font-bold text-slate-500">
-                            {effectiveSmsProvider === 'brevo' ? 'Clé API Brevo SMS (ou laisse vide si clé globale ci-dessus)' : 'API Key / Account SID'}
+                            {effectiveSmsProvider === 'brevo' ? 'Clé API Brevo SMS (optionnel si configurée côté serveur)' : 'API Key / Account SID'}
                           </label>
                           {(settings.has_sms_api_key || settings.sms_api_key === '••••••••') && (
                             <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
@@ -1521,7 +1191,7 @@ export default function SuperAdminSettings() {
                                 : {})
                             }));
                           }}
-                          placeholder={effectiveSmsProvider === 'brevo' ? 'xkeysib-... (optionnel si clé Brevo globale remplie)' : 'ACxxxxxxxxxxxxxxxxxxxxxxxx'}
+                          placeholder={effectiveSmsProvider === 'brevo' ? 'xkeysib-... (optionnel)' : 'ACxxxxxxxxxxxxxxxxxxxxxxxx'}
                           className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium" 
                         />
                       </div>
@@ -1600,7 +1270,6 @@ export default function SuperAdminSettings() {
                 {(() => {
                   const hasGlobalBrevoWa = Boolean(
                     settings.has_brevo_api_key ||
-                    String(settings.brevo_api_key || '').trim().startsWith('xkeysib-') ||
                     String(settings.whatsapp_api_key || '').trim().startsWith('xkeysib-')
                   );
                   const effectiveWaProvider =

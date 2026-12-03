@@ -18,5 +18,6 @@ bun.lockb
 .env*
 !.env.example
 .jwt_secret
+.runtime_cache/
 public/uploads/
 

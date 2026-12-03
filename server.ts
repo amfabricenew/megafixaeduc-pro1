@@ -6204,6 +6204,21 @@ function parseEmailSender(fromHeader: string, fallbackUser: string) {
   return { name: 'MégafixaEduc Pro', email: (fallbackUser || 'noreply@megafixaeduc.com').trim() };
 }
 
+// ============================================================================
+// Configuration Email Globale de la Plateforme (Brevo API / Relais SMTP / Gmail)
+// Configurée côté code serveur & variables d'environnement (.env / Cloud)
+// ============================================================================
+const PLATFORM_EMAIL_CONFIG = {
+  provider: (process.env.EMAIL_PROVIDER || '').trim(), // 'brevo_api' | 'smtp' | '' (auto-détecté)
+  brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
+  smtpHost: (process.env.SMTP_HOST || '').trim(), // ex: 'smtp-relay.brevo.com' ou 'smtp.gmail.com'
+  smtpPort: (process.env.SMTP_PORT || '').trim(), // '587' (STARTTLS) ou '465' (SSL/TLS)
+  smtpSecure: (process.env.SMTP_SECURE || '').trim(), // 'true' pour 465, 'false' pour 587
+  smtpUser: (process.env.SMTP_USER || '').trim(),
+  smtpPass: (process.env.SMTP_PASS || '').trim(),
+  emailFrom: (process.env.EMAIL_FROM || '').trim(), // ex: '"MégafixaEduc Pro" <contact@domaine.com>'
+};
+
 async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
   email_provider: string;
   brevo_api_key: string;
@@ -6244,27 +6259,36 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     } catch (err) {}
   }
 
-  // 2. Fallback to platform global super_admin_settings if not custom
+  // 2. Global platform configuration: code / env config takes priority, falling back to any legacy stored values if blank
   if (!isCustom) {
+    dbProvider = PLATFORM_EMAIL_CONFIG.provider;
+    dbBrevoApiKey = PLATFORM_EMAIL_CONFIG.brevoApiKey;
+    dbHost = PLATFORM_EMAIL_CONFIG.smtpHost;
+    dbPort = PLATFORM_EMAIL_CONFIG.smtpPort;
+    dbUser = PLATFORM_EMAIL_CONFIG.smtpUser;
+    dbPass = PLATFORM_EMAIL_CONFIG.smtpPass;
+    dbSecure = PLATFORM_EMAIL_CONFIG.smtpSecure;
+    dbFrom = PLATFORM_EMAIL_CONFIG.emailFrom;
+
     try {
       const rows = db.prepare(`
         SELECT key, value FROM super_admin_settings
         WHERE key IN ('email_provider', 'brevo_api_key', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_secure', 'email_from')
       `).all() as any[];
       for (const r of rows) {
-        if (r.key === 'email_provider' && r.value) dbProvider = r.value;
-        if (r.key === 'brevo_api_key' && r.value) dbBrevoApiKey = r.value;
-        if (r.key === 'smtp_host' && r.value) dbHost = r.value;
-        if (r.key === 'smtp_port' && r.value) dbPort = r.value;
-        if (r.key === 'smtp_user' && r.value) dbUser = r.value;
-        if (r.key === 'smtp_pass' && r.value) dbPass = r.value;
-        if (r.key === 'smtp_secure' && r.value) dbSecure = r.value;
-        if (r.key === 'email_from' && r.value) dbFrom = r.value;
+        if (r.key === 'email_provider' && r.value && !dbProvider) dbProvider = r.value;
+        if (r.key === 'brevo_api_key' && r.value && !dbBrevoApiKey) dbBrevoApiKey = r.value;
+        if (r.key === 'smtp_host' && r.value && !dbHost) dbHost = r.value;
+        if (r.key === 'smtp_port' && r.value && !dbPort) dbPort = r.value;
+        if (r.key === 'smtp_user' && r.value && !dbUser) dbUser = r.value;
+        if (r.key === 'smtp_pass' && r.value && !dbPass) dbPass = r.value;
+        if (r.key === 'smtp_secure' && r.value && !dbSecure) dbSecure = r.value;
+        if (r.key === 'email_from' && r.value && !dbFrom) dbFrom = r.value;
       }
     } catch (err) {}
   }
 
-  // Apply temporary test overrides (e.g. unsaved values in admin UI) while preserving saved secrets if masked or blank
+  // Apply temporary test overrides (e.g. per-school gateway testing) while preserving saved secrets if masked or blank
   if (overrideConfig && typeof overrideConfig === 'object') {
     const isMaskedSecret = (v: any) => {
       const s = String(v || '').trim();
@@ -6296,21 +6320,21 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     }
   }
 
-  const brevoApiKey = (dbBrevoApiKey || process.env.BREVO_API_KEY || '').trim();
-  const host = (dbHost || process.env.SMTP_HOST || (brevoApiKey ? 'smtp-relay.brevo.com' : 'smtp.gmail.com')).trim();
+  const brevoApiKey = (dbBrevoApiKey || PLATFORM_EMAIL_CONFIG.brevoApiKey || '').trim();
+  const host = (dbHost || PLATFORM_EMAIL_CONFIG.smtpHost || (brevoApiKey ? 'smtp-relay.brevo.com' : 'smtp.gmail.com')).trim();
   const isGmailHost = host.toLowerCase().includes('gmail');
-  const rawPort = (dbPort || process.env.SMTP_PORT || (isGmailHost ? '465' : '587')).trim();
+  const rawPort = (dbPort || PLATFORM_EMAIL_CONFIG.smtpPort || (isGmailHost ? '465' : '587')).trim();
   const port = parseInt(rawPort, 10) || (isGmailHost ? 465 : 587);
   // Enforce standard SMTP TLS rules: 465 => implicit SSL/TLS (true); 587/25/2525 => STARTTLS (false)
   const secure = port === 465
     ? true
     : ((port === 587 || port === 25 || port === 2525)
         ? false
-        : (dbSecure ? dbSecure === 'true' : process.env.SMTP_SECURE === 'true'));
-  const user = (dbUser || process.env.SMTP_USER || '').trim();
-  const pass = (dbPass || process.env.SMTP_PASS || '').trim();
+        : (dbSecure ? dbSecure === 'true' : PLATFORM_EMAIL_CONFIG.smtpSecure === 'true'));
+  const user = (dbUser || PLATFORM_EMAIL_CONFIG.smtpUser || '').trim();
+  const pass = (dbPass || PLATFORM_EMAIL_CONFIG.smtpPass || '').trim();
   const fallbackSenderEmail = user.includes('@') ? user : 'noreply@megafixaeduc.com';
-  const from = (dbFrom || process.env.EMAIL_FROM || `"MégafixaEduc Pro" <${fallbackSenderEmail}>`).trim();
+  const from = (dbFrom || PLATFORM_EMAIL_CONFIG.emailFrom || `"MégafixaEduc Pro" <${fallbackSenderEmail}>`).trim();
 
   const hasWorkingSmtp = Boolean(user && pass && isValidSmtpHost(host));
   const shouldAutoPreferBrevoApi = Boolean(brevoApiKey) && (
