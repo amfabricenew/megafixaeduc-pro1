@@ -468,9 +468,13 @@ const executeSingleFetch = async (
       if (!isMutation) {
         markRateLimited(4000);
       }
-    } else if (res.status === 502 && !resContentType.includes('application/json') && retryCount < (isMutation ? 1 : 2)) {
-      // Upstream proxy 502 (server waking/restarting before reaching Express): wait briefly and retry
-      const delayMs = isMutation ? 1500 : (retryCount === 0 ? 1200 : 2500);
+    } else if (
+      [502, 503, 504].includes(res.status) &&
+      !resContentType.includes('application/json') &&
+      retryCount < 2
+    ) {
+      // Upstream reverse-proxy 502/503/504 (non-JSON: container cold-start or socket reset before reaching Express)
+      const delayMs = retryCount === 0 ? 1200 : 2500;
       await new Promise(resolve => setTimeout(resolve, delayMs));
       return executeSingleFetch(input, init, retryCount + 1);
     } else if (!isMutation) {
@@ -516,9 +520,14 @@ const executeSingleFetch = async (
     if (init?.signal?.aborted) {
       throw netErr;
     }
-    // Only retry idempotent GETs once on transient network drop — never duplicate mutations
-    if (!isMutation && retryCount < 1 && (methodUpper === 'GET' || netErr?.name === 'TypeError')) {
-      await new Promise(resolve => setTimeout(resolve, 400));
+    const isIdempotentConfigSave =
+      methodUpper === 'PUT' || url.includes('/api/super-admin/settings');
+    // Retry idempotent GETs and idempotent config saves once on transient connection drop
+    if (
+      retryCount < 1 &&
+      ((!isMutation && (methodUpper === 'GET' || netErr?.name === 'TypeError')) || isIdempotentConfigSave)
+    ) {
+      await new Promise(resolve => setTimeout(resolve, isIdempotentConfigSave ? 800 : 400));
       return executeSingleFetch(input, init, retryCount + 1);
     }
 

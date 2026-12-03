@@ -40,6 +40,7 @@ import {
   loadSchoolBackupFromCloudSql,
   saveMasterCheckpointToCloudSql,
   saveSchoolBackupToCloudSql,
+  upsertSuperAdminSettingsToCloudSql,
 } from "./src/db/cloudPersistence.ts";
 import { getOrCreateUser } from "./src/db/users.ts";
 import firebaseConfig from "./firebase-applet-config.json";
@@ -2202,7 +2203,7 @@ async function ensureCloudSqlHydrated(): Promise<void> {
               `[Cloud SQL] Hydrated from PostgreSQL v${remoteCp.version} (mode=${forceReplaceAll ? 'authoritative_replace' : 'merge'}, applied=${res.applied}, adapted=${res.adapted}).`
             );
 
-            if (avoidOverwritingNewerLocalRealData && remoteNorm) {
+            if (remoteNorm) {
               applyNormalizedStateFromPg(remoteNorm);
             }
           } else if (remoteNorm) {
@@ -7349,6 +7350,7 @@ async function startServer() {
       } else if (req.method === 'GET' && Date.now() - lastPgCheckAt >= 15000) {
         void ensureCloudSqlHydrated().catch(() => {});
       }
+      req._pgHydrationChecked = true;
     }
     res.setHeader('X-App-Build-Version', APP_BUILD_ID);
     res.setHeader('X-App-Data-Version', String(serverDataVersion));
@@ -7542,17 +7544,20 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     return res.status(401).json({ error: "Accès refusé. Veuillez vous connecter avec vos identifiants." });
   }
 
-  if (!hasSyncedCanonicalJwtSecret) {
-    await Promise.race([
-      ensureCanonicalJwtSecretReady().catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 5000)),
-    ]);
-  }
-  if (!hasCompletedInitialPgHydration) {
-    await Promise.race([
-      ensureCloudSqlHydrated().catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 8000)),
-    ]);
+  if (!req._pgHydrationChecked) {
+    if (!hasSyncedCanonicalJwtSecret) {
+      await Promise.race([
+        ensureCanonicalJwtSecretReady().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ]);
+    }
+    if (!hasCompletedInitialPgHydration) {
+      await Promise.race([
+        ensureCloudSqlHydrated().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 8000)),
+      ]);
+    }
+    req._pgHydrationChecked = true;
   }
 
   let { user, err } = verifyJwtTokenWithFallback(token);
@@ -35542,6 +35547,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       ]);
       const stmtSaas = db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)");
       const stmtSuper = db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, ?)");
+      const persistedRows: Array<{ key: string; value: string }> = [];
+
       db.transaction(() => {
         for (const [key, value] of Object.entries(updates)) {
           if (
@@ -35562,25 +35569,31 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           }
           stmtSaas.run(key, valStr);
           stmtSuper.run(key, valStr);
+          persistedRows.push({ key, value: valStr });
         }
-        markSuperAdminConfigCustomized();
+        const updatedIso = markSuperAdminConfigCustomized();
+        persistedRows.push({ key: 'super_admin_config_customized', value: 'true' });
+        persistedRows.push({ key: 'super_admin_config_updated_at', value: updatedIso });
       })();
 
       bumpServerDataVersion();
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+
+      // Commit updated super_admin_settings directly to PostgreSQL (~30-80ms) before returning HTTP 200
+      if (!OFFLINE_MODE && isCloudSqlConfigured() && persistedRows.length > 0) {
+        await Promise.race([
+          upsertSuperAdminSettingsToCloudSql(persistedRows).catch(() => false),
+          new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      }
+
+      // Defer heavy full-SQL-dump & master checkpoint snapshot to background so UI saves never stall/timeout
       req._checkpointSaved = true;
       res.__persistedBeforeSend = true;
-      const bgSave = saveCheckpoint('super_admin_settings', { allowShrink: true }).catch((err) => {
-        console.warn('[POST /api/super-admin/settings] Background checkpoint warning:', err?.message || err);
-        return false;
-      });
-      await Promise.race([
-        bgSave,
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
-      ]);
+      scheduleCheckpoint('super_admin_settings', 150);
+
       res.json({ success: true, settings: buildSafeSuperAdminSettingsMap() });
     } catch (err: any) {
       console.error('[POST /api/super-admin/settings] Error:', err);
@@ -36097,17 +36110,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
-      const bgMessagingSave = saveCheckpoint('school_messaging_config', { allowShrink: true }).catch((err) => {
-        console.warn('[PUT /api/super-admin/schools/:id/messaging-config] Background checkpoint warning:', err?.message || err);
-        return false;
-      });
-      await Promise.race([
-        bgMessagingSave,
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]);
+      scheduleCheckpoint('school_messaging_config', 150);
 
       res.json({ success: true, message: "Configuration des passerelles enregistrée avec succès." });
     } catch (err: any) {

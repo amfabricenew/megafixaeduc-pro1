@@ -308,7 +308,11 @@ export default function SuperAdminSettings() {
         }
       } else {
         const errData = await response.json().catch(() => null);
-        toast.error(errData?.error || `Erreur lors de l'enregistrement (${response.status})`);
+        if (response.status === 503) {
+          toast.error(errData?.error || "Le serveur est momentanément indisponible (503). Veuillez réessayer dans un instant.");
+        } else {
+          toast.error(errData?.error || `Erreur lors de l'enregistrement (${response.status})`);
+        }
       }
     } catch (error: any) {
       toast.error(error?.message || "Erreur lors de l'enregistrement");
@@ -453,7 +457,6 @@ export default function SuperAdminSettings() {
   const toggleMethodActive = (id: string) => {
     const updated = paymentMethods.map(m => m.id === id ? { ...m, active: !m.active } : m);
     setPaymentMethods(updated);
-    toast.success("Statut mis à jour");
     handleSave(undefined, updated);
   };
 

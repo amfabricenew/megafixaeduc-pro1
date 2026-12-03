@@ -641,3 +641,40 @@ export async function listSchoolBackupsFromCloudSql(schoolId: number, limitCount
     return [];
   }
 }
+
+export async function upsertSuperAdminSettingsToCloudSql(
+  rows: Array<{ key: string; value: string }>
+): Promise<boolean> {
+  if (!isCloudSqlConfigured()) return false;
+  try {
+    const now = new Date();
+    const dedup = new Map<string, { key: string; value: string; updatedAt: Date }>();
+    for (const r of rows) {
+      if (!r?.key) continue;
+      const k = String(r.key);
+      dedup.set(k, {
+        key: k,
+        value: String(r.value ?? ''),
+        updatedAt: now,
+      });
+    }
+    const values = Array.from(dedup.values());
+    if (values.length === 0) return true;
+
+    await pgDb
+      .insert(superAdminSettings)
+      .values(values)
+      .onConflictDoUpdate({
+        target: superAdminSettings.key,
+        set: {
+          value: sql`excluded.value`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      });
+    return true;
+  } catch (error) {
+    console.warn('[Cloud SQL] Fast super_admin_settings upsert warning:', (error as any)?.message || error);
+    return false;
+  }
+}
+
