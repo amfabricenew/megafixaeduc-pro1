@@ -28,7 +28,8 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
-  MessageCircle
+  MessageCircle,
+  Send
 } from 'lucide-react';
 import SchoolMessagingModal from '../../components/super-admin/SchoolMessagingModal';
 import { apiFetch } from '../../utils/api';
@@ -265,23 +266,12 @@ export default function SuperAdminSettings() {
       const currentMethods = customMethods !== undefined ? customMethods : paymentMethods;
       const currentLinks = customLinks !== undefined ? customLinks : planPaymentLinks;
       const rawSettings = { ...(safeCustomSettings || settings) };
-      const serverManagedEmailKeys = new Set([
-        'email_provider',
-        'brevo_api_key',
-        'smtp_host',
-        'smtp_port',
-        'smtp_user',
-        'smtp_pass',
-        'smtp_secure',
-        'email_from',
-      ]);
       for (const key of Object.keys(rawSettings)) {
         if (
           rawSettings[key] === undefined ||
           key.startsWith('has_') ||
           key === 'super_admin_config_customized' ||
-          key === 'super_admin_config_updated_at' ||
-          serverManagedEmailKeys.has(key)
+          key === 'super_admin_config_updated_at'
         ) {
           delete rawSettings[key];
         }
@@ -321,10 +311,54 @@ export default function SuperAdminSettings() {
     }
   };
 
+  const [testEmailAddress, setTestEmailAddress] = React.useState('');
+  const [testEmailLoading, setTestEmailLoading] = React.useState(false);
   const [testSmsPhone, setTestSmsPhone] = React.useState('');
   const [testSmsLoading, setTestSmsLoading] = React.useState(false);
   const [testWhatsappPhone, setTestWhatsappPhone] = React.useState('');
   const [testWhatsappLoading, setTestWhatsappLoading] = React.useState(false);
+
+  const handleTestEmail = async () => {
+    const targetEmail = (testEmailAddress || settings.support_email || '').trim();
+    if (!targetEmail) {
+      toast.error("Veuillez entrer une adresse email de test");
+      return;
+    }
+    setTestEmailLoading(true);
+    try {
+      const response = await apiFetch('/api/super-admin/test-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          toEmail: targetEmail,
+          overrideConfig: {
+            email_provider: settings.email_provider || 'brevo_api',
+            brevo_api_key: settings.brevo_api_key,
+            smtp_host: settings.smtp_host,
+            smtp_port: settings.smtp_port,
+            smtp_user: settings.smtp_user,
+            smtp_pass: settings.smtp_pass,
+            smtp_secure: settings.smtp_secure,
+            email_from: settings.email_from,
+          }
+        })
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        if (data.simulated) {
+          toast(data.message, { icon: 'ℹ️' });
+        } else {
+          toast.success(data.message || "Email de test envoyé avec succès !");
+        }
+      } else {
+        toast.error(data.error || data.message || "Échec de l'envoi de l'email de test");
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Erreur lors du test d'envoi email");
+    } finally {
+      setTestEmailLoading(false);
+    }
+  };
 
   const handleTestSms = async () => {
     if (!testSmsPhone.trim()) {
@@ -481,7 +515,7 @@ export default function SuperAdminSettings() {
   const tabs = [
     { id: 'general', label: 'Général', icon: Settings },
     { id: 'payment', label: 'Moyens de Paiement', icon: CreditCard },
-    { id: 'email', label: 'SMS, WhatsApp & Notifications', icon: Smartphone },
+    { id: 'email', label: 'Email, SMS & Notifications', icon: Mail },
     { id: 'schools_messaging', label: 'Passerelles Écoles (SMTP & SMS)', icon: School },
     { id: 'security', label: 'Sécurité & API', icon: Shield },
     { id: 'maintenance', label: 'Maintenance', icon: Database },
@@ -1126,7 +1160,251 @@ export default function SuperAdminSettings() {
                 </button>
               </div>
 
-              <section className="space-y-4">
+              {/* Global Email Configuration (Brevo / SMTP / Gmail) */}
+              <section className="space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest flex items-center gap-2">
+                      <Mail size={16} className="text-indigo-600" />
+                      <span>Configuration Email (Brevo / SMTP / Gmail)</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Passerelle globale utilisée pour les OTP, licences, validations et notifications système.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev: any) => ({
+                          ...prev,
+                          email_provider: 'brevo_api',
+                        }))
+                      }
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
+                        (settings.email_provider || 'brevo_api') === 'brevo_api'
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      )}
+                    >
+                      Brevo API
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev: any) => ({
+                          ...prev,
+                          email_provider: 'smtp',
+                          smtp_host: 'smtp-relay.brevo.com',
+                          smtp_port: '587',
+                          smtp_secure: 'false',
+                        }))
+                      }
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
+                        settings.email_provider === 'smtp' && String(settings.smtp_host || '').includes('brevo')
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      )}
+                    >
+                      Brevo SMTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev: any) => ({
+                          ...prev,
+                          email_provider: 'smtp',
+                          smtp_host: 'smtp.gmail.com',
+                          smtp_port: '465',
+                          smtp_secure: 'true',
+                        }))
+                      }
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
+                        settings.email_provider === 'smtp' && String(settings.smtp_host || '').includes('gmail')
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      )}
+                    >
+                      Gmail SMTP
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const effectiveEmailProvider = settings.email_provider || (settings.has_brevo_api_key ? 'brevo_api' : 'smtp');
+                  const isGmailSmtp = String(settings.smtp_host || '').toLowerCase().includes('gmail');
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold text-slate-500">Mode d'envoi Email</label>
+                          <select
+                            value={effectiveEmailProvider}
+                            onChange={(e) => handleChange('email_provider', e.target.value)}
+                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                          >
+                            <option value="brevo_api">Brevo API v3 (HTTP — Recommandé Cloud)</option>
+                            <option value="smtp">Serveur SMTP (Gmail / Brevo Relay / Custom)</option>
+                          </select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold text-slate-500">Expéditeur (Email From)</label>
+                          <input
+                            type="text"
+                            value={settings.email_from || ''}
+                            onChange={(e) => handleChange('email_from', e.target.value)}
+                            placeholder='"MégafixaEduc Pro" <contact@megafixa.com>'
+                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                          />
+                        </div>
+
+                        {effectiveEmailProvider === 'brevo_api' ? (
+                          <div className="space-y-2 md:col-span-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-xs font-bold text-slate-500">Clé API Brevo (xkeysib-...)</label>
+                              {(settings.has_brevo_api_key || settings.brevo_api_key === '••••••••') && (
+                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                  ✓ Enregistré en sécurité
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              value={settings.brevo_api_key || ''}
+                              onChange={(e) => handleChange('brevo_api_key', e.target.value)}
+                              placeholder="xkeysib-xxxxxxxxxxxxxxxxxxxxxxxx"
+                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold text-slate-500">Hôte SMTP</label>
+                              <input
+                                type="text"
+                                value={settings.smtp_host || ''}
+                                onChange={(e) => handleChange('smtp_host', e.target.value)}
+                                placeholder="smtp.gmail.com ou smtp-relay.brevo.com"
+                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                              />
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                              <div className="space-y-2">
+                                <label className="text-xs font-bold text-slate-500">Port SMTP</label>
+                                <input
+                                  type="text"
+                                  value={settings.smtp_port || '587'}
+                                  onChange={(e) => {
+                                    const nextPort = e.target.value;
+                                    setSettings((prev: any) => ({
+                                      ...prev,
+                                      smtp_port: nextPort,
+                                      ...(nextPort.trim() === '465'
+                                        ? { smtp_secure: 'true' }
+                                        : nextPort.trim() === '587'
+                                          ? { smtp_secure: 'false' }
+                                          : {}),
+                                    }));
+                                  }}
+                                  placeholder="587 ou 465"
+                                  className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                />
+                              </div>
+                              <div className="space-y-2">
+                                <label className="text-xs font-bold text-slate-500">Chiffrement</label>
+                                <select
+                                  value={String(settings.smtp_secure || 'false')}
+                                  onChange={(e) => handleChange('smtp_secure', e.target.value)}
+                                  className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                >
+                                  <option value="false">STARTTLS (Port 587)</option>
+                                  <option value="true">SSL/TLS (Port 465)</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold text-slate-500">Utilisateur / Email SMTP</label>
+                              <input
+                                type="text"
+                                value={settings.smtp_user || ''}
+                                onChange={(e) => handleChange('smtp_user', e.target.value)}
+                                placeholder={isGmailSmtp ? 'votre.adresse@gmail.com' : 'identifiant@domaine.com'}
+                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-bold text-slate-500">
+                                  {isGmailSmtp ? 'Mot de passe d\'application Gmail' : 'Mot de passe SMTP'}
+                                </label>
+                                {(settings.has_smtp_pass || settings.smtp_pass === '••••••••') && (
+                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                    ✓ Enregistré en sécurité
+                                  </span>
+                                )}
+                              </div>
+                              <input
+                                type="password"
+                                value={settings.smtp_pass || ''}
+                                onChange={(e) => handleChange('smtp_pass', e.target.value)}
+                                placeholder="••••••••••••••••"
+                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      {effectiveEmailProvider === 'smtp' && isGmailSmtp && (
+                        <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-800">
+                          Pour Gmail, utilisez un <strong>Mot de passe d'application Google</strong> (16 caractères) après avoir activé la validation en 2 étapes sur votre compte Google.
+                        </div>
+                      )}
+
+                      <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-100 space-y-3">
+                        <h4 className="text-xs font-bold text-indigo-950 flex items-center gap-2">
+                          <Send size={15} />
+                          Tester la configuration Email globale
+                        </h4>
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                          <input
+                            type="email"
+                            placeholder={settings.support_email || 'email-test@domaine.com'}
+                            value={testEmailAddress}
+                            onChange={(e) => setTestEmailAddress(e.target.value)}
+                            className="flex-1 px-4 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleTestEmail}
+                            disabled={testEmailLoading}
+                            className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                          >
+                            {testEmailLoading ? (
+                              <>
+                                <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                                <span>Envoi...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Send size={14} />
+                                <span>Tester l'email</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </section>
+
+              <section className="space-y-4 pt-4 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest">Passerelle SMS & WhatsApp</h3>
                   <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-lg">

@@ -6260,7 +6260,7 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     } catch (err) {}
   }
 
-  // 2. Global platform configuration: code / env config takes priority, falling back to any legacy stored values if blank
+  // 2. Global platform configuration: code/env defaults, overridden by Super Admin settings in DB when configured
   if (!isCustom) {
     dbProvider = PLATFORM_EMAIL_CONFIG.provider;
     dbBrevoApiKey = PLATFORM_EMAIL_CONFIG.brevoApiKey;
@@ -6277,14 +6277,16 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
         WHERE key IN ('email_provider', 'brevo_api_key', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_secure', 'email_from')
       `).all() as any[];
       for (const r of rows) {
-        if (r.key === 'email_provider' && r.value && !dbProvider) dbProvider = r.value;
-        if (r.key === 'brevo_api_key' && r.value && !dbBrevoApiKey) dbBrevoApiKey = r.value;
-        if (r.key === 'smtp_host' && r.value && !dbHost) dbHost = r.value;
-        if (r.key === 'smtp_port' && r.value && !dbPort) dbPort = r.value;
-        if (r.key === 'smtp_user' && r.value && !dbUser) dbUser = r.value;
-        if (r.key === 'smtp_pass' && r.value && !dbPass) dbPass = r.value;
-        if (r.key === 'smtp_secure' && r.value && !dbSecure) dbSecure = r.value;
-        if (r.key === 'email_from' && r.value && !dbFrom) dbFrom = r.value;
+        const val = r.value !== undefined && r.value !== null ? String(r.value).trim() : '';
+        if (!val) continue;
+        if (r.key === 'email_provider') dbProvider = val;
+        if (r.key === 'brevo_api_key') dbBrevoApiKey = val;
+        if (r.key === 'smtp_host') dbHost = val;
+        if (r.key === 'smtp_port') dbPort = val;
+        if (r.key === 'smtp_user') dbUser = val;
+        if (r.key === 'smtp_pass') dbPass = val;
+        if (r.key === 'smtp_secure') dbSecure = val;
+        if (r.key === 'email_from') dbFrom = val;
       }
     } catch (err) {}
   }
