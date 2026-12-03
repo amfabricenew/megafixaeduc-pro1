@@ -7253,23 +7253,16 @@ async function startServer() {
     }
   }
 
-  // Database Initialization (canonical JWT secret + Cloud SQL hydration before accepting auth requests)
+  // Database Initialization (local schema ready synchronously; Cloud SQL hydration & JWT sync start immediately in background so port binds fast)
   try {
     await initializeDatabase();
   } catch (e) {
     console.error("Database initialization failed:", e);
   }
-  await Promise.race([
-    ensureCanonicalJwtSecretReady().catch(() => {}),
-    new Promise((resolve) => setTimeout(resolve, 4000)),
-  ]);
+  void ensureCanonicalJwtSecretReady().catch(() => {});
   const initialHydrationPromise = ensureCloudSqlHydrated().catch((e) => {
     console.warn("Background Cloud SQL hydration notice:", e?.message || e);
   });
-  await Promise.race([
-    initialHydrationPromise,
-    new Promise((resolve) => setTimeout(resolve, 3500)),
-  ]);
 
   const vitePromise = process.env.NODE_ENV !== "production"
     ? createViteServer({
@@ -36931,6 +36924,11 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running at http://localhost:${PORT}`);
   });
+
+  // Prevent 502 Bad Gateway on Cloud Run / reverse proxies caused by Node's 5s default keepAliveTimeout
+  server.keepAliveTimeout = 620000;
+  server.headersTimeout = 625000;
+  server.requestTimeout = 120000;
 
   server.on("error", (err: any) => {
     console.error("Server listen error:", err);

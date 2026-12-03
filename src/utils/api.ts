@@ -468,10 +468,16 @@ const executeSingleFetch = async (
       if (!isMutation) {
         markRateLimited(4000);
       }
+    } else if (res.status === 502 && !resContentType.includes('application/json') && retryCount < (isMutation ? 1 : 2)) {
+      // Upstream proxy 502 (server waking/restarting before reaching Express): wait briefly and retry
+      const delayMs = isMutation ? 1500 : (retryCount === 0 ? 1200 : 2500);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return executeSingleFetch(input, init, retryCount + 1);
     } else if (!isMutation) {
       const isBusinessJson503 = res.status === 503 && resContentType.includes('application/json');
-      if (retryCount < 1 && !isBusinessJson503 && [502, 503, 504].includes(res.status)) {
-        await new Promise(resolve => setTimeout(resolve, 700));
+      if (retryCount < 2 && !isBusinessJson503 && [502, 503, 504].includes(res.status)) {
+        const delay = retryCount === 0 ? 900 : 1800;
+        await new Promise(resolve => setTimeout(resolve, delay));
         return executeSingleFetch(input, init, retryCount + 1);
       }
     }
