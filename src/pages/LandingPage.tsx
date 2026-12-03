@@ -242,20 +242,20 @@ export default function LandingPage() {
       {/* Navigation Header */}
       <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200/80 shadow-sm">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between gap-2 h-16 sm:h-20">
+          <div className="flex items-center justify-between gap-2 sm:gap-4 min-h-16 sm:min-h-20 py-1.5">
             {/* Logo */}
-            <div className="flex items-center gap-2 sm:gap-3 cursor-pointer min-w-0" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
+            <div className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0 shrink overflow-hidden" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
               <img 
                 src={logoOfficial} 
                 alt="MégafixaEduc Pro Logo" 
-                className="h-8 sm:h-11 w-auto object-contain drop-shadow-sm shrink-0" 
+                className="h-8 sm:h-10 w-auto object-contain drop-shadow-sm shrink-0" 
                 onError={(e) => {
                   (e.target as HTMLImageElement).src = '/LOGO_MEGFIXAEDEUC_PRO.png';
                 }}
               />
-              <div className="min-w-0">
-                <span className="text-[15px] sm:text-xl md:text-2xl font-black tracking-tight text-slate-900 flex items-center leading-tight whitespace-nowrap">
-                  <span>Mégafixa<span className="text-primary-600">Educ</span></span>
+              <div className="min-w-0 overflow-hidden">
+                <span className="text-[15px] sm:text-xl font-black tracking-tight text-slate-900 flex items-center leading-tight min-w-0">
+                  <span className="truncate">Mégafixa<span className="text-primary-600">Educ</span></span>
                   <span className="hidden min-[390px]:inline-block text-[10px] sm:text-xs bg-primary-100 text-primary-800 font-bold px-1.5 sm:px-2 py-0.5 rounded-full uppercase ml-1.5 shrink-0">Pro</span>
                 </span>
                 <span className="hidden sm:block text-[10px] text-slate-500 font-medium truncate">Solution Intégrée de Gestion Scolaire</span>
@@ -263,43 +263,43 @@ export default function LandingPage() {
             </div>
 
             {/* Desktop Navigation Links */}
-            <nav className="hidden md:flex items-center gap-8 text-sm font-semibold text-slate-600">
-              <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="hover:text-primary-600 transition-colors">
+            <nav className="hidden xl:flex items-center gap-3.5 2xl:gap-6 text-[13px] 2xl:text-sm font-semibold text-slate-600 whitespace-nowrap shrink-0">
+              <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="hover:text-primary-600 transition-colors whitespace-nowrap shrink-0">
                 {t('Accueil')}
               </button>
-              <button onClick={() => scrollToSection('galerie')} className="hover:text-primary-600 transition-colors flex items-center gap-1.5">
+              <button onClick={() => scrollToSection('galerie')} className="hover:text-primary-600 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0">
                 <span>{t('Vie Scolaire')}</span>
-                <span className="w-1.5 h-1.5 rounded-full bg-[#fb5c03] animate-pulse" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#fb5c03] animate-pulse shrink-0" />
               </button>
-              <button onClick={() => scrollToSection('fonctionnalites')} className="hover:text-primary-600 transition-colors">
+              <button onClick={() => scrollToSection('fonctionnalites')} className="hover:text-primary-600 transition-colors whitespace-nowrap shrink-0">
                 {t('Fonctionnalités')}
               </button>
-              <button onClick={() => scrollToSection('apropos')} className="hover:text-primary-600 transition-colors">
+              <button onClick={() => scrollToSection('apropos')} className="hover:text-primary-600 transition-colors whitespace-nowrap shrink-0">
                 {t('À propos')}
               </button>
-              <button onClick={() => scrollToSection('tarifs')} className="hover:text-primary-600 transition-colors flex items-center gap-1">
+              <button onClick={() => scrollToSection('tarifs')} className="hover:text-primary-600 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0">
                 <span>{t('Tarifs')}</span>
-                <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.2 rounded-full">Formules</span>
+                <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.2 rounded-full shrink-0">Formules</span>
               </button>
-              <button onClick={() => scrollToSection('faq')} className="hover:text-primary-600 transition-colors flex items-center gap-1">
+              <button onClick={() => scrollToSection('faq')} className="hover:text-primary-600 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0">
                 {t('FAQ')}
               </button>
-              <button onClick={() => scrollToSection('conditions')} className="hover:text-primary-600 transition-colors">
+              <button onClick={() => scrollToSection('conditions')} className="hover:text-primary-600 transition-colors whitespace-nowrap shrink-0">
                 {t('Conditions')}
               </button>
-              <button onClick={() => scrollToSection('contact')} className="hover:text-primary-600 transition-colors">
+              <button onClick={() => scrollToSection('contact')} className="hover:text-primary-600 transition-colors whitespace-nowrap shrink-0">
                 {t('Nous contacter')}
               </button>
             </nav>
 
             {/* CTA Buttons */}
-            <div className="hidden lg:flex items-center gap-3">
+            <div className="hidden xl:flex items-center gap-2.5 shrink-0">
               {user ? (
                 <>
                   {user.role === 'super_admin' ? (
                     <Link
                       to="/super-admin"
-                      className="px-4 py-2 text-xs font-bold text-white bg-[#013efb] hover:bg-[#0134db] rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-[#013efb]/20"
+                      className="px-3.5 py-2 text-xs font-bold text-white bg-[#013efb] hover:bg-[#0134db] rounded-xl transition-all flex items-center gap-1.5 shadow-md shadow-[#013efb]/20 whitespace-nowrap shrink-0"
                     >
                       <ShieldCheck size={16} />
                       {t('Back-office Admin')}
@@ -307,7 +307,7 @@ export default function LandingPage() {
                   ) : (
                     <Link
                       to="/accueil"
-                      className="px-5 py-2 text-xs font-bold text-white bg-primary-600 hover:bg-primary-700 rounded-xl transition-all shadow-md shadow-primary-600/20 flex items-center gap-1.5 hover:scale-[1.02] active:scale-[0.98]"
+                      className="px-4 py-2 text-xs font-bold text-white bg-primary-600 hover:bg-primary-700 rounded-xl transition-all shadow-md shadow-primary-600/20 flex items-center gap-1.5 hover:scale-[1.02] active:scale-[0.98] whitespace-nowrap shrink-0"
                     >
                       <LayoutDashboard size={16} />
                       {t('Accéder à mon espace')}
@@ -318,7 +318,7 @@ export default function LandingPage() {
                 <>
                   <Link
                     to="/login"
-                    className="px-4 py-2 text-xs font-bold text-slate-700 hover:text-primary-600 hover:bg-slate-100 rounded-xl transition-all flex items-center gap-1.5"
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 hover:text-primary-600 hover:bg-slate-100 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
                     <LogIn size={16} />
                     {t('Se connecter')}
@@ -327,13 +327,13 @@ export default function LandingPage() {
               )}
 
               {/* Language Switcher */}
-              <div className="pl-1 border-l border-slate-200">
+              <div className="pl-2 border-l border-slate-200 shrink-0">
                 <LanguageSelector variant="dropdown" />
               </div>
             </div>
 
-            {/* Mobile Header Actions & Hamburger Button */}
-            <div className="flex md:hidden items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Mobile & Tablet Header Actions & Hamburger Button */}
+            <div className="flex xl:hidden items-center gap-1.5 sm:gap-2.5 shrink-0">
               <LanguageSelector
                 variant="dropdown"
                 className="[&>button]:h-9 [&>button]:px-2 sm:[&>button]:px-3 [&>button]:py-0 [&>button]:gap-1 [&>button]:rounded-xl [&>button>span]:hidden sm:[&>button>span]:inline"
@@ -364,14 +364,14 @@ export default function LandingPage() {
           </div>
         </div>
 
-        {/* Mobile Menu Drawer */}
+        {/* Mobile & Tablet Menu Drawer */}
         <AnimatePresence>
           {mobileMenuOpen && (
             <motion.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}
-              className="md:hidden bg-white border-b border-slate-200 px-4 pt-3 pb-6 space-y-3"
+              className="xl:hidden bg-white border-b border-slate-200 px-4 pt-3 pb-6 space-y-3"
             >
               <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-500">Langue / Language :</span>
