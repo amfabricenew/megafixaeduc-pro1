@@ -195,6 +195,8 @@ export default function SchoolCarousel({
             <img
               src={activeSlide.image}
               alt={activeSlide.title}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover object-center"
             />

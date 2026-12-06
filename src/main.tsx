@@ -3,7 +3,6 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { AuthProvider } from './contexts/AuthContext.tsx';
-import { FirebaseProvider } from './contexts/FirebaseContext.tsx';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
 import { registerSW } from 'virtual:pwa-register';
 import { initAutoUpdateMonitor } from './utils/appUpdater.ts';
@@ -82,7 +81,6 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
-        console.log('[PWA] Nouvelle version prête — activation automatique.');
         void updateSW(true);
       },
       onRegisteredSW(_swUrl, registration) {
@@ -98,9 +96,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
         };
         window.setInterval(triggerSwCheck, 300000);
       },
-      onOfflineReady() {
-        console.log('[PWA] MégafixaEduc disponible hors-ligne.');
-      }
+      onOfflineReady() {}
     });
   } catch (err) {
     console.warn('[PWA] Service worker registration bypassed:', err);
@@ -113,11 +109,9 @@ initAutoUpdateMonitor();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <FirebaseProvider>
-        <AuthProvider>
-          <App />
-        </AuthProvider>
-      </FirebaseProvider>
+      <AuthProvider>
+        <App />
+      </AuthProvider>
     </ErrorBoundary>
   </StrictMode>,
 );

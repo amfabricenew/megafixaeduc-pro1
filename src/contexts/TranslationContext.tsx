@@ -85,15 +85,17 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const lastSyncedSchoolLangRef = React.useRef<string | null>(null);
 
-  // Sync initial language from school info on mount
+  // Sync initial language from school info on mount ONLY when no local preference is stored yet
   useEffect(() => {
     let token: string | null = null;
+    let localLang: string | null = null;
     try {
       token = window.localStorage?.getItem('token') || null;
+      localLang = window.localStorage?.getItem('app_language') || null;
     } catch {
       token = null;
     }
-    if (token) {
+    if (token && !localLang) {
       apiFetch('/api/school-info', {
         headers: { 'Authorization': `Bearer ${token}` }
       })
@@ -101,13 +103,10 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
         .then(data => {
           if (data && data.langue && (data.langue === 'en' || data.langue === 'fr')) {
             lastSyncedSchoolLangRef.current = data.langue;
+            setLanguageState(data.langue as Language);
+            languageRef.current = data.langue as Language;
             try {
-              const localLang = window.localStorage?.getItem('app_language');
-              if (!localLang) {
-                setLanguageState(data.langue as Language);
-                languageRef.current = data.langue as Language;
-                window.localStorage?.setItem('app_language', data.langue);
-              }
+              window.localStorage?.setItem('app_language', data.langue);
             } catch {}
           }
         })
@@ -237,120 +236,169 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return;
     }
 
-    // English mode active: walk the tree and translate
+    // English mode active: walk initial document or only newly added subtrees via rAF
     let timerId: any = null;
+    let rafId: number | null = null;
     let isTranslating = false;
+    const pendingRoots = new Set<Node>();
 
-    const translateElements = () => {
+    const translateTextNode = (textNode: Node) => {
+      if ((textNode as any).__megTrans) return;
+      const parent = textNode.parentElement;
+      if (!parent) return;
+      const tag = parent.tagName.toLowerCase();
+      if (
+        tag === 'script' ||
+        tag === 'style' ||
+        tag === 'svg' ||
+        tag === 'path' ||
+        tag === 'code' ||
+        tag === 'pre' ||
+        tag === 'textarea' ||
+        tag === 'input'
+      ) {
+        return;
+      }
+      const val = textNode.nodeValue;
+      if (!val) return;
+      const trimmed = val.trim();
+      if (!trimmed) return;
+      const trans = translateText(trimmed, 'en');
+      if (trans !== trimmed) {
+        if (!(textNode as any).__origFr) {
+          (textNode as any).__origFr = val;
+        }
+        textNode.nodeValue = val.replace(trimmed, trans);
+        (textNode as any).__megTrans = true;
+      }
+    };
+
+    const translateSubtree = (root: Node) => {
+      if (!root) return;
+      if (root.nodeType === Node.TEXT_NODE) {
+        translateTextNode(root);
+        return;
+      }
+      if (root.nodeType !== Node.ELEMENT_NODE) return;
+      const rootEl = root as HTMLElement;
+
+      // 1. Translate inputs & textareas placeholders
+      if (rootEl.matches?.('input[placeholder], textarea[placeholder]')) {
+        const inp = rootEl as HTMLInputElement | HTMLTextAreaElement;
+        if (inp.placeholder && !(inp as any).__megTrans) {
+          const trimmed = inp.placeholder.trim();
+          const trans = translateText(trimmed, 'en');
+          if (trans !== trimmed) {
+            if (!inp.dataset.origPlaceholder) inp.dataset.origPlaceholder = inp.placeholder;
+            inp.placeholder = trans;
+            (inp as any).__megTrans = true;
+          }
+        }
+      }
+      const inputs = rootEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[placeholder], textarea[placeholder]');
+      inputs.forEach((inp) => {
+        if (inp.placeholder && !(inp as any).__megTrans) {
+          const trimmed = inp.placeholder.trim();
+          const trans = translateText(trimmed, 'en');
+          if (trans !== trimmed) {
+            if (!inp.dataset.origPlaceholder) inp.dataset.origPlaceholder = inp.placeholder;
+            inp.placeholder = trans;
+            (inp as any).__megTrans = true;
+          }
+        }
+      });
+
+      // 2. Translate titles and aria-labels
+      const titled = rootEl.querySelectorAll<HTMLElement>('[title]');
+      titled.forEach((el) => {
+        if (el.title && !(el as any).__megTransTitle) {
+          const tVal = el.title.trim();
+          const trans = translateText(tVal, 'en');
+          if (trans !== tVal) {
+            if (!el.dataset.origTitle) el.dataset.origTitle = el.title;
+            el.title = trans;
+            (el as any).__megTransTitle = true;
+          }
+        }
+      });
+
+      const ariaList = rootEl.querySelectorAll<HTMLElement>('[aria-label]');
+      ariaList.forEach((el) => {
+        const aria = el.getAttribute('aria-label');
+        if (aria && !(el as any).__megTransAria) {
+          const aVal = aria.trim();
+          const trans = translateText(aVal, 'en');
+          if (trans !== aVal) {
+            if (!el.dataset.origAria) el.dataset.origAria = aria;
+            el.setAttribute('aria-label', trans);
+            (el as any).__megTransAria = true;
+          }
+        }
+      });
+
+      // 3. Translate select <option> texts
+      const options = rootEl.querySelectorAll<HTMLOptionElement>('option');
+      options.forEach((opt) => {
+        const optText = opt.textContent;
+        if (optText && !opt.dataset.origText) {
+          const trimmed = optText.trim();
+          const trans = translateText(trimmed, 'en');
+          if (trans !== trimmed) {
+            opt.dataset.origText = optText;
+            opt.textContent = optText.replace(trimmed, trans);
+          }
+        }
+      });
+
+      // 4. Translate text nodes inside this subtree
+      const walker = document.createTreeWalker(
+        rootEl,
+        NodeFilter.SHOW_TEXT,
+        {
+          acceptNode: (node: Node) => {
+            if ((node as any).__megTrans) return NodeFilter.FILTER_REJECT;
+            const parent = node.parentElement;
+            if (!parent) return NodeFilter.FILTER_REJECT;
+            const tag = parent.tagName.toLowerCase();
+            if (
+              tag === 'script' ||
+              tag === 'style' ||
+              tag === 'svg' ||
+              tag === 'path' ||
+              tag === 'code' ||
+              tag === 'pre' ||
+              tag === 'textarea' ||
+              tag === 'input'
+            ) {
+              return NodeFilter.FILTER_REJECT;
+            }
+            const val = node.nodeValue;
+            if (!val || val.trim().length === 0) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        }
+      );
+
+      let currentNode = walker.nextNode();
+      while (currentNode) {
+        translateTextNode(currentNode);
+        currentNode = walker.nextNode();
+      }
+    };
+
+    const translateElements = (roots?: Node[]) => {
       if (isTranslating) return;
       isTranslating = true;
       try {
         if (!document.body) return;
-
-        // 1. Translate inputs & textareas placeholders
-        const inputs = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[placeholder], textarea[placeholder]');
-        inputs.forEach((inp) => {
-          if (inp.placeholder && !(inp as any).__megTrans) {
-            const trimmed = inp.placeholder.trim();
-            const trans = translateText(trimmed, 'en');
-            if (trans !== trimmed) {
-              if (!inp.dataset.origPlaceholder) {
-                inp.dataset.origPlaceholder = inp.placeholder;
-              }
-              inp.placeholder = trans;
-              (inp as any).__megTrans = true;
+        if (roots && roots.length > 0) {
+          for (const root of roots) {
+            if (document.body.contains(root)) {
+              translateSubtree(root);
             }
           }
-        });
-
-        // 2. Translate titles and aria-labels
-        const titled = document.querySelectorAll<HTMLElement>('[title]');
-        titled.forEach((el) => {
-          if (el.title && !(el as any).__megTransTitle) {
-            const tVal = el.title.trim();
-            const trans = translateText(tVal, 'en');
-            if (trans !== tVal) {
-              if (!el.dataset.origTitle) el.dataset.origTitle = el.title;
-              el.title = trans;
-              (el as any).__megTransTitle = true;
-            }
-          }
-        });
-
-        const ariaList = document.querySelectorAll<HTMLElement>('[aria-label]');
-        ariaList.forEach((el) => {
-          const aria = el.getAttribute('aria-label');
-          if (aria && !(el as any).__megTransAria) {
-            const aVal = aria.trim();
-            const trans = translateText(aVal, 'en');
-            if (trans !== aVal) {
-              if (!el.dataset.origAria) el.dataset.origAria = aria;
-              el.setAttribute('aria-label', trans);
-              (el as any).__megTransAria = true;
-            }
-          }
-        });
-
-        // 3. Translate select <option> texts
-        const options = document.querySelectorAll<HTMLOptionElement>('option');
-        options.forEach((opt) => {
-          const optText = opt.textContent;
-          if (optText && !opt.dataset.origText) {
-            const trimmed = optText.trim();
-            const trans = translateText(trimmed, 'en');
-            if (trans !== trimmed) {
-              opt.dataset.origText = optText;
-              opt.textContent = optText.replace(trimmed, trans);
-            }
-          }
-        });
-
-        // 4. Translate all text nodes in the document body
-        const walker = document.createTreeWalker(
-          document.body,
-          NodeFilter.SHOW_TEXT,
-          {
-            acceptNode: (node: Node) => {
-              if ((node as any).__megTrans) return NodeFilter.FILTER_REJECT;
-              const parent = node.parentElement;
-              if (!parent) return NodeFilter.FILTER_REJECT;
-              const tag = parent.tagName.toLowerCase();
-              if (
-                tag === 'script' || 
-                tag === 'style' || 
-                tag === 'svg' || 
-                tag === 'path' || 
-                tag === 'code' || 
-                tag === 'pre' ||
-                tag === 'textarea' ||
-                tag === 'input'
-              ) {
-                return NodeFilter.FILTER_REJECT;
-              }
-              const val = node.nodeValue;
-              if (!val || val.trim().length === 0) return NodeFilter.FILTER_REJECT;
-              return NodeFilter.FILTER_ACCEPT;
-            }
-          }
-        );
-
-        let currentNode = walker.nextNode();
-        while (currentNode) {
-          const val = currentNode.nodeValue;
-          if (val) {
-            const trimmed = val.trim();
-            if (trimmed.length > 0) {
-              const trans = translateText(trimmed, 'en');
-              if (trans !== trimmed) {
-                if (!(currentNode as any).__origFr) {
-                  (currentNode as any).__origFr = val;
-                }
-                currentNode.nodeValue = val.replace(trimmed, trans);
-                (currentNode as any).__megTrans = true;
-              }
-            }
-          }
-          currentNode = walker.nextNode();
+        } else {
+          translateSubtree(document.body);
         }
       } catch (err) {
         console.warn("DOM translation pass error:", err);
@@ -366,15 +414,22 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }, delay);
     };
 
-    // Immediate and follow-up passes
+    const flushPendingRoots = () => {
+      rafId = null;
+      if (pendingRoots.size === 0) return;
+      const batch = Array.from(pendingRoots);
+      pendingRoots.clear();
+      translateElements(batch);
+    };
+
+    // Initial full pass
     translateElements();
-    schedulePass(80);
-    schedulePass(300);
+    schedulePass(220);
 
     // Route changes & custom events
     const handleNavigation = () => {
       schedulePass(50);
-      schedulePass(250);
+      schedulePass(220);
     };
 
     window.addEventListener('popstate', handleNavigation);
@@ -384,23 +439,22 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     // Mutation observer for dynamically inserted tabs, modals, tables, toasts
     const observer = new MutationObserver((mutations) => {
-      let shouldTranslate = false;
+      let hasNewNodes = false;
       for (let i = 0; i < mutations.length; i++) {
         const mut = mutations[i];
         if (mut.addedNodes && mut.addedNodes.length > 0) {
           for (let j = 0; j < mut.addedNodes.length; j++) {
             const n = mut.addedNodes[j];
             if (n.nodeType === Node.ELEMENT_NODE || n.nodeType === Node.TEXT_NODE) {
-              shouldTranslate = true;
-              break;
+              pendingRoots.add(n);
+              hasNewNodes = true;
             }
           }
         }
-        if (shouldTranslate) break;
       }
 
-      if (shouldTranslate) {
-        schedulePass(80);
+      if (hasNewNodes && rafId === null) {
+        rafId = window.requestAnimationFrame(flushPendingRoots);
       }
     });
 
@@ -413,6 +467,8 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     return () => {
       if (timerId) clearTimeout(timerId);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      pendingRoots.clear();
       window.removeEventListener('popstate', handleNavigation);
       window.removeEventListener('hashchange', handleNavigation);
       window.removeEventListener('pageChanged', handleNavigation);

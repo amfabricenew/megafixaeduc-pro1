@@ -566,7 +566,107 @@ db.exec(`
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(school_id, user_id, step_key)
   );
+
+  CREATE TABLE IF NOT EXISTS auth_sessions (
+    sid TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    last_activity_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked INTEGER DEFAULT 0
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
 `);
+
+const SESSION_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
+const SESSION_PERSIST_THROTTLE_MS = 20 * 1000;
+const activeSessionIdleMap = new Map<string, { userId: number; lastActivityAt: number; revoked: boolean; lastPersistedAt: number }>();
+let lastSessionPruneAt = 0;
+
+function createAuthSession(userId: number): string {
+  const sid = crypto.randomUUID();
+  const now = Date.now();
+  activeSessionIdleMap.set(sid, { userId, lastActivityAt: now, revoked: false, lastPersistedAt: now });
+  try {
+    db.prepare(
+      "INSERT OR REPLACE INTO auth_sessions (sid, user_id, last_activity_at, created_at, revoked) VALUES (?, ?, ?, ?, 0)"
+    ).run(sid, userId, now, now);
+    if (now - lastSessionPruneAt > 10 * 60 * 1000) {
+      lastSessionPruneAt = now;
+      db.prepare("DELETE FROM auth_sessions WHERE last_activity_at < ?").run(now - 24 * 60 * 60 * 1000);
+    }
+  } catch {}
+  return sid;
+}
+
+function revokeAuthSession(sid?: string | null): void {
+  if (!sid) return;
+  const existing = activeSessionIdleMap.get(sid);
+  if (existing) {
+    existing.revoked = true;
+  }
+  try {
+    db.prepare("UPDATE auth_sessions SET revoked = 1 WHERE sid = ?").run(sid);
+  } catch {}
+}
+
+function touchAuthSession(
+  sid: string,
+  userId: number,
+  updateActivity: boolean
+): { valid: boolean; reason?: 'inactivity' | 'revoked'; lastActivityAt: number } {
+  const now = Date.now();
+  let entry = activeSessionIdleMap.get(sid);
+
+  if (!entry) {
+    try {
+      const row = db.prepare("SELECT user_id, last_activity_at, revoked FROM auth_sessions WHERE sid = ?").get(sid) as any;
+      if (row) {
+        entry = {
+          userId: Number(row.user_id || userId),
+          lastActivityAt: Number(row.last_activity_at || now),
+          revoked: Number(row.revoked || 0) === 1,
+          lastPersistedAt: Number(row.last_activity_at || now),
+        };
+        activeSessionIdleMap.set(sid, entry);
+      }
+    } catch {}
+  }
+
+  if (!entry) {
+    entry = { userId, lastActivityAt: now, revoked: false, lastPersistedAt: now };
+    activeSessionIdleMap.set(sid, entry);
+    try {
+      db.prepare(
+        "INSERT OR IGNORE INTO auth_sessions (sid, user_id, last_activity_at, created_at, revoked) VALUES (?, ?, ?, ?, 0)"
+      ).run(sid, userId, now, now);
+    } catch {}
+  }
+
+  if (entry.revoked) {
+    return { valid: false, reason: 'revoked', lastActivityAt: entry.lastActivityAt };
+  }
+
+  if (now - entry.lastActivityAt >= SESSION_INACTIVITY_TIMEOUT_MS) {
+    entry.revoked = true;
+    try {
+      db.prepare("UPDATE auth_sessions SET revoked = 1 WHERE sid = ?").run(sid);
+    } catch {}
+    return { valid: false, reason: 'inactivity', lastActivityAt: entry.lastActivityAt };
+  }
+
+  if (updateActivity) {
+    entry.lastActivityAt = now;
+    if (now - entry.lastPersistedAt >= SESSION_PERSIST_THROTTLE_MS) {
+      entry.lastPersistedAt = now;
+      try {
+        db.prepare("UPDATE auth_sessions SET last_activity_at = ? WHERE sid = ?").run(now, sid);
+      } catch {}
+    }
+  }
+
+  return { valid: true, lastActivityAt: entry.lastActivityAt };
+}
 
 function parseDbTimestampUtcMs(value: unknown): number {
   if (!value) return 0;
@@ -7349,7 +7449,13 @@ async function startServer() {
           initialHydrationPromise,
           new Promise((resolve) => setTimeout(resolve, 10000)),
         ]);
-      } else if (req.method === 'GET' && Date.now() - lastPgCheckAt >= 15000) {
+      } else if (
+        req.method === 'GET' &&
+        req.headers['x-background-poll'] !== '1' &&
+        reqPath !== '/notifications' &&
+        reqPath !== '/super-admin/notifications' &&
+        Date.now() - lastPgCheckAt >= 60000
+      ) {
         void ensureCloudSqlHydrated().catch(() => {});
       }
       req._pgHydrationChecked = true;
@@ -7364,6 +7470,8 @@ async function startServer() {
       const skipPaths = [
         '/api/auth/login',
         '/api/auth/refresh',
+        '/api/auth/ping',
+        '/api/auth/logout',
         '/api/auth/verify',
         '/api/auth/google',
         '/api/backups/cloud-sync-test',
@@ -7425,7 +7533,9 @@ async function startServer() {
             void persistMutationBeforeResponse()
               .catch(() => {})
               .finally(() => {
-                origJson(body);
+                if (!res.headersSent) {
+                  origJson(body);
+                }
               });
             return res;
           }
@@ -7437,7 +7547,9 @@ async function startServer() {
             void persistMutationBeforeResponse()
               .catch(() => {})
               .finally(() => {
-                origSend(body);
+                if (!res.headersSent) {
+                  origSend(body);
+                }
               });
             return res;
           }
@@ -7495,6 +7607,8 @@ async function startServer() {
         p === '/offline/status' ||
         p === '/auth/me' ||
         p === '/auth/refresh' ||
+        p === '/auth/ping' ||
+        p === '/auth/logout' ||
         p === '/notifications' ||
         p.startsWith('/super-admin/') ||
         p.startsWith('/send-email')
@@ -7587,12 +7701,44 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     return res.status(403).json({ error: "Ce compte n'est pas encore activé ou approuvé." });
   }
 
+  const sid = user.sid ? String(user.sid) : `legacy:${dbUser.id}:${user.iat || 0}`;
+  const reqPathClean = (req.path || '').toLowerCase();
+  const hasExplicitActivityHeader = req.headers['x-user-activity'] === '1';
+  const hasBackgroundPollHeader = req.headers['x-background-poll'] === '1';
+  const isPassivePollEndpoint =
+    req.method === 'GET' &&
+    (reqPathClean === '/notifications' ||
+      reqPathClean === '/super-admin/notifications' ||
+      reqPathClean === '/app-version' ||
+      reqPathClean === '/health' ||
+      reqPathClean === '/offline/status' ||
+      reqPathClean === '/auth/me' ||
+      reqPathClean === '/school-subscription' ||
+      reqPathClean === '/annees');
+  const isRealActivity =
+    hasExplicitActivityHeader ||
+    (!hasBackgroundPollHeader && !isPassivePollEndpoint && reqPathClean !== '/auth/refresh');
+
+  const sessionCheck = touchAuthSession(sid, dbUser.id, isRealActivity);
+  if (!sessionCheck.valid) {
+    const isInactive = sessionCheck.reason === 'inactivity';
+    return res.status(401).json({
+      error: isInactive
+        ? "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité."
+        : "Votre session a été fermée. Veuillez vous reconnecter.",
+      code: isInactive ? 'SESSION_INACTIVE' : 'SESSION_REVOKED',
+      reason: isInactive ? 'inactivity_timeout' : 'session_revoked',
+    });
+  }
+
+  req.sessionId = sid;
   req.user = {
     ...user,
     id: dbUser.id,
     email: dbUser.email,
     role: dbUser.role,
-    schoolId: dbUser.school_id
+    schoolId: dbUser.school_id,
+    sid
   };
   req.userId = dbUser.id;
   req.schoolId = dbUser.school_id;
@@ -23298,6 +23444,7 @@ function executeYearTransition(
       const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
 
       await ensureCanonicalJwtSecretReady().catch(() => {});
+      const sid = createAuthSession(user.id);
       const token = jwt.sign(
         { 
           id: user.id, 
@@ -23308,6 +23455,7 @@ function executeYearTransition(
           enseignant_id: enseignant_id || user.enseignant_id,
           cycle: cycle,
           google_id: user.google_id,
+          sid,
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
@@ -23577,6 +23725,7 @@ function executeYearTransition(
       logActivity(user.id, 'LOGIN_GOOGLE', 'USER', user.id, { email: user.email }, user.school_id);
 
       await ensureCanonicalJwtSecretReady().catch(() => {});
+      const sid = createAuthSession(user.id);
       const token = jwt.sign(
         { 
           id: user.id, 
@@ -23584,6 +23733,7 @@ function executeYearTransition(
           role: user.role, 
           schoolId: user.school_id, 
           eleve_id: user.eleve_id,
+          sid,
           lastSeen: new Date().toISOString() 
         },
         getJwtSecret(),
@@ -23854,6 +24004,7 @@ function executeYearTransition(
     const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
     
     await ensureCanonicalJwtSecretReady().catch(() => {});
+    const sid = createAuthSession(user.id);
     const token = jwt.sign(
       { 
         id: user.id, 
@@ -23863,6 +24014,7 @@ function executeYearTransition(
         eleve_id: user.eleve_id,
         enseignant_id: enseignant_id || user.enseignant_id,
         cycle: cycle,
+        sid,
         lastSeen: new Date().toISOString() 
       },
       getJwtSecret(),
@@ -23947,6 +24099,7 @@ function executeYearTransition(
         if (dbUser.permissions) parsedPermissions = JSON.parse(dbUser.permissions);
       } catch {}
 
+      const sid = req.sessionId || createAuthSession(dbUser.id);
       const freshToken = jwt.sign(
         {
           id: dbUser.id,
@@ -23956,6 +24109,7 @@ function executeYearTransition(
           eleve_id: dbUser.eleve_id,
           enseignant_id: dbUser.enseignant_id,
           google_id: dbUser.google_id,
+          sid,
           lastSeen: new Date().toISOString(),
         },
         getJwtSecret(),
@@ -23973,6 +24127,31 @@ function executeYearTransition(
     } catch (err: any) {
       res.status(500).json({ error: err?.message || "Erreur lors du renouvellement de session." });
     }
+  });
+
+  app.post("/api/auth/ping", authenticateToken, (req: any, res: any) => {
+    const sid = req.sessionId;
+    if (sid) {
+      touchAuthSession(sid, req.userId, true);
+    }
+    res.json({
+      success: true,
+      timeoutMs: SESSION_INACTIVITY_TIMEOUT_MS,
+      serverNow: Date.now(),
+    });
+  });
+
+  app.post("/api/auth/logout", (req: any, res: any) => {
+    try {
+      const authHeader = req.headers['authorization'];
+      const token = authHeader && authHeader.split(' ')[1];
+      if (token) {
+        const { user } = verifyJwtTokenWithFallback(token);
+        const sid = user?.sid ? String(user.sid) : (user?.id ? `legacy:${user.id}:${user.iat || 0}` : null);
+        revokeAuthSession(sid);
+      }
+    } catch {}
+    res.json({ success: true });
   });
 
   // --- AI & GOOGLE AUTH INTEGRATIONS ---

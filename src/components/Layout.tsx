@@ -103,6 +103,10 @@ export default function Layout() {
   const mainRef = React.useRef<HTMLElement>(null);
 
   React.useEffect(() => {
+    setIsSidebarOpen(false);
+  }, [location.pathname]);
+
+  React.useEffect(() => {
     if (location.hash) return;
     const resetMainScroll = () => {
       if (mainRef.current) {
@@ -870,11 +874,22 @@ export default function Layout() {
           )}
 
           <ErrorBoundary inline key={location.pathname + location.search}>
-            {!isTestOrSuperAdmin && activePlanScope && !isPathAllowedByPlan(activePlanScope, location.pathname) ? (
-              <SubscriptionGatedView path={location.pathname} currentPlan={activePlanScope} />
-            ) : (
-              <Outlet />
-            )}
+            <React.Suspense
+              fallback={
+                <div className="min-h-[45vh] flex items-center justify-center">
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="w-8 h-8 border-[3px] border-[#013efb] border-t-transparent rounded-full animate-spin" />
+                    <p className="text-xs font-medium text-slate-400">Chargement de la page...</p>
+                  </div>
+                </div>
+              }
+            >
+              {!isTestOrSuperAdmin && activePlanScope && !isPathAllowedByPlan(activePlanScope, location.pathname) ? (
+                <SubscriptionGatedView path={location.pathname} currentPlan={activePlanScope} />
+              ) : (
+                <Outlet />
+              )}
+            </React.Suspense>
           </ErrorBoundary>
         </div>
         

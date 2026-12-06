@@ -450,12 +450,9 @@ export default function FeaturesShowcase() {
       </div>
 
       {/* Features Grid */}
-      <motion.div 
-        layout
-        className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8"
-      >
-        <AnimatePresence>
-          {filteredFeatures.map((feature, index) => {
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
+        <AnimatePresence mode="popLayout">
+          {filteredFeatures.map((feature) => {
             const IconComponent = feature.icon;
             const currentTitle = getTitle(feature);
             const currentSubtitle = getSubtitle(feature);
@@ -467,11 +464,10 @@ export default function FeaturesShowcase() {
             return (
               <motion.div
                 key={feature.id}
-                layout
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                transition={{ duration: 0.3, delay: index * 0.04 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.18 }}
                 className="bg-white rounded-3xl border border-slate-200/90 shadow-sm hover:shadow-xl hover:border-primary-300 transition-all duration-300 flex flex-col overflow-hidden group"
               >
                 {/* Image Container with Document Mockup & Logo Watermark */}
@@ -479,6 +475,8 @@ export default function FeaturesShowcase() {
                   <img
                     src={feature.image}
                     alt={currentTitle}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
                   />
@@ -586,7 +584,7 @@ export default function FeaturesShowcase() {
             );
           })}
         </AnimatePresence>
-      </motion.div>
+      </div>
 
       {/* Lightbox / Modal for Full-Size Image Inspection */}
       <AnimatePresence>

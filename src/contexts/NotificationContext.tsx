@@ -156,7 +156,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const promise = (async () => {
       try {
-        const res = await apiFetch('/api/notifications');
+        const res = await apiFetch('/api/notifications', {
+          headers: { 'X-Background-Poll': '1' }
+        });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {

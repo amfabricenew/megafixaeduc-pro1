@@ -114,21 +114,12 @@ export default defineConfig(({mode}) => {
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
         'react-router-dom',
-        '@vis.gl/react-google-maps',
         'lucide-react',
         'framer-motion',
         'react-hot-toast',
         'clsx',
         'tailwind-merge',
         'date-fns',
-        'jspdf',
-        'jspdf-autotable',
-        'html-to-image',
-        'html2canvas',
-        'qrcode',
-        'qrcode.react',
-        'xlsx',
-        'recharts'
       ],
     },
     build: {
@@ -145,7 +136,7 @@ export default defineConfig(({mode}) => {
             if (id.includes('firebase') || id.includes('@firebase')) {
               return 'vendor-firebase';
             }
-            if (id.includes('framer-motion') || id.includes('/motion/')) {
+            if (id.includes('framer-motion')) {
               return 'vendor-motion';
             }
             if (id.includes('recharts') || id.includes('d3-')) {

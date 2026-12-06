@@ -1,13 +1,61 @@
 import { useEffect, useRef } from 'react';
 import { handleStaticApiFallback } from './cloudFallback';
 import { observeServerHeaders, markLocalDataVersionSeen } from './appUpdater';
-import { auth } from '../lib/firebase';
 
 let rateLimitedUntil = 0;
 let lastNotifyDispatchAt = 0;
 let sessionRefreshPromise: Promise<string | null> | null = null;
 let lastSessionRefreshFailedAt = 0;
 let lastProactiveRefreshAt = 0;
+
+export const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
+export const LAST_ACTIVITY_STORAGE_KEY = 'megafixa_last_activity';
+let lastDomActivityAt = Date.now();
+let lastStorageActivitySyncAt = 0;
+
+export function getLastUserActivityAt(): number {
+  try {
+    const raw = typeof window !== 'undefined' && window.localStorage ? window.localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) : null;
+    const stored = raw ? Number(raw) : 0;
+    if (Number.isFinite(stored) && stored > lastDomActivityAt) {
+      lastDomActivityAt = stored;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return lastDomActivityAt;
+}
+
+export function markUserActivity(broadcast = true): number {
+  const now = Date.now();
+  lastDomActivityAt = now;
+  if (now - lastStorageActivitySyncAt >= 2500) {
+    lastStorageActivitySyncAt = now;
+    try {
+      window.localStorage?.setItem(LAST_ACTIVITY_STORAGE_KEY, String(now));
+    } catch {
+      // ignore storage errors
+    }
+    if (broadcast && appSyncChannel) {
+      try {
+        appSyncChannel.postMessage({ type: 'USER_ACTIVITY', timestamp: now });
+      } catch {
+        // ignore channel errors
+      }
+    }
+  }
+  return now;
+}
+
+export function clearLastUserActivity(): void {
+  lastDomActivityAt = Date.now();
+  lastStorageActivitySyncAt = 0;
+  try {
+    window.localStorage?.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function isRateLimited(): boolean {
   return Date.now() < rateLimitedUntil;
@@ -29,8 +77,8 @@ export function markRateLimited(ms = 4000): void {
 // Global Request Queue + Concurrency Cap + In-flight GET Deduplication
 // Paces concurrent GET requests without blocking user mutations or retrying 429s
 // ============================================================================
-const MAX_CONCURRENT_API_REQUESTS = 4;
-const MIN_DISPATCH_GAP_MS = 25;
+const MAX_CONCURRENT_API_REQUESTS = 6;
+const MIN_DISPATCH_GAP_MS = 10;
 const GET_MICRO_CACHE_TTL_MS = 1500;
 
 interface QueuedTask {
@@ -245,6 +293,8 @@ function shouldSkipMutationBroadcast(url: string): boolean {
     url.includes('/api/auth/login') ||
     url.includes('/api/auth/google') ||
     url.includes('/api/auth/refresh') ||
+    url.includes('/api/auth/ping') ||
+    url.includes('/api/auth/logout') ||
     url.includes('/api/auth/verify')
   );
 }
@@ -252,6 +302,9 @@ function shouldSkipMutationBroadcast(url: string): boolean {
 export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (safeStorageGet('logged_out') === 'true') return null;
+  try {
+    if (window.sessionStorage?.getItem('megafixa_logout_reason')) return null;
+  } catch {}
   if (sessionRefreshPromise) return sessionRefreshPromise;
   if (!forceJwtRefresh && Date.now() - lastSessionRefreshFailedAt < 10000) return null;
 
@@ -285,7 +338,8 @@ export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<
         }
       }
 
-      // 2. Fallback: Firebase authenticated Google session
+      // 2. Fallback: Firebase authenticated Google session (loaded lazily so landing/app boot stays fast)
+      const { auth } = await import('../lib/firebase');
       const fbUser = auth?.currentUser;
       if (!fbUser || !fbUser.emailVerified) {
         lastSessionRefreshFailedAt = Date.now();
@@ -376,15 +430,27 @@ const executeSingleFetch = async (
 
   try {
     const runNetworkFetch = async () => {
+      const hasRecentDomActivity = Date.now() - getLastUserActivityAt() < 90000;
+      const applyCommonHeaders = (headers: Headers) => {
+        if (!isPublicApi && token && !headers.has('Authorization') && !headers.has('authorization')) {
+          headers.set('Authorization', `Bearer ${token}`);
+        }
+        if (!isPublicApi && selectedYearId && !headers.has('X-Academic-Year-ID')) {
+          headers.set('X-Academic-Year-ID', selectedYearId);
+        }
+        if (!isPublicApi && !headers.has('X-Background-Poll') && !headers.has('X-User-Activity')) {
+          if (hasRecentDomActivity || isMutation) {
+            headers.set('X-User-Activity', '1');
+          } else {
+            headers.set('X-Background-Poll', '1');
+          }
+        }
+      };
+
       if (isApiUrl) {
         if (input instanceof Request) {
           const newHeaders = new Headers(input.headers);
-          if (!isPublicApi && token && !newHeaders.has('Authorization')) {
-            newHeaders.set('Authorization', `Bearer ${token}`);
-          }
-          if (!isPublicApi && selectedYearId && !newHeaders.has('X-Academic-Year-ID')) {
-            newHeaders.set('X-Academic-Year-ID', selectedYearId);
-          }
+          applyCommonHeaders(newHeaders);
           if (init?.body && typeof init.body === 'string' && !newHeaders.has('Content-Type') && !newHeaders.has('content-type')) {
             const trimmed = init.body.trim();
             if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
@@ -396,12 +462,7 @@ const executeSingleFetch = async (
         } else {
           const newInit = { ...init, ...(controller ? { signal: controller.signal } : {}) };
           const headers = new Headers(newInit.headers || {});
-          if (!isPublicApi && token && !headers.has('Authorization') && !headers.has('authorization')) {
-            headers.set('Authorization', `Bearer ${token}`);
-          }
-          if (!isPublicApi && selectedYearId && !headers.has('X-Academic-Year-ID')) {
-            headers.set('X-Academic-Year-ID', selectedYearId);
-          }
+          applyCommonHeaders(headers);
           if (newInit.body && typeof newInit.body === 'string' && !headers.has('Content-Type') && !headers.has('content-type')) {
             const trimmed = newInit.body.trim();
             if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
@@ -446,19 +507,44 @@ const executeSingleFetch = async (
       url.includes('/api/auth/google') ||
       url.includes('/api/auth/register') ||
       url.includes('/api/auth/setup-password') ||
-      url.includes('/api/auth/refresh');
+      url.includes('/api/auth/refresh') ||
+      url.includes('/api/auth/logout');
 
-    if (res.status === 401 && isApiUrl && !isPublicApi && !isAuthCredentialEndpoint && retryCount === 0) {
-      const refreshedToken = await trySilentSessionRefresh();
-      if (refreshedToken) {
-        if (input instanceof Request) {
-          const retryHeaders = new Headers(input.headers);
-          retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
-          return executeSingleFetch(new Request(input, { headers: retryHeaders }), init, retryCount + 1);
-        } else {
-          const retryHeaders = new Headers(init?.headers || {});
-          retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
-          return executeSingleFetch(input, { ...init, headers: retryHeaders }, retryCount + 1);
+    if (res.status === 401 && isApiUrl && !isPublicApi && !isAuthCredentialEndpoint) {
+      const errBody = resContentType.includes('application/json')
+        ? await res.clone().json().catch(() => null)
+        : null;
+
+      if (
+        errBody?.code === 'SESSION_INACTIVE' ||
+        errBody?.code === 'SESSION_REVOKED' ||
+        errBody?.reason === 'inactivity_timeout'
+      ) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('megafixa-force-logout', {
+              detail: {
+                reason: errBody?.code === 'SESSION_INACTIVE' || errBody?.reason === 'inactivity_timeout' ? 'inactivity' : 'revoked',
+                message: errBody?.error,
+              },
+            })
+          );
+        }
+        return res;
+      }
+
+      if (retryCount === 0) {
+        const refreshedToken = await trySilentSessionRefresh();
+        if (refreshedToken) {
+          if (input instanceof Request) {
+            const retryHeaders = new Headers(input.headers);
+            retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+            return executeSingleFetch(new Request(input, { headers: retryHeaders }), init, retryCount + 1);
+          } else {
+            const retryHeaders = new Headers(init?.headers || {});
+            retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
+            return executeSingleFetch(input, { ...init, headers: retryHeaders }, retryCount + 1);
+          }
         }
       }
     }

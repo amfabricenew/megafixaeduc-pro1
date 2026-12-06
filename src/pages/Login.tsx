@@ -102,6 +102,15 @@ export default function Login() {
   };
 
   useEffect(() => {
+    try {
+      const logoutReason = window.sessionStorage?.getItem('megafixa_logout_reason');
+      if (logoutReason) {
+        window.sessionStorage.removeItem('megafixa_logout_reason');
+        setError(logoutReason);
+        toast(logoutReason, { icon: '⏱️', duration: 6000 });
+      }
+    } catch {}
+
     if (location.state) {
       if (location.state.loginIdentifier) {
         setEmail(location.state.loginIdentifier);

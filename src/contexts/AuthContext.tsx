@@ -1,6 +1,19 @@
-import { apiFetch, isRateLimited, trySilentSessionRefresh, proactiveSessionRefreshIfNeeded } from '../utils/api';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import {
+  apiFetch,
+  isRateLimited,
+  trySilentSessionRefresh,
+  proactiveSessionRefreshIfNeeded,
+  INACTIVITY_TIMEOUT_MS,
+  LAST_ACTIVITY_STORAGE_KEY,
+  markUserActivity,
+  getLastUserActivityAt,
+  clearLastUserActivity,
+} from '../utils/api';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { SchoolPlanDetails } from '../utils/subscriptions';
+
+const INACTIVITY_WARNING_MS = 14 * 60 * 1000;
+const LOGOUT_REASON_SESSION_KEY = 'megafixa_logout_reason';
 
 declare global {
   interface Window {
@@ -91,9 +104,50 @@ const isPublicUnblockedRoute = (): boolean => {
   );
 };
 
+const getInitialCachedUser = (): { user: User | null; serialized: string } => {
+  if (typeof window === 'undefined') return { user: null, serialized: '' };
+  if (safeGet('logged_out') === 'true' || !safeGet('token')) {
+    return { user: null, serialized: '' };
+  }
+  const lastActRaw = safeGet(LAST_ACTIVITY_STORAGE_KEY);
+  const lastActMs = lastActRaw ? Number(lastActRaw) : 0;
+  if (Number.isFinite(lastActMs) && lastActMs > 0 && Date.now() - lastActMs >= INACTIVITY_TIMEOUT_MS) {
+    safeSet('logged_out', 'true');
+    safeRemove('token');
+    safeRemove('user');
+    safeRemove('selected_year_id');
+    safeRemove('activeSpace');
+    clearLastUserActivity();
+    try {
+      window.sessionStorage?.setItem(
+        LOGOUT_REASON_SESSION_KEY,
+        "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité."
+      );
+    } catch {}
+    return { user: null, serialized: '' };
+  }
+  const raw = safeGet('user');
+  if (!raw) return { user: null, serialized: '' };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.id) {
+      markUserActivity(false);
+      return { user: parsed as User, serialized: raw };
+    }
+  } catch {
+    // ignore malformed cached user
+  }
+  return { user: null, serialized: '' };
+};
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(() => !isPublicUnblockedRoute());
+  const initialCache = React.useMemo(() => getInitialCachedUser(), []);
+  const [user, setUser] = useState<User | null>(initialCache.user);
+  const [loading, setLoading] = useState<boolean>(() => {
+    if (isPublicUnblockedRoute()) return false;
+    if (safeGet('logged_out') === 'true' || !safeGet('token')) return false;
+    return !initialCache.user;
+  });
   const [schoolPlan, setSchoolPlan] = useState<string | null>(null);
   const [schoolPlanDetails, setSchoolPlanDetails] = useState<SchoolPlanDetails | null>(null);
   const [years, setYears] = useState<any[]>([]);
@@ -153,7 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, 100);
   };
 
-  const userJsonRef = React.useRef<string>('');
+  const userJsonRef = React.useRef<string>(initialCache.serialized);
   const refreshInFlightRef = React.useRef<Promise<void> | null>(null);
 
   const refreshPlan = async () => {
@@ -254,8 +308,79 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return promise;
   };
 
+  const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
+  const logoutInProgressRef = React.useRef<boolean>(false);
+  const lastServerPingAtRef = React.useRef<number>(Date.now());
+
+  const logout = useCallback((reason?: 'manual' | 'inactivity' | 'revoked', customMessage?: string) => {
+    if (logoutInProgressRef.current) return;
+    logoutInProgressRef.current = true;
+
+    const activeToken = safeGet('token');
+    lastIdentifiedEmailRef.current = null;
+    userJsonRef.current = '';
+    setInactivityWarningSeconds(null);
+
+    if (reason === 'inactivity' || reason === 'revoked') {
+      try {
+        window.sessionStorage?.setItem(
+          LOGOUT_REASON_SESSION_KEY,
+          customMessage ||
+            (reason === 'inactivity'
+              ? "Votre compte a été déconnecté automatiquement après 15 minutes d'inactivité."
+              : "Votre session a expiré. Veuillez vous reconnecter.")
+        );
+      } catch {}
+    }
+
+    if (activeToken) {
+      try {
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          keepalive: true,
+          headers: { Authorization: `Bearer ${activeToken}` },
+        }).catch(() => {});
+      } catch {}
+    }
+
+    safeSet('logged_out', 'true');
+    safeRemove('token');
+    safeRemove('user');
+    safeRemove('selected_year_id');
+    safeRemove('activeSpace');
+    clearLastUserActivity();
+    setUser(null);
+    setSchoolPlan(null);
+    setSchoolPlanDetails(null);
+    setYears([]);
+    setSelectedYearIdState(null);
+
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('megafixa_app_sync');
+        ch.postMessage({ type: 'FORCE_LOGOUT', reason: reason || 'manual' });
+        ch.close();
+      }
+    } catch {}
+
+    import('../lib/firebase')
+      .then(({ auth }) => auth?.signOut?.())
+      .catch(() => {});
+
+    window.setTimeout(() => {
+      logoutInProgressRef.current = false;
+    }, 300);
+  }, []);
+
   const login = (token: string, userData: User) => {
+    logoutInProgressRef.current = false;
     safeRemove('logged_out');
+    try {
+      window.sessionStorage?.removeItem(LOGOUT_REASON_SESSION_KEY);
+    } catch {}
+    markUserActivity();
+    lastServerPingAtRef.current = Date.now();
+    setInactivityWarningSeconds(null);
     safeSet('token', token);
     const serialized = JSON.stringify(userData);
     userJsonRef.current = serialized;
@@ -269,21 +394,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshPlan();
       fetchYears();
     }
-  };
-
-  const logout = () => {
-    lastIdentifiedEmailRef.current = null;
-    userJsonRef.current = '';
-    safeSet('logged_out', 'true');
-    safeRemove('token');
-    safeRemove('user');
-    safeRemove('selected_year_id');
-    safeRemove('activeSpace');
-    setUser(null);
-    setSchoolPlan(null);
-    setSchoolPlanDetails(null);
-    setYears([]);
-    setSelectedYearIdState(null);
   };
 
   useEffect(() => {
@@ -308,29 +418,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Safety guard: never stay stuck in loading screen beyond 6 seconds
+    // Safety guard: never stay stuck in loading screen beyond 5 seconds
     const safetyTimer = setTimeout(() => {
       setLoading(false);
-    }, 6000);
+    }, 5000);
 
-    // Verify token with backend before granting access
-    refreshUser()
-      .then(() => {
-        try {
-          const cachedUserRaw = safeGet('user');
-          const cachedUser = cachedUserRaw ? JSON.parse(cachedUserRaw) : null;
-          if (cachedUser?.role !== 'super_admin') {
-            refreshPlan();
-            fetchYears();
-          }
-        } catch {
-          refreshPlan();
-          fetchYears();
-        }
-      })
-      .finally(() => {
-        clearTimeout(safetyTimer);
-      });
+    // Parallelize session validation with plan & academic year loading for faster startup
+    const initialRole = initialCache.user?.role;
+    const tasks: Promise<void>[] = [refreshUser()];
+    if (initialRole !== 'super_admin') {
+      tasks.push(refreshPlan(), fetchYears());
+    }
+
+    Promise.allSettled(tasks).finally(() => {
+      clearTimeout(safetyTimer);
+    });
 
     return () => clearTimeout(safetyTimer);
   }, []);
@@ -371,6 +473,126 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const userId = user?.id ?? null;
   const userRole = user?.role ?? null;
+
+  // Universal 15-minute inactivity auto-logout & cross-tab activity synchronization
+  useEffect(() => {
+    if (!userId) {
+      setInactivityWarningSeconds(null);
+      return;
+    }
+
+    if (!safeGet(LAST_ACTIVITY_STORAGE_KEY)) {
+      markUserActivity(false);
+    }
+
+    let lastLocalThrottleAt = 0;
+    const onHumanActivity = () => {
+      const now = Date.now();
+      if (now - lastLocalThrottleAt < 1500) return;
+      lastLocalThrottleAt = now;
+      markUserActivity(true);
+      setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'scroll',
+      'mousemove',
+    ];
+    activityEvents.forEach((evt) => {
+      window.addEventListener(evt, onHumanActivity, { passive: true });
+    });
+
+    const handleForceLogoutEvent = (e: Event) => {
+      const custom = e as CustomEvent<{ reason?: 'inactivity' | 'revoked'; message?: string }>;
+      logout(custom?.detail?.reason || 'inactivity', custom?.detail?.message);
+    };
+
+    const handleCrossTabStorage = (e: StorageEvent) => {
+      if (e.key === 'logged_out' && e.newValue === 'true') {
+        logout('inactivity');
+      } else if (e.key === LAST_ACTIVITY_STORAGE_KEY && e.newValue) {
+        setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
+      }
+    };
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+      try {
+        bc = new BroadcastChannel('megafixa_app_sync');
+        bc.onmessage = (event) => {
+          if (event.data?.type === 'USER_ACTIVITY') {
+            markUserActivity(false);
+            setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
+          } else if (event.data?.type === 'FORCE_LOGOUT') {
+            logout(event.data?.reason === 'inactivity' ? 'inactivity' : 'manual');
+          }
+        };
+      } catch {}
+    }
+
+    window.addEventListener('megafixa-force-logout', handleForceLogoutEvent);
+    window.addEventListener('storage', handleCrossTabStorage);
+
+    const idleCheckInterval = window.setInterval(() => {
+      const now = Date.now();
+      const lastAct = getLastUserActivityAt();
+      const elapsed = now - lastAct;
+
+      if (elapsed >= INACTIVITY_TIMEOUT_MS) {
+        logout('inactivity');
+        return;
+      }
+
+      if (elapsed >= INACTIVITY_WARNING_MS) {
+        const secs = Math.max(1, Math.ceil((INACTIVITY_TIMEOUT_MS - elapsed) / 1000));
+        setInactivityWarningSeconds(secs);
+      } else {
+        setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
+      }
+
+      // Sync recent human activity to the server every ~60s so active users stay seamlessly connected
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        elapsed < 65000 &&
+        now - lastServerPingAtRef.current >= 60000
+      ) {
+        lastServerPingAtRef.current = now;
+        const activeToken = safeGet('token');
+        if (activeToken) {
+          fetch('/api/auth/ping', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${activeToken}`,
+              'X-User-Activity': '1',
+            },
+          })
+            .then(async (res) => {
+              if (res.status === 401) {
+                const payload = await res.json().catch(() => null);
+                if (payload?.code === 'SESSION_INACTIVE' || payload?.code === 'SESSION_REVOKED') {
+                  logout(payload?.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked', payload?.error);
+                }
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    }, 5000);
+
+    return () => {
+      window.clearInterval(idleCheckInterval);
+      activityEvents.forEach((evt) => {
+        window.removeEventListener(evt, onHumanActivity);
+      });
+      window.removeEventListener('megafixa-force-logout', handleForceLogoutEvent);
+      window.removeEventListener('storage', handleCrossTabStorage);
+      if (bc) bc.close();
+    };
+  }, [userId, logout]);
 
   useEffect(() => {
     if (!userId) return;
@@ -453,7 +675,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       ) : (
-        children
+        <>
+          {children}
+          {user && inactivityWarningSeconds !== null && (
+            <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-md z-[9999] bg-slate-900 text-white px-4 py-3.5 rounded-2xl shadow-2xl border border-amber-400/40 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-300">Inactivité détectée</p>
+                <p className="text-xs text-slate-200 mt-0.5">
+                  Déconnexion automatique dans <span className="font-bold text-white">{inactivityWarningSeconds}s</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  markUserActivity(true);
+                  setInactivityWarningSeconds(null);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shrink-0 cursor-pointer transition-colors"
+              >
+                Rester connecté
+              </button>
+            </div>
+          )}
+        </>
       )}
     </AuthContext.Provider>
   );

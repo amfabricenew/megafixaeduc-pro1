@@ -205,7 +205,10 @@ export default function SuperAdminLayout() {
       const token = localStorage.getItem('token');
       if (!token) return;
       const res = await apiFetch('/api/super-admin/notifications', {
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Background-Poll': '1'
+        }
       });
       if (res.status === 429) {
         return;
@@ -590,7 +593,18 @@ export default function SuperAdminLayout() {
         {/* Content Area */}
         <div ref={superAdminContentRef} data-scroll-container="main" className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 scrollbar-hide">
           <div className="max-w-7xl mx-auto">
-            <Outlet />
+            <React.Suspense
+              fallback={
+                <div className="min-h-[45vh] flex items-center justify-center">
+                  <div className="flex flex-col items-center gap-3">
+                    <div className="w-8 h-8 border-[3px] border-[#013efb] border-t-transparent rounded-full animate-spin" />
+                    <p className="text-xs font-medium text-slate-400">Chargement...</p>
+                  </div>
+                </div>
+              }
+            >
+              <Outlet />
+            </React.Suspense>
           </div>
         </div>
       </main>
