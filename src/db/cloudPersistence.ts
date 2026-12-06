@@ -1,6 +1,6 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { pgDb, isCloudSqlConfigured, withTransientPgRecovery } from './index.ts';
 import {
   cloudCheckpoints,
@@ -691,6 +691,21 @@ export async function upsertSuperAdminSettingsToCloudSql(
     return true;
   } catch (error) {
     console.warn('[Cloud SQL] Fast super_admin_settings upsert warning:', (error as any)?.message || String(error));
+    return false;
+  }
+}
+
+export async function deleteSuperAdminSettingsFromCloudSql(keys: string[]): Promise<boolean> {
+  if (!isCloudSqlConfigured()) return false;
+  const cleanKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim()).filter(Boolean)));
+  if (cleanKeys.length === 0) return true;
+  try {
+    await withTransientPgRecovery(() =>
+      pgDb.delete(superAdminSettings).where(inArray(superAdminSettings.key, cleanKeys))
+    );
+    return true;
+  } catch (error) {
+    console.warn('[Cloud SQL] Fast super_admin_settings delete warning:', (error as any)?.message || String(error));
     return false;
   }
 }

@@ -31,6 +31,7 @@ import * as fedapay from 'fedapay';
 import { GoogleGenAI } from "@google/genai";
 import { isCloudSqlConfigured } from "./src/db/index.ts";
 import {
+  deleteSuperAdminSettingsFromCloudSql,
   getMasterCheckpointMeta,
   getOrInitCloudJwtSecret,
   getOrInitCloudJwtSecretDetailed,
@@ -5177,6 +5178,7 @@ try {
       custom_smtp_enabled INTEGER DEFAULT 0,
       email_provider TEXT DEFAULT 'smtp',
       brevo_api_key TEXT DEFAULT '',
+      resend_api_key TEXT DEFAULT '',
       smtp_host TEXT DEFAULT '',
       smtp_port TEXT DEFAULT '587',
       smtp_user TEXT DEFAULT '',
@@ -5221,6 +5223,7 @@ const ensureColumn = (tableName: string, colName: string, colDef: string) => {
 ensureColumn('sms_configs', 'custom_sms_enabled', 'INTEGER DEFAULT 0');
 ensureColumn('school_smtp_configs', 'email_provider', "TEXT DEFAULT 'smtp'");
 ensureColumn('school_smtp_configs', 'brevo_api_key', "TEXT DEFAULT ''");
+ensureColumn('school_smtp_configs', 'resend_api_key', "TEXT DEFAULT ''");
 ensureColumn('school_info', 'features_locked', 'INTEGER DEFAULT 0');
 ensureColumn('school_info', 'features_locked_motif', 'TEXT');
 ensureColumn('school_info', 'ai_provider', "TEXT DEFAULT 'gemini'");
@@ -6306,13 +6309,14 @@ function parseEmailSender(fromHeader: string, fallbackUser: string) {
 }
 
 // ============================================================================
-// Configuration Email Globale de la Plateforme (Brevo API / Relais SMTP / Gmail)
+// Configuration Email Globale de la Plateforme (Brevo API / Resend API / SMTP)
 // Configurée côté code serveur & variables d'environnement (.env / Cloud)
 // ============================================================================
 const PLATFORM_EMAIL_CONFIG = {
-  provider: (process.env.EMAIL_PROVIDER || '').trim(), // 'brevo_api' | 'smtp' | '' (auto-détecté)
+  provider: (process.env.EMAIL_PROVIDER || '').trim(), // 'brevo_api' | 'resend_api' | 'smtp' | '' (auto-détecté)
   brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
-  smtpHost: (process.env.SMTP_HOST || '').trim(), // ex: 'smtp-relay.brevo.com' ou 'smtp.gmail.com'
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  smtpHost: (process.env.SMTP_HOST || '').trim(), // ex: 'smtp-relay.brevo.com', 'smtp.resend.com', 'smtp.gmail.com'
   smtpPort: (process.env.SMTP_PORT || '').trim(), // '587' (STARTTLS) ou '465' (SSL/TLS)
   smtpSecure: (process.env.SMTP_SECURE || '').trim(), // 'true' pour 465, 'false' pour 587
   smtpUser: (process.env.SMTP_USER || '').trim(),
@@ -6323,6 +6327,7 @@ const PLATFORM_EMAIL_CONFIG = {
 async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
   email_provider: string;
   brevo_api_key: string;
+  resend_api_key: string;
   smtp_host: string;
   smtp_port: string;
   smtp_user: string;
@@ -6332,6 +6337,7 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
 }>) {
   let dbProvider = '';
   let dbBrevoApiKey = '';
+  let dbResendApiKey = '';
   let dbHost = '';
   let dbPort = '';
   let dbUser = '';
@@ -6339,16 +6345,19 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
   let dbSecure = '';
   let dbFrom = '';
   let isCustom = false;
+  let hasExplicitOverrideProvider = false;
 
-  // 1. If schoolId is provided, check if that school has custom SMTP / Brevo API enabled and configured
+  // 1. If schoolId is provided, check if that school has custom email config enabled
   if (schoolId) {
     try {
       const schoolSmtp = db.prepare("SELECT * FROM school_smtp_configs WHERE school_id = ?").get(schoolId) as any;
-      const hasCustomBrevo = schoolSmtp && schoolSmtp.custom_smtp_enabled === 1 && schoolSmtp.email_provider === 'brevo_api' && schoolSmtp.brevo_api_key;
-      const hasCustomSmtp = schoolSmtp && schoolSmtp.custom_smtp_enabled === 1 && schoolSmtp.smtp_host && schoolSmtp.smtp_user;
-      if (hasCustomBrevo || hasCustomSmtp) {
+      const hasCustomBrevo = schoolSmtp && schoolSmtp.custom_smtp_enabled === 1 && schoolSmtp.email_provider === 'brevo_api' && Boolean(schoolSmtp.brevo_api_key);
+      const hasCustomResend = schoolSmtp && schoolSmtp.custom_smtp_enabled === 1 && schoolSmtp.email_provider === 'resend_api' && Boolean(schoolSmtp.resend_api_key || String(schoolSmtp.smtp_pass || '').startsWith('re_'));
+      const hasCustomSmtp = schoolSmtp && schoolSmtp.custom_smtp_enabled === 1 && Boolean(schoolSmtp.smtp_host && schoolSmtp.smtp_user);
+      if (hasCustomBrevo || hasCustomResend || hasCustomSmtp) {
         dbProvider = schoolSmtp.email_provider || 'smtp';
         dbBrevoApiKey = schoolSmtp.brevo_api_key || '';
+        dbResendApiKey = schoolSmtp.resend_api_key || '';
         dbHost = schoolSmtp.smtp_host || '';
         dbPort = schoolSmtp.smtp_port || '587';
         dbUser = schoolSmtp.smtp_user || '';
@@ -6357,13 +6366,14 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
         dbFrom = schoolSmtp.email_from || '';
         isCustom = true;
       }
-    } catch (err) {}
+    } catch {}
   }
 
   // 2. Global platform configuration: code/env defaults, overridden by Super Admin settings in DB when configured
   if (!isCustom) {
     dbProvider = PLATFORM_EMAIL_CONFIG.provider;
     dbBrevoApiKey = PLATFORM_EMAIL_CONFIG.brevoApiKey;
+    dbResendApiKey = PLATFORM_EMAIL_CONFIG.resendApiKey;
     dbHost = PLATFORM_EMAIL_CONFIG.smtpHost;
     dbPort = PLATFORM_EMAIL_CONFIG.smtpPort;
     dbUser = PLATFORM_EMAIL_CONFIG.smtpUser;
@@ -6374,13 +6384,14 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     try {
       const rows = db.prepare(`
         SELECT key, value FROM super_admin_settings
-        WHERE key IN ('email_provider', 'brevo_api_key', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_secure', 'email_from')
+        WHERE key IN ('email_provider', 'brevo_api_key', 'resend_api_key', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_secure', 'email_from')
       `).all() as any[];
       for (const r of rows) {
         const val = r.value !== undefined && r.value !== null ? String(r.value).trim() : '';
         if (!val) continue;
         if (r.key === 'email_provider') dbProvider = val;
         if (r.key === 'brevo_api_key') dbBrevoApiKey = val;
+        if (r.key === 'resend_api_key') dbResendApiKey = val;
         if (r.key === 'smtp_host') dbHost = val;
         if (r.key === 'smtp_port') dbPort = val;
         if (r.key === 'smtp_user') dbUser = val;
@@ -6388,10 +6399,10 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
         if (r.key === 'smtp_secure') dbSecure = val;
         if (r.key === 'email_from') dbFrom = val;
       }
-    } catch (err) {}
+    } catch {}
   }
 
-  // Apply temporary test overrides (e.g. per-school gateway testing) while preserving saved secrets if masked or blank
+  // 3. Apply temporary test overrides while preserving stored secrets when masked or empty
   if (overrideConfig && typeof overrideConfig === 'object') {
     const isMaskedSecret = (v: any) => {
       const s = String(v || '').trim();
@@ -6399,9 +6410,13 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     };
     if (overrideConfig.email_provider !== undefined && String(overrideConfig.email_provider).trim() !== '') {
       dbProvider = String(overrideConfig.email_provider).trim();
+      hasExplicitOverrideProvider = true;
     }
     if (overrideConfig.brevo_api_key !== undefined && !isMaskedSecret(overrideConfig.brevo_api_key)) {
       dbBrevoApiKey = String(overrideConfig.brevo_api_key).trim();
+    }
+    if (overrideConfig.resend_api_key !== undefined && !isMaskedSecret(overrideConfig.resend_api_key)) {
+      dbResendApiKey = String(overrideConfig.resend_api_key).trim();
     }
     if (overrideConfig.smtp_host !== undefined && String(overrideConfig.smtp_host).trim() !== '') {
       dbHost = String(overrideConfig.smtp_host).trim();
@@ -6424,31 +6439,58 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
   }
 
   const brevoApiKey = (dbBrevoApiKey || PLATFORM_EMAIL_CONFIG.brevoApiKey || '').trim();
-  const host = (dbHost || PLATFORM_EMAIL_CONFIG.smtpHost || (brevoApiKey ? 'smtp-relay.brevo.com' : 'smtp.gmail.com')).trim();
+  const user = (dbUser || PLATFORM_EMAIL_CONFIG.smtpUser || '').trim();
+  const pass = (dbPass || PLATFORM_EMAIL_CONFIG.smtpPass || '').trim();
+  const isLegacyResendInSmtp = user.toLowerCase() === 'resend' && pass.startsWith('re_');
+  const resendApiKey = (
+    dbResendApiKey ||
+    PLATFORM_EMAIL_CONFIG.resendApiKey ||
+    (isLegacyResendInSmtp ? pass : '') ||
+    (pass.startsWith('re_') && (dbHost.toLowerCase().includes('resend') || dbProvider === 'resend_api') ? pass : '')
+  ).trim();
+
+  let host = (dbHost || PLATFORM_EMAIL_CONFIG.smtpHost || (brevoApiKey ? 'smtp-relay.brevo.com' : (resendApiKey ? 'smtp.resend.com' : 'smtp.gmail.com'))).trim();
+  if (isLegacyResendInSmtp && (!dbHost || dbHost.toLowerCase().includes('brevo'))) {
+    host = 'smtp.resend.com';
+  }
+
   const isGmailHost = host.toLowerCase().includes('gmail');
-  const rawPort = (dbPort || PLATFORM_EMAIL_CONFIG.smtpPort || (isGmailHost ? '465' : '587')).trim();
-  const port = parseInt(rawPort, 10) || (isGmailHost ? 465 : 587);
+  const isResendHost = host.toLowerCase().includes('resend.com');
+  const rawPort = (dbPort || PLATFORM_EMAIL_CONFIG.smtpPort || ((isGmailHost || isResendHost) ? '465' : '587')).trim();
+  const port = parseInt(rawPort, 10) || ((isGmailHost || isResendHost) ? 465 : 587);
   // Enforce standard SMTP TLS rules: 465 => implicit SSL/TLS (true); 587/25/2525 => STARTTLS (false)
   const secure = port === 465
     ? true
     : ((port === 587 || port === 25 || port === 2525)
         ? false
         : (dbSecure ? dbSecure === 'true' : PLATFORM_EMAIL_CONFIG.smtpSecure === 'true'));
-  const user = (dbUser || PLATFORM_EMAIL_CONFIG.smtpUser || '').trim();
-  const pass = (dbPass || PLATFORM_EMAIL_CONFIG.smtpPass || '').trim();
   const fallbackSenderEmail = user.includes('@') ? user : 'noreply@megafixaeduc.com';
   const from = (dbFrom || PLATFORM_EMAIL_CONFIG.emailFrom || `"MégafixaEduc Pro" <${fallbackSenderEmail}>`).trim();
 
   const hasWorkingSmtp = Boolean(user && pass && isValidSmtpHost(host));
-  const shouldAutoPreferBrevoApi = Boolean(brevoApiKey) && (
-    dbProvider === 'brevo_api' ||
-    host === 'api.brevo.com' ||
-    !dbProvider ||
-    (dbProvider === 'smtp' && !hasWorkingSmtp)
-  );
-  const provider = (shouldAutoPreferBrevoApi ? 'brevo_api' : (dbProvider || 'smtp')).trim();
+  let provider = (dbProvider || '').trim();
 
-  return { provider, brevoApiKey, host, port, secure, user, pass, from, isCustom };
+  if (provider === 'resend_api' || host === 'api.resend.com') {
+    provider = 'resend_api';
+  } else if (provider === 'brevo_api' || host === 'api.brevo.com') {
+    provider = 'brevo_api';
+  } else if (provider === 'smtp') {
+    if (hasWorkingSmtp || hasExplicitOverrideProvider) {
+      provider = 'smtp';
+    } else if (resendApiKey) {
+      provider = 'resend_api';
+    } else if (brevoApiKey) {
+      provider = 'brevo_api';
+    } else {
+      provider = 'smtp';
+    }
+  } else {
+    if (brevoApiKey) provider = 'brevo_api';
+    else if (resendApiKey) provider = 'resend_api';
+    else provider = 'smtp';
+  }
+
+  return { provider, brevoApiKey, resendApiKey, host, port, secure, user, pass, from, isCustom };
 }
 
 async function getGlobalSmsConfig(overrideConfig?: Partial<{
@@ -6553,6 +6595,7 @@ interface SendEmailOptions {
   overrideConfig?: Partial<{
     email_provider: string;
     brevo_api_key: string;
+    resend_api_key: string;
     smtp_host: string;
     smtp_port: string;
     smtp_user: string;
@@ -6571,6 +6614,8 @@ interface SendEmailResult {
   success: boolean;
   simulated: boolean;
   isCustom?: boolean;
+  providerUsed?: string;
+  fromUsed?: string;
   error?: string;
 }
 
@@ -6960,7 +7005,7 @@ async function sendViaBrevoHttpApi(
   attachments?: SendEmailOptions['attachments']
 ): Promise<SendEmailResult> {
   if (!cfg.brevoApiKey) {
-    return { success: false, simulated: false, isCustom: cfg.isCustom, error: "Clé API Brevo manquante (ex: xkeysib-...)." };
+    return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', error: "Clé API Brevo manquante (ex: xkeysib-...)." };
   }
 
   const senderObj = parseEmailSender(cfg.from, cfg.user);
@@ -6996,7 +7041,7 @@ async function sendViaBrevoHttpApi(
     if (brevoRes.ok) {
       const resJson = await brevoRes.json().catch(() => ({}));
       console.log(`[BREVO EMAIL SUCCESS] Sent to ${recipientStr} (MessageId: ${resJson?.messageId || 'ok'}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
-      return { success: true, simulated: false, isCustom: cfg.isCustom };
+      return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email };
     } else {
       const errData = await brevoRes.json().catch(() => ({}));
       let errMsg = errData?.message || `Erreur API Brevo Email (HTTP ${brevoRes.status})`;
@@ -7006,12 +7051,82 @@ async function sendViaBrevoHttpApi(
         errMsg = "Clé API Brevo (xkeysib-...) invalide ou refusée par Brevo.";
       }
       console.warn(`[BREVO EMAIL ERROR] ${errMsg}`);
-      return { success: false, simulated: false, isCustom: cfg.isCustom, error: errMsg };
+      return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email, error: errMsg };
     }
   } catch (err: any) {
     const errMsg = `Impossible de joindre l'API Brevo (https://api.brevo.com) : ${err?.message || err}`;
     console.warn(`[BREVO EMAIL NETWORK ERROR] ${errMsg}`);
-    return { success: false, simulated: false, isCustom: cfg.isCustom, error: errMsg };
+    return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email, error: errMsg };
+  }
+}
+
+async function sendViaResendHttpApi(
+  cfg: Awaited<ReturnType<typeof getSmtpConfig>>,
+  recipientArray: string[],
+  recipientStr: string,
+  subject: string,
+  text: string,
+  formattedHtml: string,
+  attachments?: SendEmailOptions['attachments']
+): Promise<SendEmailResult> {
+  const apiKey = (cfg.resendApiKey || (cfg.pass.startsWith('re_') ? cfg.pass : '')).trim();
+  if (!apiKey) {
+    return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'resend_api', error: "Clé API Resend manquante (ex: re_...)." };
+  }
+
+  const parsedSender = parseEmailSender(cfg.from, cfg.user.includes('@') ? cfg.user : 'onboarding@resend.dev');
+  const safeSenderEmail = parsedSender.email.includes('@') ? parsedSender.email : 'onboarding@resend.dev';
+  const formattedFrom = parsedSender.name ? `${parsedSender.name} <${safeSenderEmail}>` : safeSenderEmail;
+
+  const resendPayload: any = {
+    from: formattedFrom,
+    to: recipientArray,
+    subject,
+    html: formattedHtml,
+    text
+  };
+
+  if (attachments && attachments.length > 0) {
+    resendPayload.attachments = attachments.map(att => ({
+      filename: att.filename,
+      content: Buffer.isBuffer(att.content)
+        ? att.content.toString('base64')
+        : Buffer.from(String(att.content)).toString('base64')
+    }));
+  }
+
+  try {
+    const resendRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(resendPayload),
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (resendRes.ok) {
+      const resJson = await resendRes.json().catch(() => ({}));
+      console.log(`[RESEND EMAIL SUCCESS] Sent to ${recipientStr} (ID: ${resJson?.id || 'ok'}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
+      return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: 'resend_api', fromUsed: safeSenderEmail };
+    } else {
+      const errData = await resendRes.json().catch(() => ({}));
+      let errMsg = errData?.message || `Erreur API Resend (HTTP ${resendRes.status})`;
+      const lowerErr = String(errMsg).toLowerCase();
+      if (resendRes.status === 401 || lowerErr.includes('api key')) {
+        errMsg = "Clé API Resend (re_...) invalide ou révoquée.";
+      } else if (resendRes.status === 403 || lowerErr.includes('domain') || lowerErr.includes('verify') || lowerErr.includes('testing emails')) {
+        errMsg = `${errMsg} — Expéditeur actuel : "${safeSenderEmail}". Sur Resend, vérifiez votre domaine d'envoi ou utilisez "onboarding@resend.dev" pour vos tests vers l'email propriétaire du compte Resend.`;
+      }
+      console.warn(`[RESEND EMAIL ERROR] ${errMsg}`);
+      return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'resend_api', fromUsed: safeSenderEmail, error: errMsg };
+    }
+  } catch (err: any) {
+    const errMsg = `Impossible de joindre l'API Resend (https://api.resend.com) : ${err?.message || err}`;
+    console.warn(`[RESEND EMAIL NETWORK ERROR] ${errMsg}`);
+    return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'resend_api', fromUsed: safeSenderEmail, error: errMsg };
   }
 }
 
@@ -7045,18 +7160,40 @@ async function sendMailWithFallback(options: SendEmailOptions): Promise<SendEmai
       </div>
     `;
 
+  const isExplicitTestMode = Boolean(overrideConfig && typeof overrideConfig === 'object');
+  const isResendSmtpTarget = cfg.host.toLowerCase().includes('resend.com') || (cfg.user.toLowerCase() === 'resend' && cfg.pass.startsWith('re_'));
+
   try {
-    // Option A: Brevo Transactional Email HTTP API v3 (HTTPS port 443 - immune to cloud SMTP port blocks & IPv6 routing issues)
+    // Option A1: Resend Transactional Email HTTP API (HTTPS port 443)
+    if (cfg.provider === 'resend_api' || cfg.host === 'api.resend.com') {
+      return await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+    }
+
+    // Option A2: Brevo Transactional Email HTTP API v3 (HTTPS port 443)
     if (cfg.provider === 'brevo_api' || cfg.host === 'api.brevo.com') {
       return await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
     }
 
-    // Option B: Standard SMTP (supports Brevo SMTP Relay smtp-relay.brevo.com:587, Gmail, custom SMTP) over IPv4
+    // Option B: Standard SMTP (supports Gmail SMTP, Brevo SMTP Relay, Resend SMTP, custom SMTP) over IPv4
     const transporter = await createMailTransporter(schoolId, cfg);
 
     if (!transporter) {
-      if (cfg.brevoApiKey) {
-        return await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      if (!isExplicitTestMode) {
+        if (cfg.resendApiKey) {
+          return await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        }
+        if (cfg.brevoApiKey) {
+          return await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        }
+      } else {
+        return {
+          success: false,
+          simulated: false,
+          isCustom: cfg.isCustom,
+          providerUsed: 'smtp',
+          fromUsed: cfg.from,
+          error: "Configuration SMTP incomplète : vérifiez l'hôte SMTP, l'utilisateur et le mot de passe."
+        };
       }
       console.log(`
       --------------------------------------------------
@@ -7069,7 +7206,7 @@ async function sendMailWithFallback(options: SendEmailOptions): Promise<SendEmai
       Message: ${text}
       --------------------------------------------------
       `);
-      return { success: true, simulated: true, isCustom: cfg.isCustom };
+      return { success: true, simulated: true, isCustom: cfg.isCustom, providerUsed: 'simulation' };
     }
 
     const info = await transporter.sendMail({
@@ -7082,29 +7219,44 @@ async function sendMailWithFallback(options: SendEmailOptions): Promise<SendEmai
     });
 
     console.log(`[SMTP SUCCESS] Real email successfully sent to ${recipientStr} (ID: ${info.messageId}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}, Host: ${cfg.host}:${cfg.port}]`);
-    return { success: true, simulated: false, isCustom: cfg.isCustom };
+    return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: `smtp (${cfg.host}:${cfg.port})`, fromUsed: cfg.from };
   } catch (error: any) {
     console.warn(`[SMTP Warning] Could not send email via SMTP (${cfg.host}:${cfg.port}) to ${recipientStr}: ${error.message}`);
 
-    // Automatic resilient fallback to Brevo HTTP API v3 if an API key is configured (e.g. cloud container blocks port 465/587 or IPv6 unreachable)
-    if (cfg.brevoApiKey) {
-      console.log(`[SMTP->BREVO API FALLBACK] Retrying email delivery via Brevo HTTP API v3 (HTTPS 443)...`);
-      const fallbackRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
-      if (fallbackRes.success) {
-        return fallbackRes;
+    // Automatic HTTPS API fallback:
+    // - If using Resend SMTP (blocked port 465/587 in cloud), fallback directly to Resend HTTP API
+    if (isResendSmtpTarget && cfg.resendApiKey) {
+      console.log(`[SMTP->RESEND API FALLBACK] Retrying email delivery via Resend HTTP API (HTTPS 443)...`);
+      const fallbackRes = await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      if (fallbackRes.success) return fallbackRes;
+    }
+
+    // - During production runtime sends (not an explicit SMTP test button click), fallback to configured HTTP providers
+    if (!isExplicitTestMode) {
+      if (cfg.resendApiKey && !isResendSmtpTarget) {
+        console.log(`[SMTP->RESEND API FALLBACK] Retrying email delivery via Resend HTTP API (HTTPS 443)...`);
+        const fallbackRes = await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        if (fallbackRes.success) return fallbackRes;
+      }
+      if (cfg.brevoApiKey) {
+        console.log(`[SMTP->BREVO API FALLBACK] Retrying email delivery via Brevo HTTP API v3 (HTTPS 443)...`);
+        const fallbackRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        if (fallbackRes.success) return fallbackRes;
       }
     }
 
     let errorMessage = error.message || "Erreur d'envoi SMTP";
-    if (errorMessage.includes('535-5.7.8')) {
-      errorMessage = "Erreur d'authentification SMTP : Identifiants incorrects ou mot de passe d'application requis.";
+    if (errorMessage.includes('535-5.7.8') || errorMessage.includes('535 5.7.8') || errorMessage.toLowerCase().includes('invalid login')) {
+      errorMessage = cfg.host.toLowerCase().includes('gmail')
+        ? "Erreur d'authentification Gmail SMTP : utilisez votre adresse Gmail complète et un Mot de passe d'application Google (16 caractères, validation en 2 étapes requise)."
+        : "Erreur d'authentification SMTP : identifiants ou mot de passe incorrects.";
     } else if (errorMessage.includes('ENETUNREACH') || errorMessage.includes('ETIMEDOUT') || errorMessage.includes('ECONNREFUSED')) {
-      errorMessage = `Connexion SMTP (${cfg.host}:${cfg.port}) bloquée ou inaccessible depuis le serveur (${errorMessage}). Utilisez le mode "Brevo API Transactionnelle v3 (HTTPS)" avec votre clé API xkeysib-... pour contourner les blocages réseau SMTP.`;
+      errorMessage = `Connexion SMTP (${cfg.host}:${cfg.port}) bloquée ou expirée depuis l'environnement serveur (${errorMessage}). Utilisez Brevo API ou Resend API (HTTPS 443) pour une délivrabilité garantie dans le cloud.`;
     } else if (errorMessage.includes('getaddrinfo') || errorMessage.includes('ENOTFOUND') || errorMessage.includes('EAI_AGAIN')) {
-      errorMessage = "Hôte SMTP introuvable ou erreur de réseau.";
+      errorMessage = `Hôte SMTP introuvable (${cfg.host}) ou erreur réseau.`;
     }
 
-    return { success: false, simulated: false, isCustom: cfg.isCustom, error: errorMessage };
+    return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: `smtp (${cfg.host}:${cfg.port})`, fromUsed: cfg.from, error: errorMessage };
   }
 }
 
@@ -7811,13 +7963,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
 
     if (!mailResult.success && !mailResult.simulated) {
-      return res.status(500).json({ error: mailResult.error || "Erreur lors de l'envoi de l'email" });
+      return res.status(500).json({ error: mailResult.error || "Erreur lors de l'envoi de l'email", providerUsed: mailResult.providerUsed });
     }
 
     res.json({ 
       success: true, 
       simulated: mailResult.simulated,
-      message: mailResult.simulated ? "Email simulé (SMTP non configuré ou identifiants SMTP invalides)" : undefined
+      providerUsed: mailResult.providerUsed,
+      message: mailResult.simulated ? "Email simulé (aucune passerelle email réelle configurée)" : undefined
     });
   });
 
@@ -35688,7 +35841,42 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
+  const SUPER_ADMIN_SECRET_KEYS = [
+    'brevo_api_key',
+    'resend_api_key',
+    'smtp_pass',
+    'sms_api_key',
+    'sms_auth_token',
+    'whatsapp_auth_token',
+    'whatsapp_api_key',
+    'stripe_public_key',
+    'stripe_secret_key',
+    'paypal_client_id',
+    'paypal_secret_key',
+    'fedapay_public_key',
+    'fedapay_secret_key',
+    'openai_api_key',
+    'system_backoffice_api_key',
+  ] as const;
+
+  const SUPER_ADMIN_SECRET_KEY_SET = new Set<string>(SUPER_ADMIN_SECRET_KEYS);
+
+  const ensureSystemBackofficeApiKey = (): string => {
+    const existing = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'system_backoffice_api_key'").get() as any;
+    const currentVal = existing?.value ? String(existing.value).trim() : '';
+    if (currentVal && currentVal.startsWith('sk_')) {
+      return currentVal;
+    }
+    const generated = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+    db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', generated);
+    try {
+      db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', generated);
+    } catch {}
+    return generated;
+  };
+
   const buildSafeSuperAdminSettingsMap = () => {
+    ensureSystemBackofficeApiKey();
     const saasSettings = db.prepare("SELECT * FROM saas_settings").all() as any[];
     const superAdminSettings = db.prepare("SELECT * FROM super_admin_settings").all() as any[];
     const settingsMap: any = {};
@@ -35697,14 +35885,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     superAdminSettings.forEach((s: any) => { settingsMap[s.key] = s.value; });
     delete settingsMap.system_jwt_secret;
 
-    const secretKeys = [
-      'brevo_api_key', 'smtp_pass', 'sms_api_key', 'sms_auth_token',
-      'whatsapp_auth_token', 'whatsapp_api_key', 'fedapay_secret_key', 'stripe_secret_key', 'paypal_secret_key', 'openai_api_key'
-    ];
-    for (const sk of secretKeys) {
-      const hasVal = Boolean(settingsMap[sk] && String(settingsMap[sk]).trim() !== '');
-      settingsMap[`has_${sk}`] = hasVal || (sk === 'brevo_api_key' && Boolean(process.env.BREVO_API_KEY)) || (sk === 'smtp_pass' && Boolean(process.env.SMTP_PASS));
-      if (hasVal) {
+    for (const sk of SUPER_ADMIN_SECRET_KEYS) {
+      const dbHas = Boolean(settingsMap[sk] && String(settingsMap[sk]).trim() !== '');
+      const envHas =
+        (sk === 'brevo_api_key' && Boolean(process.env.BREVO_API_KEY)) ||
+        (sk === 'resend_api_key' && Boolean(process.env.RESEND_API_KEY)) ||
+        (sk === 'smtp_pass' && Boolean(process.env.SMTP_PASS));
+      settingsMap[`has_${sk}`] = dbHas || envHas;
+      if (dbHas) {
         settingsMap[sk] = '••••••••';
       }
     }
@@ -35713,6 +35901,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.get("/api/super-admin/settings", authenticateToken, requireSuperAdmin, (req, res) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       res.json(buildSafeSuperAdminSettingsMap());
     } catch (err) {
       res.status(500).json({ error: "Erreur lors de la récupération des paramètres." });
@@ -35722,30 +35911,41 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.post("/api/super-admin/settings", authenticateToken, requireSuperAdmin, async (req: any, res: any) => {
     try {
       const updates = req.body && typeof req.body === 'object' ? req.body : {};
-      const secretKeys = new Set([
-        'brevo_api_key', 'smtp_pass', 'sms_api_key', 'sms_auth_token',
-        'whatsapp_auth_token', 'whatsapp_api_key', 'fedapay_secret_key', 'stripe_secret_key', 'paypal_secret_key', 'openai_api_key'
-      ]);
+      const clearSecretsInput: string[] = Array.isArray(updates.clear_secrets)
+        ? updates.clear_secrets.map((k: any) => String(k || '').trim()).filter((k: string) => SUPER_ADMIN_SECRET_KEY_SET.has(k) && k !== 'system_backoffice_api_key')
+        : [];
+      const clearedKeySet = new Set<string>(clearSecretsInput);
+
       const stmtSaas = db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)");
       const stmtSuper = db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, ?)");
+      const stmtDeleteSaas = db.prepare("DELETE FROM saas_settings WHERE key = ?");
+      const stmtDeleteSuper = db.prepare("DELETE FROM super_admin_settings WHERE key = ?");
       const persistedRows: Array<{ key: string; value: string }> = [];
 
       db.transaction(() => {
+        for (const keyToClear of clearedKeySet) {
+          stmtSaas.run(keyToClear, '');
+          stmtDeleteSaas.run(keyToClear);
+          stmtDeleteSuper.run(keyToClear);
+        }
+
         for (const [key, value] of Object.entries(updates)) {
           if (
             !key ||
             value === undefined ||
+            key === 'clear_secrets' ||
             key.startsWith('has_') ||
             key === 'super_admin_config_customized' ||
             key === 'super_admin_config_updated_at' ||
-            key === 'system_jwt_secret'
+            key === 'system_jwt_secret' ||
+            clearedKeySet.has(key)
           ) {
             continue;
           }
           const valStr = value === null ? '' : (typeof value === 'string' ? value : JSON.stringify(value));
           if (typeof valStr !== 'string') continue;
-          // Never overwrite stored secret keys with masked placeholder strings
-          if (secretKeys.has(key) && (!valStr.trim() || /^[•*]+$/.test(valStr.trim()))) {
+          // Never overwrite stored secret keys with masked placeholder strings or empty values unless explicitly cleared
+          if (SUPER_ADMIN_SECRET_KEY_SET.has(key) && (!valStr.trim() || /^[•*]+$/.test(valStr.trim()))) {
             continue;
           }
           stmtSaas.run(key, valStr);
@@ -35760,14 +35960,24 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       bumpServerDataVersion();
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
+        res.setHeader('Cache-Control', 'no-store');
       }
 
-      // Commit updated super_admin_settings directly to PostgreSQL (~30-80ms) before returning HTTP 200
-      if (!OFFLINE_MODE && isCloudSqlConfigured() && persistedRows.length > 0) {
-        await Promise.race([
-          upsertSuperAdminSettingsToCloudSql(persistedRows).catch(() => false),
-          new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-        ]);
+      // Commit updated super_admin_settings & deletions directly to PostgreSQL before returning HTTP 200
+      if (!OFFLINE_MODE && isCloudSqlConfigured()) {
+        const pgSyncOps: Promise<any>[] = [];
+        if (clearSecretsInput.length > 0) {
+          pgSyncOps.push(deleteSuperAdminSettingsFromCloudSql(clearSecretsInput).catch(() => false));
+        }
+        if (persistedRows.length > 0) {
+          pgSyncOps.push(upsertSuperAdminSettingsToCloudSql(persistedRows).catch(() => false));
+        }
+        if (pgSyncOps.length > 0) {
+          await Promise.race([
+            Promise.all(pgSyncOps),
+            new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+          ]);
+        }
       }
 
       // Defer heavy full-SQL-dump & master checkpoint snapshot to background so UI saves never stall/timeout
@@ -35782,6 +35992,84 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
+  app.post("/api/super-admin/settings/reveal-secret", authenticateToken, requireSuperAdmin, (req: any, res: any) => {
+    try {
+      const key = String(req.body?.key || '').trim();
+      if (!SUPER_ADMIN_SECRET_KEY_SET.has(key)) {
+        return res.status(400).json({ error: "Clé secrète non reconnue." });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      if (key === 'system_backoffice_api_key') {
+        const sysKey = ensureSystemBackofficeApiKey();
+        return res.json({ success: true, key, value: sysKey, source: 'database' });
+      }
+
+      const superRow = db.prepare("SELECT value FROM super_admin_settings WHERE key = ?").get(key) as any;
+      const saasRow = !superRow?.value ? (db.prepare("SELECT value FROM saas_settings WHERE key = ?").get(key) as any) : null;
+      const dbVal = (superRow?.value || saasRow?.value || '').toString().trim();
+
+      if (dbVal) {
+        return res.json({ success: true, key, value: dbVal, source: 'database' });
+      }
+
+      const envVal =
+        key === 'brevo_api_key' ? (process.env.BREVO_API_KEY || '').trim() :
+        key === 'resend_api_key' ? (process.env.RESEND_API_KEY || '').trim() :
+        key === 'smtp_pass' ? (process.env.SMTP_PASS || '').trim() :
+        '';
+
+      return res.json({
+        success: true,
+        key,
+        value: envVal,
+        source: envVal ? 'env' : 'empty'
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: "Impossible de révéler cette clé." });
+    }
+  });
+
+  app.post("/api/super-admin/settings/rotate-api-key", authenticateToken, requireSuperAdmin, async (req: any, res: any) => {
+    try {
+      const newKey = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+      let updatedIso = '';
+      db.transaction(() => {
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', newKey);
+        db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', newKey);
+        updatedIso = markSuperAdminConfigCustomized();
+      })();
+
+      bumpServerDataVersion();
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-App-Data-Version', String(serverDataVersion));
+
+      if (!OFFLINE_MODE && isCloudSqlConfigured()) {
+        await Promise.race([
+          upsertSuperAdminSettingsToCloudSql([
+            { key: 'system_backoffice_api_key', value: newKey },
+            { key: 'super_admin_config_customized', value: 'true' },
+            { key: 'super_admin_config_updated_at', value: updatedIso },
+          ]).catch(() => false),
+          new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      }
+
+      recordSaasLog(req.userId, 'ROTATE_SYSTEM_API_KEY', {}, req);
+      req._checkpointSaved = true;
+      res.__persistedBeforeSend = true;
+      scheduleCheckpoint('rotate_api_key', 150);
+
+      return res.json({
+        success: true,
+        value: newKey,
+        settings: buildSafeSuperAdminSettingsMap(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: "Impossible de régénérer la clé API système." });
+    }
+  });
+
   app.post("/api/super-admin/test-email", authenticateToken, requireSuperAdmin, async (req: any, res) => {
     try {
       const { toEmail, overrideConfig } = req.body;
@@ -35790,10 +36078,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         to: target,
         overrideConfig,
         subject: "✅ Test de configuration d'envoi d'email - MégafixaEduc Pro",
-        text: `Bonjour,\n\nCeci est un email de confirmation confirmant que le service d'envoi d'email (Brevo / SMTP) fonctionne avec succès sur MégafixaEduc Pro.\n\nDate : ${new Date().toLocaleString('fr-FR')}\n\nL'équipe MégafixaEduc`,
+        text: `Bonjour,\n\nCeci est un email de confirmation confirmant que le service d'envoi d'email (Brevo / Resend / SMTP) fonctionne avec succès sur MégafixaEduc Pro.\n\nDate : ${new Date().toLocaleString('fr-FR')}\n\nL'équipe MégafixaEduc`,
         html: `<div style="font-family:sans-serif;padding:24px;border-radius:16px;background:#f8fafc;border:1px solid #e2e8f0;max-width:550px;margin:auto;">
           <h2 style="color:#0f172a;margin-top:0;">Configuration Email Opérationnelle ✅</h2>
-          <p style="color:#334155;font-size:14px;line-height:1.6;">Votre passerelle d'envoi d'emails (Brevo / SMTP) est correctement configurée et communique activement avec MégafixaEduc Pro.</p>
+          <p style="color:#334155;font-size:14px;line-height:1.6;">Votre passerelle d'envoi d'emails est correctement configurée et communique activement avec MégafixaEduc Pro.</p>
           <div style="background:#ffffff;border:1px solid #cbd5e1;padding:12px 16px;border-radius:8px;font-size:12px;color:#64748b;margin:16px 0;">
             <strong>Destinataire :</strong> ${target}<br/>
             <strong>Date :</strong> ${new Date().toLocaleString('fr-FR')}
@@ -35806,6 +36094,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         return res.status(400).json({
           success: false,
           simulated: result.simulated,
+          providerUsed: result.providerUsed,
+          fromUsed: result.fromUsed,
           error: result.error || "Échec de l'envoi de l'email de test."
         });
       }
@@ -35813,15 +36103,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (result.simulated) {
         return res.json({ 
           success: true, 
-          simulated: true, 
-          message: "Mode simulation : Aucun serveur SMTP réel (Brevo/Gmail/Host) n'est actif. Enregistrez vos identifiants pour l'envoi réel." 
+          simulated: true,
+          providerUsed: result.providerUsed,
+          message: "Mode simulation : Aucune passerelle email réelle (Brevo / Resend / Gmail SMTP) n'est configurée. Enregistrez vos identifiants pour l'envoi réel." 
         });
       }
 
       res.json({ 
         success: true, 
-        simulated: false, 
-        message: `Email réel envoyé avec succès à ${target} !` 
+        simulated: false,
+        providerUsed: result.providerUsed,
+        fromUsed: result.fromUsed,
+        message: `Email réel envoyé avec succès à ${target} via ${result.providerUsed || 'passerelle configurée'} !` 
       });
     } catch (err: any) {
       console.error("Test email error:", err);
@@ -35941,6 +36234,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
                smtp.custom_smtp_enabled, smtp.email_provider, smtp.smtp_host, smtp.smtp_port, smtp.smtp_user, smtp.smtp_secure, smtp.email_from,
                CASE WHEN smtp.smtp_pass IS NOT NULL AND smtp.smtp_pass != '' THEN 1 ELSE 0 END as has_smtp_pass,
                CASE WHEN smtp.brevo_api_key IS NOT NULL AND smtp.brevo_api_key != '' THEN 1 ELSE 0 END as has_brevo_api_key,
+               CASE WHEN smtp.resend_api_key IS NOT NULL AND smtp.resend_api_key != '' THEN 1 ELSE 0 END as has_resend_api_key,
                sms.custom_sms_enabled, sms.provider as sms_provider, sms.sender_number_or_name as sms_sender_id,
                sms.account_sid as sms_account_sid, sms.api_url as sms_api_url, sms.credit_balance as sms_credits, sms.is_active as sms_active,
                CASE WHEN sms.auth_token IS NOT NULL AND sms.auth_token != '' THEN 1 ELSE 0 END as has_sms_auth_token,
@@ -35968,7 +36262,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             user: globalSmtp.user,
             from: globalSmtp.from,
             has_pass: Boolean(globalSmtp.pass),
-            has_brevo_api_key: Boolean(globalSmtp.brevoApiKey)
+            has_brevo_api_key: Boolean(globalSmtp.brevoApiKey),
+            has_resend_api_key: Boolean(globalSmtp.resendApiKey)
           },
           sms: {
             provider: globalSms.provider,
@@ -36008,14 +36303,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         ...smtp,
         has_smtp_pass: Boolean(smtp.smtp_pass && String(smtp.smtp_pass).trim() !== ''),
         has_brevo_api_key: Boolean(smtp.brevo_api_key && String(smtp.brevo_api_key).trim() !== ''),
+        has_resend_api_key: Boolean(smtp.resend_api_key && String(smtp.resend_api_key).trim() !== ''),
         smtp_pass: smtp.smtp_pass ? '••••••••' : '',
-        brevo_api_key: smtp.brevo_api_key ? '••••••••' : ''
+        brevo_api_key: smtp.brevo_api_key ? '••••••••' : '',
+        resend_api_key: smtp.resend_api_key ? '••••••••' : ''
       } : {
         school_id: schoolId,
         custom_smtp_enabled: 0,
         email_provider: 'smtp',
         brevo_api_key: '',
         has_brevo_api_key: false,
+        resend_api_key: '',
+        has_resend_api_key: false,
         smtp_host: '',
         smtp_port: '587',
         smtp_user: '',
@@ -36067,6 +36366,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         has_api_key: false
       };
 
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         school,
         smtp: safeSmtp,
@@ -36080,7 +36380,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             user: globalSmtp.user,
             from: globalSmtp.from,
             has_pass: Boolean(globalSmtp.pass),
-            has_brevo_api_key: Boolean(globalSmtp.brevoApiKey)
+            has_brevo_api_key: Boolean(globalSmtp.brevoApiKey),
+            has_resend_api_key: Boolean(globalSmtp.resendApiKey)
           },
           sms: {
             provider: globalSms.provider,
@@ -36101,6 +36402,44 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
+  // Reveal single school secret key for authorized Super Admin
+  app.post("/api/super-admin/schools/:id/reveal-secret", authenticateToken, requireSuperAdmin, (req: any, res: any) => {
+    try {
+      const schoolId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(schoolId)) {
+        return res.status(400).json({ error: "Identifiant d'établissement invalide." });
+      }
+      const scope = String(req.body?.scope || '').trim();
+      const key = String(req.body?.key || '').trim();
+
+      let value = '';
+      if (scope === 'smtp') {
+        const row = db.prepare("SELECT brevo_api_key, resend_api_key, smtp_pass FROM school_smtp_configs WHERE school_id = ?").get(schoolId) as any;
+        if (key === 'brevo_api_key') value = String(row?.brevo_api_key || '').trim();
+        else if (key === 'resend_api_key') value = String(row?.resend_api_key || '').trim();
+        else if (key === 'smtp_pass') value = String(row?.smtp_pass || '').trim();
+        else return res.status(400).json({ error: "Champ secret SMTP non autorisé." });
+      } else if (scope === 'sms') {
+        const row = db.prepare("SELECT api_key, auth_token FROM sms_configs WHERE school_id = ?").get(schoolId) as any;
+        if (key === 'api_key') value = String(row?.api_key || '').trim();
+        else if (key === 'auth_token') value = String(row?.auth_token || '').trim();
+        else return res.status(400).json({ error: "Champ secret SMS non autorisé." });
+      } else if (scope === 'whatsapp') {
+        const row = db.prepare("SELECT api_key, auth_token FROM whatsapp_configs WHERE school_id = ?").get(schoolId) as any;
+        if (key === 'api_key') value = String(row?.api_key || '').trim();
+        else if (key === 'auth_token') value = String(row?.auth_token || '').trim();
+        else return res.status(400).json({ error: "Champ secret WhatsApp non autorisé." });
+      } else {
+        return res.status(400).json({ error: "Périmètre secret invalide." });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ success: true, scope, key, value });
+    } catch (err: any) {
+      res.status(500).json({ error: "Impossible de révéler la clé de l'établissement." });
+    }
+  });
+
   // Save / Update school messaging configuration
   app.put("/api/super-admin/schools/:id/messaging-config", authenticateToken, requireSuperAdmin, async (req: any, res) => {
     try {
@@ -36108,7 +36447,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       const school = db.prepare("SELECT id, nom FROM school_info WHERE id = ?").get(schoolId);
       if (!school) return res.status(404).json({ error: "Établissement introuvable." });
 
-      const { smtp, sms, whatsapp } = req.body;
+      const { smtp, sms, whatsapp, clear_secrets } = req.body;
+      const clearedSet = new Set<string>(Array.isArray(clear_secrets) ? clear_secrets.map((s: any) => String(s || '').trim()) : []);
 
       const isRealSecretInput = (v: any) => {
         const s = String(v || '').trim();
@@ -36116,15 +36456,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       };
 
       db.transaction(() => {
-        // 1. SMTP / Brevo Email Config
+        // 1. SMTP / Brevo / Resend Email Config
         if (smtp) {
-          const existingSmtp = db.prepare("SELECT id, smtp_pass, brevo_api_key FROM school_smtp_configs WHERE school_id = ?").get(schoolId) as any;
-          const finalPass = isRealSecretInput(smtp.smtp_pass)
-            ? smtp.smtp_pass.trim() 
-            : (existingSmtp?.smtp_pass || '');
-          const finalBrevoKey = isRealSecretInput(smtp.brevo_api_key)
-            ? smtp.brevo_api_key.trim()
-            : (existingSmtp?.brevo_api_key || '');
+          const existingSmtp = db.prepare("SELECT id, smtp_pass, brevo_api_key, resend_api_key FROM school_smtp_configs WHERE school_id = ?").get(schoolId) as any;
+          const finalPass = clearedSet.has('smtp_pass')
+            ? ''
+            : (isRealSecretInput(smtp.smtp_pass) ? smtp.smtp_pass.trim() : (existingSmtp?.smtp_pass || ''));
+          const finalBrevoKey = clearedSet.has('smtp_brevo_api_key')
+            ? ''
+            : (isRealSecretInput(smtp.brevo_api_key) ? smtp.brevo_api_key.trim() : (existingSmtp?.brevo_api_key || ''));
+          const finalResendKey = clearedSet.has('smtp_resend_api_key')
+            ? ''
+            : (isRealSecretInput(smtp.resend_api_key) ? smtp.resend_api_key.trim() : (existingSmtp?.resend_api_key || ''));
 
           if (existingSmtp) {
             db.prepare(`
@@ -36132,6 +36475,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
               SET custom_smtp_enabled = ?,
                   email_provider = ?,
                   brevo_api_key = ?,
+                  resend_api_key = ?,
                   smtp_host = ?,
                   smtp_port = ?,
                   smtp_user = ?,
@@ -36144,6 +36488,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
               smtp.custom_smtp_enabled ? 1 : 0,
               (smtp.email_provider || 'smtp').trim(),
               finalBrevoKey,
+              finalResendKey,
               (smtp.smtp_host || '').trim(),
               (smtp.smtp_port || '587').toString().trim(),
               (smtp.smtp_user || '').trim(),
@@ -36155,13 +36500,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           } else {
             db.prepare(`
               INSERT INTO school_smtp_configs (
-                school_id, custom_smtp_enabled, email_provider, brevo_api_key, smtp_host, smtp_port, smtp_user, smtp_pass, smtp_secure, email_from
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                school_id, custom_smtp_enabled, email_provider, brevo_api_key, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass, smtp_secure, email_from
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
               schoolId,
               smtp.custom_smtp_enabled ? 1 : 0,
               (smtp.email_provider || 'smtp').trim(),
               finalBrevoKey,
+              finalResendKey,
               (smtp.smtp_host || '').trim(),
               (smtp.smtp_port || '587').toString().trim(),
               (smtp.smtp_user || '').trim(),
@@ -36175,12 +36521,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         // 2. SMS Config
         if (sms) {
           const existingSms = db.prepare("SELECT id, auth_token, api_key FROM sms_configs WHERE school_id = ?").get(schoolId) as any;
-          const finalAuthToken = isRealSecretInput(sms.auth_token)
-            ? sms.auth_token.trim()
-            : (existingSms?.auth_token || '');
-          const finalApiKey = isRealSecretInput(sms.api_key)
-            ? sms.api_key.trim()
-            : (existingSms?.api_key || '');
+          const finalAuthToken = clearedSet.has('sms_auth_token')
+            ? ''
+            : (isRealSecretInput(sms.auth_token) ? sms.auth_token.trim() : (existingSms?.auth_token || ''));
+          const finalApiKey = clearedSet.has('sms_api_key')
+            ? ''
+            : (isRealSecretInput(sms.api_key) ? sms.api_key.trim() : (existingSms?.api_key || ''));
 
           if (existingSms) {
             db.prepare(`
@@ -36231,12 +36577,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         // 3. WhatsApp Config
         if (whatsapp) {
           const existingWa = db.prepare("SELECT id, auth_token, api_key FROM whatsapp_configs WHERE school_id = ?").get(schoolId) as any;
-          const finalWaToken = isRealSecretInput(whatsapp.auth_token)
-            ? whatsapp.auth_token.trim()
-            : (existingWa?.auth_token || '');
-          const finalWaApiKey = isRealSecretInput(whatsapp.api_key)
-            ? whatsapp.api_key.trim()
-            : (existingWa?.api_key || '');
+          const finalWaToken = clearedSet.has('wa_auth_token')
+            ? ''
+            : (isRealSecretInput(whatsapp.auth_token) ? whatsapp.auth_token.trim() : (existingWa?.auth_token || ''));
+          const finalWaApiKey = clearedSet.has('wa_api_key')
+            ? ''
+            : (isRealSecretInput(whatsapp.api_key) ? whatsapp.api_key.trim() : (existingWa?.api_key || ''));
 
           if (existingWa) {
             db.prepare(`
@@ -36313,19 +36659,25 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       const target = testEmail || school.email || req.user?.email || 'admin@megafixa.com';
 
       const smtpConfig = await getSmtpConfig(schoolId, overrideConfig);
+      const providerLabel =
+        smtpConfig.provider === 'brevo_api'
+          ? 'Brevo API Transactionnelle v3 (HTTPS)'
+          : smtpConfig.provider === 'resend_api'
+          ? 'Resend API Transactionnelle (HTTPS)'
+          : `${smtpConfig.host}:${smtpConfig.port}`;
 
       const result = await sendMailWithFallback({
         to: target,
         schoolId,
         overrideConfig,
         subject: `✅ Test Passerelle Email - ${school.nom}`,
-        text: `Bonjour,\n\nCeci est un test de passerelle email pour l'établissement "${school.nom}".\n\nMode utilisé : ${smtpConfig.isCustom ? "Identifiants personnalisés de l'école" : "Valeurs par défaut globales (Plateforme)"}\nFournisseur : ${smtpConfig.provider === 'brevo_api' ? 'Brevo API v3 (HTTPS)' : `${smtpConfig.host}:${smtpConfig.port}`}\nExpéditeur : ${smtpConfig.from}\nDate : ${new Date().toLocaleString('fr-FR')}\n\nTout est opérationnel !`,
+        text: `Bonjour,\n\nCeci est un test de passerelle email pour l'établissement "${school.nom}".\n\nMode utilisé : ${smtpConfig.isCustom ? "Identifiants personnalisés de l'école" : "Valeurs par défaut globales (Plateforme)"}\nFournisseur : ${providerLabel}\nExpéditeur : ${smtpConfig.from}\nDate : ${new Date().toLocaleString('fr-FR')}\n\nTout est opérationnel !`,
         html: `<div style="font-family:sans-serif;padding:24px;border-radius:16px;background:#f8fafc;border:1px solid #e2e8f0;max-width:550px;margin:auto;">
           <h2 style="color:#0f172a;margin-top:0;">Test Passerelle Email Opérationnel ✅</h2>
           <p style="color:#334155;font-size:14px;line-height:1.6;">Le test d'envoi d'email pour l'établissement <strong>${school.nom}</strong> a abouti avec succès.</p>
           <div style="background:#ffffff;border:1px solid #cbd5e1;padding:12px 16px;border-radius:8px;font-size:12px;color:#64748b;margin:16px 0;">
             <strong>Mode d'envoi :</strong> ${smtpConfig.isCustom ? "⚙️ Identifiants personnalisés de l'école" : "🌐 Valeurs par défaut globales de la plateforme"}<br/>
-            <strong>Passerelle :</strong> ${smtpConfig.provider === 'brevo_api' ? 'Brevo API Transactionnelle v3 (HTTPS)' : `${smtpConfig.host}:${smtpConfig.port}`}<br/>
+            <strong>Passerelle :</strong> ${providerLabel}<br/>
             <strong>Expéditeur :</strong> ${smtpConfig.from}<br/>
             <strong>Destinataire :</strong> ${target}<br/>
             <strong>Date :</strong> ${new Date().toLocaleString('fr-FR')}
@@ -36339,6 +36691,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           success: false,
           simulated: result.simulated,
           isCustom: smtpConfig.isCustom,
+          providerUsed: result.providerUsed,
+          fromUsed: result.fromUsed,
           error: result.error || "Échec du test d'envoi d'email."
         });
       }
@@ -36348,7 +36702,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           success: true,
           simulated: true,
           isCustom: smtpConfig.isCustom,
-          message: `Mode simulation : Aucun serveur SMTP réel actif. [${smtpConfig.isCustom ? 'Personnalisé' : 'Par défaut'}]`
+          providerUsed: result.providerUsed,
+          message: `Mode simulation : Aucune passerelle email réelle active. [${smtpConfig.isCustom ? 'Personnalisé' : 'Par défaut'}]`
         });
       }
 
@@ -36356,7 +36711,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         success: true,
         simulated: false,
         isCustom: smtpConfig.isCustom,
-        message: `Email réel délivré avec succès à ${target} ! (${smtpConfig.isCustom ? "Passerelle de l'école" : "Passerelle par défaut plateforme"})`
+        providerUsed: result.providerUsed,
+        fromUsed: result.fromUsed,
+        message: `Email réel délivré avec succès à ${target} via ${result.providerUsed || providerLabel} !`
       });
     } catch (err: any) {
       console.error("School test SMTP error:", err);

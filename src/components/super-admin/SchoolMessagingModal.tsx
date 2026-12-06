@@ -15,7 +15,11 @@ import {
   ExternalLink,
   Layers,
   Sparkles,
-  MessageCircle
+  MessageCircle,
+  Lock,
+  Unlock,
+  Copy,
+  Check
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiFetch } from '../../utils/api';
@@ -40,11 +44,12 @@ export default function SchoolMessagingModal({
   // Active sub-tab in modal
   const [activeSection, setActiveSection] = useState<'smtp' | 'sms' | 'whatsapp'>('smtp');
 
-  // SMTP / Brevo Email Form State
+  // SMTP / Brevo / Resend Email Form State
   const [smtpForm, setSmtpForm] = useState({
     custom_smtp_enabled: false,
     email_provider: 'smtp',
     brevo_api_key: '',
+    resend_api_key: '',
     smtp_host: '',
     smtp_port: '587',
     smtp_user: '',
@@ -83,12 +88,17 @@ export default function SchoolMessagingModal({
   const [globalDefaults, setGlobalDefaults] = useState<any>(null);
   const [secretFlags, setSecretFlags] = useState({
     has_brevo_api_key: false,
+    has_resend_api_key: false,
     has_smtp_pass: false,
     has_sms_api_key: false,
     has_sms_auth_token: false,
     has_wa_api_key: false,
     has_wa_auth_token: false
   });
+  const [unlockedSecrets, setUnlockedSecrets] = useState<Record<string, boolean>>({});
+  const [revealingSecretId, setRevealingSecretId] = useState<string | null>(null);
+  const [copiedSecretId, setCopiedSecretId] = useState<string | null>(null);
+  const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
 
   // Test states
   const [testEmail, setTestEmail] = useState('');
@@ -105,9 +115,13 @@ export default function SchoolMessagingModal({
 
   useEffect(() => {
     if (isOpen && schoolId) {
+      setUnlockedSecrets({});
+      setClearedSecrets([]);
       loadConfig();
     } else {
       setSchoolData(null);
+      setUnlockedSecrets({});
+      setClearedSecrets([]);
       setTestEmailResult(null);
       setTestSmsResult(null);
       setTestWhatsappResult(null);
@@ -126,6 +140,7 @@ export default function SchoolMessagingModal({
       setGlobalDefaults(data.globalDefaults);
       setSecretFlags({
         has_brevo_api_key: Boolean(data.smtp?.has_brevo_api_key),
+        has_resend_api_key: Boolean(data.smtp?.has_resend_api_key),
         has_smtp_pass: Boolean(data.smtp?.has_smtp_pass),
         has_sms_api_key: Boolean(data.sms?.has_api_key),
         has_sms_auth_token: Boolean(data.sms?.has_auth_token),
@@ -137,6 +152,7 @@ export default function SchoolMessagingModal({
         custom_smtp_enabled: Boolean(data.smtp?.custom_smtp_enabled),
         email_provider: data.smtp?.email_provider || 'smtp',
         brevo_api_key: data.smtp?.brevo_api_key || '',
+        resend_api_key: data.smtp?.resend_api_key || '',
         smtp_host: data.smtp?.smtp_host || '',
         smtp_port: data.smtp?.smtp_port || '587',
         smtp_user: data.smtp?.smtp_user || '',
@@ -189,7 +205,8 @@ export default function SchoolMessagingModal({
         body: JSON.stringify({
           smtp: smtpForm,
           sms: smsForm,
-          whatsapp: whatsappForm
+          whatsapp: whatsappForm,
+          clear_secrets: clearedSecrets
         })
       });
 
@@ -198,6 +215,7 @@ export default function SchoolMessagingModal({
         throw new Error(err.error || "Erreur lors de la sauvegarde.");
       }
 
+      setClearedSecrets([]);
       toast.success("Passerelles enregistrées avec succès !");
       if (onUpdated) onUpdated();
       onClose();
@@ -206,6 +224,163 @@ export default function SchoolMessagingModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleToggleSchoolSecret = async (opts: {
+    secretId: string;
+    scope: 'smtp' | 'sms' | 'whatsapp';
+    fieldKey: string;
+    currentValue: string;
+    hasStored: boolean;
+    onApplyValue: (val: string) => void;
+  }) => {
+    const { secretId, scope, fieldKey, currentValue, hasStored, onApplyValue } = opts;
+    if (unlockedSecrets[secretId]) {
+      setUnlockedSecrets(prev => ({ ...prev, [secretId]: false }));
+      return;
+    }
+
+    if (schoolId && hasStored && (!currentValue || currentValue === '••••••••')) {
+      setRevealingSecretId(secretId);
+      try {
+        const res = await apiFetch(`/api/super-admin/schools/${schoolId}/reveal-secret`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, key: fieldKey })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Impossible de révéler cette clé.");
+        }
+        onApplyValue(data.value || '');
+      } catch (err: any) {
+        toast.error(err?.message || "Erreur lors du déverrouillage");
+        setRevealingSecretId(null);
+        return;
+      } finally {
+        setRevealingSecretId(null);
+      }
+    }
+    setUnlockedSecrets(prev => ({ ...prev, [secretId]: true }));
+  };
+
+  const handleCopySchoolSecret = async (secretId: string, value: string) => {
+    if (!value || value === '••••••••') {
+      toast.error("Déverrouillez la clé pour la copier.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedSecretId(secretId);
+      toast.success("Clé copiée !");
+      setTimeout(() => setCopiedSecretId(prev => (prev === secretId ? null : prev)), 2000);
+    } catch {
+      toast.error("Copie impossible.");
+    }
+  };
+
+  const renderSchoolSecretField = (opts: {
+    secretId: string;
+    clearToken: string;
+    scope: 'smtp' | 'sms' | 'whatsapp';
+    fieldKey: string;
+    label: string;
+    value: string;
+    hasStored: boolean;
+    placeholder?: string;
+    onChange: (val: string) => void;
+  }) => {
+    const { secretId, clearToken, scope, fieldKey, label, value, hasStored, placeholder = '••••••••', onChange } = opts;
+    const isUnlocked = Boolean(unlockedSecrets[secretId]);
+    const isRevealing = revealingSecretId === secretId;
+    const isCleared = clearedSecrets.includes(clearToken);
+    const showStoredBadge = (hasStored || value === '••••••••') && !isCleared;
+
+    return (
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-bold text-slate-700">{label}</label>
+          {showStoredBadge && (
+            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+              ✓ Enregistré en sécurité
+            </span>
+          )}
+          {isCleared && (
+            <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+              À effacer
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400">
+          <input
+            type={isUnlocked ? 'text' : 'password'}
+            placeholder={placeholder}
+            value={value}
+            onChange={(e) => {
+              let val = e.target.value;
+              if (value === '••••••••' && val.startsWith('••••••••') && val.length > 8) {
+                val = val.slice(8);
+              }
+              setClearedSecrets(prev => prev.filter(t => t !== clearToken));
+              onChange(val);
+            }}
+            className="flex-1 min-w-0 bg-transparent border-none py-1 text-xs font-mono text-slate-900 outline-none"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              handleToggleSchoolSecret({
+                secretId,
+                scope,
+                fieldKey,
+                currentValue: value,
+                hasStored,
+                onApplyValue: onChange
+              })
+            }
+            disabled={isRevealing}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+              isUnlocked
+                ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            {isRevealing ? (
+              <RefreshCw size={11} className="animate-spin" />
+            ) : isUnlocked ? (
+              <Unlock size={11} />
+            ) : (
+              <Lock size={11} />
+            )}
+            <span>{isUnlocked ? 'Verrouiller' : 'Déverrouiller'}</span>
+          </button>
+          {isUnlocked && value && value !== '••••••••' && (
+            <button
+              type="button"
+              onClick={() => handleCopySchoolSecret(secretId, value)}
+              title="Copier"
+              className="p-1 text-slate-500 hover:text-indigo-600 rounded-md hover:bg-slate-100 shrink-0 cursor-pointer"
+            >
+              {copiedSecretId === secretId ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+            </button>
+          )}
+          {(hasStored || Boolean(value)) && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setClearedSecrets(prev => (prev.includes(clearToken) ? prev : [...prev, clearToken]));
+                setUnlockedSecrets(prev => ({ ...prev, [secretId]: true }));
+              }}
+              title="Effacer cette clé"
+              className="p-1 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 shrink-0 cursor-pointer"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   const handleTestSmtp = async () => {
@@ -224,6 +399,7 @@ export default function SchoolMessagingModal({
           overrideConfig: smtpForm.custom_smtp_enabled ? {
             email_provider: smtpForm.email_provider,
             brevo_api_key: smtpForm.brevo_api_key,
+            resend_api_key: smtpForm.resend_api_key,
             smtp_host: smtpForm.smtp_host,
             smtp_port: smtpForm.smtp_port,
             smtp_user: smtpForm.smtp_user,
@@ -479,14 +655,16 @@ export default function SchoolMessagingModal({
                           <span className="font-semibold text-slate-800">
                             {globalDefaults?.smtp?.provider === 'brevo_api'
                               ? 'Brevo API v3 (HTTPS)'
+                              : globalDefaults?.smtp?.provider === 'resend_api'
+                              ? 'Resend API (HTTPS)'
                               : (globalDefaults?.smtp?.host || 'smtp.gmail.com')}
                           </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px] uppercase font-bold">Port / Protocole</span>
                           <span className="font-semibold text-slate-800">
-                            {globalDefaults?.smtp?.provider === 'brevo_api'
-                              ? 'API v3 (443)'
+                            {globalDefaults?.smtp?.provider === 'brevo_api' || globalDefaults?.smtp?.provider === 'resend_api'
+                              ? 'API HTTPS (443)'
                               : (globalDefaults?.smtp?.port || '587')}
                           </span>
                         </div>
@@ -512,45 +690,67 @@ export default function SchoolMessagingModal({
                             onChange={(e) => setSmtpForm({ ...smtpForm, email_provider: e.target.value })}
                             className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-white text-xs font-bold"
                           >
-                            <option value="smtp">Serveur SMTP (Brevo Relais / Gmail / Custom)</option>
+                            <option value="smtp">Serveur SMTP (Gmail / Brevo Relais / Resend / Custom)</option>
                             <option value="brevo_api">Brevo API Transactionnelle v3 (HTTPS)</option>
+                            <option value="resend_api">Resend API Transactionnelle (HTTPS)</option>
                           </select>
                         </div>
                         {smtpForm.email_provider === 'smtp' && (
-                          <button
-                            type="button"
-                            onClick={() => setSmtpForm({
-                              ...smtpForm,
-                              smtp_host: 'smtp-relay.brevo.com',
-                              smtp_port: '587',
-                              smtp_secure: 'false'
-                            })}
-                            className="text-[11px] font-bold text-emerald-700 bg-white hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                          >
-                            Pré-remplir Relais Brevo
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSmtpForm({
+                                ...smtpForm,
+                                smtp_host: 'smtp-relay.brevo.com',
+                                smtp_port: '587',
+                                smtp_secure: 'false'
+                              })}
+                              className="text-[11px] font-bold text-emerald-700 bg-white hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Brevo SMTP
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSmtpForm({
+                                ...smtpForm,
+                                smtp_host: 'smtp.resend.com',
+                                smtp_port: '465',
+                                smtp_secure: 'true',
+                                smtp_user: smtpForm.smtp_user || 'resend'
+                              })}
+                              className="text-[11px] font-bold text-emerald-700 bg-white hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Resend SMTP
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSmtpForm({
+                                ...smtpForm,
+                                smtp_host: 'smtp.gmail.com',
+                                smtp_port: '465',
+                                smtp_secure: 'true'
+                              })}
+                              className="text-[11px] font-bold text-emerald-700 bg-white hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Gmail SMTP
+                            </button>
+                          </div>
                         )}
                       </div>
 
                       {smtpForm.email_provider === 'brevo_api' ? (
                         <div className="grid grid-cols-1 gap-4">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-700">Clé API Brevo (xkeysib-...)</label>
-                              {(secretFlags.has_brevo_api_key || smtpForm.brevo_api_key === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              placeholder="Laisser vide pour conserver la clé actuelle"
-                              value={smtpForm.brevo_api_key}
-                              onChange={(e) => setSmtpForm({ ...smtpForm, brevo_api_key: e.target.value })}
-                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono focus:ring-2 focus:ring-emerald-500/20 outline-none"
-                            />
-                          </div>
+                          {renderSchoolSecretField({
+                            secretId: 'smtp_brevo_api_key',
+                            clearToken: 'smtp_brevo_api_key',
+                            scope: 'smtp',
+                            fieldKey: 'brevo_api_key',
+                            label: 'Clé API Brevo (xkeysib-...)',
+                            value: smtpForm.brevo_api_key,
+                            hasStored: secretFlags.has_brevo_api_key,
+                            placeholder: 'xkeysib-...',
+                            onChange: (val) => setSmtpForm({ ...smtpForm, brevo_api_key: val })
+                          })}
                           <div className="space-y-1.5">
                             <label className="text-xs font-bold text-slate-700">
                               Nom & Adresse Expéditeur vérifiée sur Brevo
@@ -564,13 +764,39 @@ export default function SchoolMessagingModal({
                             />
                           </div>
                         </div>
+                      ) : smtpForm.email_provider === 'resend_api' ? (
+                        <div className="grid grid-cols-1 gap-4">
+                          {renderSchoolSecretField({
+                            secretId: 'smtp_resend_api_key',
+                            clearToken: 'smtp_resend_api_key',
+                            scope: 'smtp',
+                            fieldKey: 'resend_api_key',
+                            label: 'Clé API Resend (re_...)',
+                            value: smtpForm.resend_api_key,
+                            hasStored: secretFlags.has_resend_api_key,
+                            placeholder: 're_...',
+                            onChange: (val) => setSmtpForm({ ...smtpForm, resend_api_key: val })
+                          })}
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">
+                              Nom & Adresse Expéditeur vérifiée sur Resend
+                            </label>
+                            <input
+                              type="text"
+                              placeholder={`"${schoolData?.nom || 'École'}" <onboarding@resend.dev>`}
+                              value={smtpForm.email_from}
+                              onChange={(e) => setSmtpForm({ ...smtpForm, email_from: e.target.value })}
+                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none"
+                            />
+                          </div>
+                        </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <div className="space-y-1.5">
                             <label className="text-xs font-bold text-slate-700">Serveur SMTP</label>
                             <input
                               type="text"
-                              placeholder="smtp-relay.brevo.com ou smtp.gmail.com"
+                              placeholder="smtp-relay.brevo.com, smtp.resend.com ou smtp.gmail.com"
                               value={smtpForm.smtp_host}
                               onChange={(e) => setSmtpForm({ ...smtpForm, smtp_host: e.target.value })}
                               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-500/20 outline-none"
@@ -597,30 +823,24 @@ export default function SchoolMessagingModal({
                             <label className="text-xs font-bold text-slate-700">Utilisateur / Login SMTP</label>
                             <input
                               type="text"
-                              placeholder="direction@ecole.com ou login Brevo"
+                              placeholder="direction@ecole.com, resend ou login Brevo"
                               value={smtpForm.smtp_user}
                               onChange={(e) => setSmtpForm({ ...smtpForm, smtp_user: e.target.value })}
                               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-500/20 outline-none"
                             />
                           </div>
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-700">
-                                Mot de passe SMTP / Clé SMTP Brevo
-                              </label>
-                              {(secretFlags.has_smtp_pass || smtpForm.smtp_pass === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              placeholder="Laisser vide pour conserver l'actuel"
-                              value={smtpForm.smtp_pass}
-                              onChange={(e) => setSmtpForm({ ...smtpForm, smtp_pass: e.target.value })}
-                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-500/20 outline-none"
-                            />
+                          <div>
+                            {renderSchoolSecretField({
+                              secretId: 'smtp_pass',
+                              clearToken: 'smtp_pass',
+                              scope: 'smtp',
+                              fieldKey: 'smtp_pass',
+                              label: 'Mot de passe / Clé SMTP',
+                              value: smtpForm.smtp_pass,
+                              hasStored: secretFlags.has_smtp_pass,
+                              placeholder: 'Mot de passe d’application ou clé SMTP',
+                              onChange: (val) => setSmtpForm({ ...smtpForm, smtp_pass: val })
+                            })}
                           </div>
                           <div className="space-y-1.5 sm:col-span-2">
                             <label className="text-xs font-bold text-slate-700">
@@ -768,22 +988,18 @@ export default function SchoolMessagingModal({
                         </div>
 
                         {smsForm.provider === 'brevo' && (
-                          <div className="space-y-1.5 sm:col-span-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-700">Clé API Brevo (xkeysib-...)</label>
-                              {(secretFlags.has_sms_api_key || smsForm.api_key === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              placeholder="Laisser vide pour conserver la clé actuelle ou utiliser la clé globale"
-                              value={smsForm.api_key}
-                              onChange={(e) => setSmsForm({ ...smsForm, api_key: e.target.value })}
-                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none font-mono"
-                            />
+                          <div className="sm:col-span-2">
+                            {renderSchoolSecretField({
+                              secretId: 'sms_api_key',
+                              clearToken: 'sms_api_key',
+                              scope: 'sms',
+                              fieldKey: 'api_key',
+                              label: 'Clé API Brevo (xkeysib-...)',
+                              value: smsForm.api_key,
+                              hasStored: secretFlags.has_sms_api_key,
+                              placeholder: 'xkeysib-... (optionnel si clé globale)',
+                              onChange: (val) => setSmsForm({ ...smsForm, api_key: val })
+                            })}
                           </div>
                         )}
 
@@ -799,15 +1015,18 @@ export default function SchoolMessagingModal({
                                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none font-mono"
                               />
                             </div>
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-slate-700">Twilio Auth Token</label>
-                              <input
-                                type="password"
-                                placeholder="Laisser vide pour conserver l'actuel"
-                                value={smsForm.auth_token}
-                                onChange={(e) => setSmsForm({ ...smsForm, auth_token: e.target.value })}
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none font-mono"
-                              />
+                            <div>
+                              {renderSchoolSecretField({
+                                secretId: 'sms_auth_token',
+                                clearToken: 'sms_auth_token',
+                                scope: 'sms',
+                                fieldKey: 'auth_token',
+                                label: 'Twilio Auth Token',
+                                value: smsForm.auth_token,
+                                hasStored: secretFlags.has_sms_auth_token,
+                                placeholder: '••••••••••••••••',
+                                onChange: (val) => setSmsForm({ ...smsForm, auth_token: val })
+                              })}
                             </div>
                           </>
                         )}
@@ -826,15 +1045,18 @@ export default function SchoolMessagingModal({
                                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none font-mono"
                               />
                             </div>
-                            <div className="space-y-1.5 sm:col-span-2">
-                              <label className="text-xs font-bold text-slate-700">Clé d'authentification API (Bearer Token / Secret)</label>
-                              <input
-                                type="password"
-                                placeholder="Optionnel si la passerelle locale utilise un token Bearer"
-                                value={smsForm.api_key}
-                                onChange={(e) => setSmsForm({ ...smsForm, api_key: e.target.value })}
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none font-mono"
-                              />
+                            <div className="sm:col-span-2">
+                              {renderSchoolSecretField({
+                                secretId: 'sms_api_key',
+                                clearToken: 'sms_api_key',
+                                scope: 'sms',
+                                fieldKey: 'api_key',
+                                label: "Clé d'authentification API (Bearer Token / Secret)",
+                                value: smsForm.api_key,
+                                hasStored: secretFlags.has_sms_api_key,
+                                placeholder: 'Optionnel si la passerelle locale utilise un token Bearer',
+                                onChange: (val) => setSmsForm({ ...smsForm, api_key: val })
+                              })}
                             </div>
                           </>
                         )}
@@ -979,22 +1201,18 @@ export default function SchoolMessagingModal({
                         </div>
 
                         {whatsappForm.provider === 'brevo_whatsapp' && (
-                          <div className="space-y-1.5 sm:col-span-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-700">Clé API Brevo (xkeysib-...)</label>
-                              {(secretFlags.has_wa_api_key || whatsappForm.api_key === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              placeholder="Laisser vide pour conserver la clé actuelle ou utiliser la clé globale"
-                              value={whatsappForm.api_key}
-                              onChange={(e) => setWhatsappForm({ ...whatsappForm, api_key: e.target.value })}
-                              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
-                            />
+                          <div className="sm:col-span-2">
+                            {renderSchoolSecretField({
+                              secretId: 'wa_api_key',
+                              clearToken: 'wa_api_key',
+                              scope: 'whatsapp',
+                              fieldKey: 'api_key',
+                              label: 'Clé API Brevo (xkeysib-...)',
+                              value: whatsappForm.api_key,
+                              hasStored: secretFlags.has_wa_api_key,
+                              placeholder: 'xkeysib-... (optionnel si clé globale)',
+                              onChange: (val) => setWhatsappForm({ ...whatsappForm, api_key: val })
+                            })}
                           </div>
                         )}
 
@@ -1010,15 +1228,18 @@ export default function SchoolMessagingModal({
                                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
                               />
                             </div>
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-slate-700">Twilio Auth Token</label>
-                              <input
-                                type="password"
-                                placeholder="Laisser vide pour conserver l'actuel"
-                                value={whatsappForm.auth_token}
-                                onChange={(e) => setWhatsappForm({ ...whatsappForm, auth_token: e.target.value })}
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
-                              />
+                            <div>
+                              {renderSchoolSecretField({
+                                secretId: 'wa_auth_token',
+                                clearToken: 'wa_auth_token',
+                                scope: 'whatsapp',
+                                fieldKey: 'auth_token',
+                                label: 'Twilio Auth Token',
+                                value: whatsappForm.auth_token,
+                                hasStored: secretFlags.has_wa_auth_token,
+                                placeholder: '••••••••••••••••',
+                                onChange: (val) => setWhatsappForm({ ...whatsappForm, auth_token: val })
+                              })}
                             </div>
                           </>
                         )}
@@ -1035,15 +1256,18 @@ export default function SchoolMessagingModal({
                                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
                               />
                             </div>
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-slate-700">Meta Access Token (Permanent)</label>
-                              <input
-                                type="password"
-                                placeholder="Laisser vide pour conserver le token actuel"
-                                value={whatsappForm.auth_token}
-                                onChange={(e) => setWhatsappForm({ ...whatsappForm, auth_token: e.target.value })}
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
-                              />
+                            <div>
+                              {renderSchoolSecretField({
+                                secretId: 'wa_auth_token',
+                                clearToken: 'wa_auth_token',
+                                scope: 'whatsapp',
+                                fieldKey: 'auth_token',
+                                label: 'Meta Access Token (Permanent)',
+                                value: whatsappForm.auth_token,
+                                hasStored: secretFlags.has_wa_auth_token,
+                                placeholder: 'EAAG...',
+                                onChange: (val) => setWhatsappForm({ ...whatsappForm, auth_token: val })
+                              })}
                             </div>
                           </>
                         )}
@@ -1060,15 +1284,18 @@ export default function SchoolMessagingModal({
                                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
                               />
                             </div>
-                            <div className="space-y-1.5 sm:col-span-2">
-                              <label className="text-xs font-bold text-slate-700">Clé API / Bearer Token</label>
-                              <input
-                                type="password"
-                                placeholder="Laisser vide pour conserver la clé actuelle"
-                                value={whatsappForm.api_key}
-                                onChange={(e) => setWhatsappForm({ ...whatsappForm, api_key: e.target.value })}
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono outline-none"
-                              />
+                            <div className="sm:col-span-2">
+                              {renderSchoolSecretField({
+                                secretId: 'wa_api_key',
+                                clearToken: 'wa_api_key',
+                                scope: 'whatsapp',
+                                fieldKey: 'api_key',
+                                label: 'Clé API / Bearer Token',
+                                value: whatsappForm.api_key,
+                                hasStored: secretFlags.has_wa_api_key,
+                                placeholder: '••••••••••••••••',
+                                onChange: (val) => setWhatsappForm({ ...whatsappForm, api_key: val })
+                              })}
                             </div>
                           </>
                         )}

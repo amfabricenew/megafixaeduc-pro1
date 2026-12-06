@@ -4,7 +4,8 @@ import {
   Settings, 
   Globe, 
   Mail, 
-  Lock, 
+  Lock,
+  Unlock,
   CreditCard, 
   Bell, 
   Database, 
@@ -21,6 +22,7 @@ import {
   ExternalLink,
   X,
   Check,
+  CheckCircle2,
   School,
   Search,
   Filter,
@@ -124,13 +126,25 @@ const DEFAULT_PAYMENT_METHODS = [
 
 export default function SuperAdminSettings() {
   const { tab } = useParams<{ tab?: string }>();
-  const [activeTab, setActiveTab] = React.useState(
-    tab === 'payments' || tab === 'payment' ? 'payment' : (tab || 'general')
-  );
+  const resolveTabName = (rawTab?: string) => {
+    if (rawTab === 'payments' || rawTab === 'payment') return 'payment';
+    if (rawTab === 'api') return 'security';
+    return rawTab || 'general';
+  };
+  const [activeTab, setActiveTab] = React.useState(resolveTabName(tab));
   const [settings, setSettings] = React.useState<any>({});
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const settingsLoadedRef = React.useRef(false);
+  const [unlockedSecrets, setUnlockedSecrets] = React.useState<Record<string, boolean>>({});
+  const unlockedSecretsRef = React.useRef<Record<string, boolean>>({});
+  React.useEffect(() => {
+    unlockedSecretsRef.current = unlockedSecrets;
+  }, [unlockedSecrets]);
+  const [revealingKey, setRevealingKey] = React.useState<string | null>(null);
+  const [clearedSecrets, setClearedSecrets] = React.useState<string[]>([]);
+  const [copiedSecretKey, setCopiedSecretKey] = React.useState<string | null>(null);
+  const [rotatingSystemKey, setRotatingSystemKey] = React.useState(false);
 
   // Plans & Payments State (chargés dynamiquement depuis /api/super-admin/plans)
   const [plans, setPlans] = React.useState<any[]>([]);
@@ -166,12 +180,40 @@ export default function SuperAdminSettings() {
   };
 
   React.useEffect(() => {
-    if (tab === 'payments' || tab === 'payment') {
-      setActiveTab('payment');
-    } else if (tab) {
-      setActiveTab(tab);
+    if (tab) {
+      setActiveTab(resolveTabName(tab));
     }
   }, [tab]);
+
+  const computeEffectiveEmailProvider = (s: any): string => {
+    const raw = String(s?.email_provider || '').trim();
+    if (raw === 'brevo_api' || raw === 'resend_api' || raw === 'smtp') return raw;
+    if (s?.has_brevo_api_key) return 'brevo_api';
+    if (s?.has_resend_api_key || (String(s?.smtp_user || '').trim().toLowerCase() === 'resend' && (s?.has_smtp_pass || String(s?.smtp_pass || '').startsWith('re_')))) {
+      return 'resend_api';
+    }
+    return 'smtp';
+  };
+
+  const computeEffectiveSmsProvider = (s: any): string => {
+    const hasGlobalBrevo = Boolean(
+      s?.has_brevo_api_key ||
+      String(s?.sms_api_key || '').trim().startsWith('xkeysib-')
+    );
+    return s?.sms_provider && s.sms_provider !== 'simulation'
+      ? s.sms_provider
+      : (hasGlobalBrevo ? 'brevo' : (s?.sms_provider || 'simulation'));
+  };
+
+  const computeEffectiveWaProvider = (s: any): string => {
+    const hasGlobalBrevoWa = Boolean(
+      s?.has_brevo_api_key ||
+      String(s?.whatsapp_api_key || '').trim().startsWith('xkeysib-')
+    );
+    return s?.whatsapp_provider && s.whatsapp_provider !== 'simulation'
+      ? s.whatsapp_provider
+      : (hasGlobalBrevoWa ? 'brevo_whatsapp' : (s?.whatsapp_provider || 'simulation'));
+  };
 
   const fetchPlans = async () => {
     try {
@@ -187,10 +229,22 @@ export default function SuperAdminSettings() {
     }
   };
 
-  const applySettingsPayload = (data: any) => {
+  const applySettingsPayload = (data: any, options?: { preserveUnlockedSecrets?: boolean }) => {
     if (!data || typeof data !== 'object') return;
     settingsLoadedRef.current = true;
-    setSettings(data);
+    if (options?.preserveUnlockedSecrets) {
+      setSettings((prev: any) => {
+        const merged = { ...data };
+        for (const [k, isUnlocked] of Object.entries(unlockedSecretsRef.current)) {
+          if (isUnlocked && typeof prev?.[k] === 'string' && prev[k] && prev[k] !== '••••••••') {
+            merged[k] = prev[k];
+          }
+        }
+        return merged;
+      });
+    } else {
+      setSettings(data);
+    }
 
     // Preserve exact payment methods configured by Super Admin (never re-inject deleted defaults)
     if (data.payment_methods !== undefined && data.payment_methods !== null) {
@@ -223,7 +277,7 @@ export default function SuperAdminSettings() {
       const response = await apiFetch('/api/super-admin/settings');
       if (response.ok) {
         const data = await response.json();
-        applySettingsPayload(data);
+        applySettingsPayload(data, { preserveUnlockedSecrets: true });
       }
     } catch (error) {
       console.error("Error fetching settings:", error);
@@ -265,7 +319,13 @@ export default function SuperAdminSettings() {
 
       const currentMethods = customMethods !== undefined ? customMethods : paymentMethods;
       const currentLinks = customLinks !== undefined ? customLinks : planPaymentLinks;
-      const rawSettings = { ...(safeCustomSettings || settings) };
+      const sourceSettings = safeCustomSettings || settings;
+      const rawSettings: Record<string, any> = {
+        ...sourceSettings,
+        email_provider: computeEffectiveEmailProvider(sourceSettings),
+        sms_provider: computeEffectiveSmsProvider(sourceSettings),
+        whatsapp_provider: computeEffectiveWaProvider(sourceSettings),
+      };
       for (const key of Object.keys(rawSettings)) {
         if (
           rawSettings[key] === undefined ||
@@ -279,6 +339,9 @@ export default function SuperAdminSettings() {
       const payload: Record<string, any> = {
         ...rawSettings,
       };
+      if (clearedSecrets.length > 0) {
+        payload.clear_secrets = clearedSecrets;
+      }
       if (settingsLoadedRef.current || customMethods !== undefined || currentMethods.length > 0) {
         payload.payment_methods = JSON.stringify(currentMethods);
       }
@@ -292,9 +355,10 @@ export default function SuperAdminSettings() {
       });
       if (response.ok) {
         const resData = await response.json().catch(() => null);
+        setClearedSecrets([]);
         toast.success("Paramètres et moyens de paiement enregistrés avec succès");
         if (resData?.settings && typeof resData.settings === 'object') {
-          applySettingsPayload(resData.settings);
+          applySettingsPayload(resData.settings, { preserveUnlockedSecrets: true });
         }
       } else {
         const errData = await response.json().catch(() => null);
@@ -313,10 +377,231 @@ export default function SuperAdminSettings() {
 
   const [testEmailAddress, setTestEmailAddress] = React.useState('');
   const [testEmailLoading, setTestEmailLoading] = React.useState(false);
+  const [testEmailStatus, setTestEmailStatus] = React.useState<{
+    success: boolean;
+    simulated?: boolean;
+    message: string;
+    providerUsed?: string;
+    fromUsed?: string;
+  } | null>(null);
   const [testSmsPhone, setTestSmsPhone] = React.useState('');
   const [testSmsLoading, setTestSmsLoading] = React.useState(false);
   const [testWhatsappPhone, setTestWhatsappPhone] = React.useState('');
   const [testWhatsappLoading, setTestWhatsappLoading] = React.useState(false);
+
+  const handleToggleSecretLock = async (secretKey: string) => {
+    const currentlyUnlocked = Boolean(unlockedSecrets[secretKey]);
+    if (currentlyUnlocked) {
+      setUnlockedSecrets(prev => ({ ...prev, [secretKey]: false }));
+      return;
+    }
+
+    const currentVal = String(settings[secretKey] || '');
+    const hasStored = Boolean(settings[`has_${secretKey}`] || currentVal === '••••••••');
+    if (hasStored && (!currentVal || currentVal === '••••••••')) {
+      setRevealingKey(secretKey);
+      try {
+        const res = await apiFetch('/api/super-admin/settings/reveal-secret', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: secretKey })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Impossible de déverrouiller la clé.");
+        }
+        setSettings((prev: any) => ({
+          ...prev,
+          [secretKey]: data.value || ''
+        }));
+      } catch (err: any) {
+        toast.error(err?.message || "Erreur lors du déverrouillage");
+        setRevealingKey(null);
+        return;
+      } finally {
+        setRevealingKey(null);
+      }
+    }
+    setUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
+  };
+
+  const handleClearSecret = (secretKey: string) => {
+    setSettings((prev: any) => ({
+      ...prev,
+      [secretKey]: '',
+      [`has_${secretKey}`]: false
+    }));
+    setClearedSecrets(prev => (prev.includes(secretKey) ? prev : [...prev, secretKey]));
+    setUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
+  };
+
+  const handleCopySecret = async (secretKey: string) => {
+    let val = String(settings[secretKey] || '').trim();
+    if (!val || val === '••••••••') {
+      setRevealingKey(secretKey);
+      try {
+        const res = await apiFetch('/api/super-admin/settings/reveal-secret', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: secretKey })
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success && data.value) {
+          val = String(data.value).trim();
+          setSettings((prev: any) => ({ ...prev, [secretKey]: val }));
+        }
+      } catch {} finally {
+        setRevealingKey(null);
+      }
+    }
+    if (!val || val === '••••••••') {
+      toast.error("Aucune valeur enregistrée à copier.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedSecretKey(secretKey);
+      toast.success("Clé copiée dans le presse-papiers");
+      setTimeout(() => setCopiedSecretKey(prev => (prev === secretKey ? null : prev)), 2000);
+    } catch {
+      toast.error("Copie impossible dans cet environnement.");
+    }
+  };
+
+  const handleRotateSystemApiKey = async () => {
+    if (rotatingSystemKey) return;
+    setRotatingSystemKey(true);
+    try {
+      const res = await apiFetch('/api/super-admin/settings/rotate-api-key', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Impossible de générer une nouvelle clé.");
+      }
+      if (data.settings) {
+        applySettingsPayload({ ...data.settings, system_backoffice_api_key: data.value });
+      } else {
+        setSettings((prev: any) => ({
+          ...prev,
+          system_backoffice_api_key: data.value,
+          has_system_backoffice_api_key: true
+        }));
+      }
+      setUnlockedSecrets(prev => ({ ...prev, system_backoffice_api_key: true }));
+      toast.success("Nouvelle clé API Back-office générée et enregistrée.");
+    } catch (err: any) {
+      toast.error(err?.message || "Erreur lors de la génération de la clé");
+    } finally {
+      setRotatingSystemKey(false);
+    }
+  };
+
+  const renderSecretField = (opts: {
+    secretKey: string;
+    label: string;
+    placeholder?: string;
+    focusClass?: string;
+    allowClear?: boolean;
+    onValueChange?: (val: string) => void;
+  }) => {
+    const {
+      secretKey,
+      label,
+      placeholder = '••••••••••••••••',
+      focusClass = 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400',
+      allowClear = true,
+      onValueChange
+    } = opts;
+    const isUnlocked = Boolean(unlockedSecrets[secretKey]);
+    const isRevealing = revealingKey === secretKey;
+    const rawValue = String(settings[secretKey] ?? '');
+    const hasStored = Boolean(settings[`has_${secretKey}`] || rawValue === '••••••••');
+    const isCleared = clearedSecrets.includes(secretKey);
+    const hasDisplayableValue = Boolean(rawValue && rawValue !== '••••••••');
+
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-bold text-slate-500">{label}</label>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {hasStored && !isCleared && (
+              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                ✓ Enregistré
+              </span>
+            )}
+            {isCleared && (
+              <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                À effacer
+              </span>
+            )}
+          </div>
+        </div>
+        <div className={cn(
+          "flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 transition-all",
+          focusClass
+        )}>
+          <input
+            type={isUnlocked ? 'text' : 'password'}
+            value={rawValue}
+            onChange={(e) => {
+              let val = e.target.value;
+              if (rawValue === '••••••••' && val.startsWith('••••••••') && val.length > 8) {
+                val = val.slice(8);
+              }
+              setClearedSecrets(prev => prev.filter(k => k !== secretKey));
+              if (onValueChange) {
+                onValueChange(val);
+              } else {
+                handleChange(secretKey, val);
+              }
+            }}
+            placeholder={placeholder}
+            className="flex-1 min-w-0 bg-transparent border-none py-1 text-sm font-mono text-slate-900 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => handleToggleSecretLock(secretKey)}
+            disabled={isRevealing}
+            title={isUnlocked ? 'Verrouiller la vue' : 'Déverrouiller la vue'}
+            className={cn(
+              "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border",
+              isUnlocked
+                ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+            )}
+          >
+            {isRevealing ? (
+              <RefreshCw size={12} className="animate-spin" />
+            ) : isUnlocked ? (
+              <Unlock size={12} />
+            ) : (
+              <Lock size={12} />
+            )}
+            <span>{isUnlocked ? 'Verrouiller' : 'Déverrouiller'}</span>
+          </button>
+          {isUnlocked && hasDisplayableValue && (
+            <button
+              type="button"
+              onClick={() => handleCopySecret(secretKey)}
+              title="Copier la clé"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-white border border-transparent hover:border-slate-200 transition-colors shrink-0 cursor-pointer"
+            >
+              {copiedSecretKey === secretKey ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+            </button>
+          )}
+          {allowClear && (hasStored || Boolean(rawValue)) && (
+            <button
+              type="button"
+              onClick={() => handleClearSecret(secretKey)}
+              title="Effacer cette clé"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const handleTestEmail = async () => {
     const targetEmail = (testEmailAddress || settings.support_email || '').trim();
@@ -325,15 +610,18 @@ export default function SuperAdminSettings() {
       return;
     }
     setTestEmailLoading(true);
+    setTestEmailStatus(null);
     try {
+      const effectiveProvider = computeEffectiveEmailProvider(settings);
       const response = await apiFetch('/api/super-admin/test-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           toEmail: targetEmail,
           overrideConfig: {
-            email_provider: settings.email_provider || 'brevo_api',
+            email_provider: effectiveProvider,
             brevo_api_key: settings.brevo_api_key,
+            resend_api_key: settings.resend_api_key,
             smtp_host: settings.smtp_host,
             smtp_port: settings.smtp_port,
             smtp_user: settings.smtp_user,
@@ -345,16 +633,32 @@ export default function SuperAdminSettings() {
       });
       const data = await response.json();
       if (response.ok && data.success) {
+        setTestEmailStatus({
+          success: true,
+          simulated: data.simulated,
+          message: data.message || "Email de test envoyé avec succès !",
+          providerUsed: data.providerUsed,
+          fromUsed: data.fromUsed
+        });
         if (data.simulated) {
           toast(data.message, { icon: 'ℹ️' });
         } else {
           toast.success(data.message || "Email de test envoyé avec succès !");
         }
       } else {
-        toast.error(data.error || data.message || "Échec de l'envoi de l'email de test");
+        const msg = data.error || data.message || "Échec de l'envoi de l'email de test";
+        setTestEmailStatus({
+          success: false,
+          message: msg,
+          providerUsed: data.providerUsed,
+          fromUsed: data.fromUsed
+        });
+        toast.error(msg);
       }
     } catch (err: any) {
-      toast.error(err.message || "Erreur lors du test d'envoi email");
+      const msg = err.message || "Erreur lors du test d'envoi email";
+      setTestEmailStatus({ success: false, message: msg });
+      toast.error(msg);
     } finally {
       setTestEmailLoading(false);
     }
@@ -951,26 +1255,18 @@ export default function SuperAdminSettings() {
                     </div>
                     {settings.stripe_enabled === 'true' && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-50">
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Publishable Key</label>
-                          <input 
-                            type="password" 
-                            value={settings.stripe_public_key || ''} 
-                            onChange={(e) => handleChange('stripe_public_key', e.target.value)}
-                            placeholder="pk_live_..." 
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#635BFF]/20 font-medium" 
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Secret Key</label>
-                          <input 
-                            type="password" 
-                            value={settings.stripe_secret_key || ''} 
-                            onChange={(e) => handleChange('stripe_secret_key', e.target.value)}
-                            placeholder="sk_live_..." 
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#635BFF]/20 font-medium" 
-                          />
-                        </div>
+                        {renderSecretField({
+                          secretKey: 'stripe_public_key',
+                          label: 'Publishable Key',
+                          placeholder: 'pk_live_...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#635BFF]/20 focus-within:border-[#635BFF]'
+                        })}
+                        {renderSecretField({
+                          secretKey: 'stripe_secret_key',
+                          label: 'Secret Key',
+                          placeholder: 'sk_live_...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#635BFF]/20 focus-within:border-[#635BFF]'
+                        })}
                       </div>
                     )}
                   </section>
@@ -1000,24 +1296,18 @@ export default function SuperAdminSettings() {
                     </div>
                     {settings.paypal_enabled === 'true' && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-50">
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Client ID</label>
-                          <input 
-                            type="password" 
-                            value={settings.paypal_client_id || ''} 
-                            onChange={(e) => handleChange('paypal_client_id', e.target.value)}
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#003087]/20 font-medium" 
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Secret Key</label>
-                          <input 
-                            type="password" 
-                            value={settings.paypal_secret_key || ''} 
-                            onChange={(e) => handleChange('paypal_secret_key', e.target.value)}
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#003087]/20 font-medium" 
-                          />
-                        </div>
+                        {renderSecretField({
+                          secretKey: 'paypal_client_id',
+                          label: 'Client ID',
+                          placeholder: 'PayPal Client ID...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#003087]/20 focus-within:border-[#003087]'
+                        })}
+                        {renderSecretField({
+                          secretKey: 'paypal_secret_key',
+                          label: 'Secret Key',
+                          placeholder: 'PayPal Secret...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#003087]/20 focus-within:border-[#003087]'
+                        })}
                       </div>
                     )}
                   </section>
@@ -1047,26 +1337,18 @@ export default function SuperAdminSettings() {
                     </div>
                     {settings.fedapay_enabled === 'true' && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-50">
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Clé Publique</label>
-                          <input 
-                            type="password" 
-                            value={settings.fedapay_public_key || ''} 
-                            onChange={(e) => handleChange('fedapay_public_key', e.target.value)}
-                            placeholder="pk_..." 
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#FF6B6B]/20 font-medium" 
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Clé Secrète</label>
-                          <input 
-                            type="password" 
-                            value={settings.fedapay_secret_key || ''} 
-                            onChange={(e) => handleChange('fedapay_secret_key', e.target.value)}
-                            placeholder="sk_..." 
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-[#FF6B6B]/20 font-medium" 
-                          />
-                        </div>
+                        {renderSecretField({
+                          secretKey: 'fedapay_public_key',
+                          label: 'Clé Publique',
+                          placeholder: 'pk_...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#FF6B6B]/20 focus-within:border-[#FF6B6B]'
+                        })}
+                        {renderSecretField({
+                          secretKey: 'fedapay_secret_key',
+                          label: 'Clé Secrète',
+                          placeholder: 'sk_...',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-[#FF6B6B]/20 focus-within:border-[#FF6B6B]'
+                        })}
                       </div>
                     )}
                   </section>
@@ -1160,246 +1442,316 @@ export default function SuperAdminSettings() {
                 </button>
               </div>
 
-              {/* Global Email Configuration (Brevo / SMTP / Gmail) */}
+              {/* Global Email Configuration (Brevo / Resend / SMTP / Gmail) */}
               <section className="space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest flex items-center gap-2">
-                      <Mail size={16} className="text-indigo-600" />
-                      <span>Configuration Email (Brevo / SMTP / Gmail)</span>
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Passerelle globale utilisée pour les OTP, licences, validations et notifications système.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSettings((prev: any) => ({
-                          ...prev,
-                          email_provider: 'brevo_api',
-                        }))
-                      }
-                      className={cn(
-                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
-                        (settings.email_provider || 'brevo_api') === 'brevo_api'
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
-                      )}
-                    >
-                      Brevo API
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSettings((prev: any) => ({
-                          ...prev,
-                          email_provider: 'smtp',
-                          smtp_host: 'smtp-relay.brevo.com',
-                          smtp_port: '587',
-                          smtp_secure: 'false',
-                        }))
-                      }
-                      className={cn(
-                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
-                        settings.email_provider === 'smtp' && String(settings.smtp_host || '').includes('brevo')
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
-                      )}
-                    >
-                      Brevo SMTP
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSettings((prev: any) => ({
-                          ...prev,
-                          email_provider: 'smtp',
-                          smtp_host: 'smtp.gmail.com',
-                          smtp_port: '465',
-                          smtp_secure: 'true',
-                        }))
-                      }
-                      className={cn(
-                        "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border",
-                        settings.email_provider === 'smtp' && String(settings.smtp_host || '').includes('gmail')
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
-                      )}
-                    >
-                      Gmail SMTP
-                    </button>
-                  </div>
-                </div>
-
                 {(() => {
-                  const effectiveEmailProvider = settings.email_provider || (settings.has_brevo_api_key ? 'brevo_api' : 'smtp');
+                  const effectiveEmailProvider = computeEffectiveEmailProvider(settings);
                   const isGmailSmtp = String(settings.smtp_host || '').toLowerCase().includes('gmail');
+                  const isResendSmtp = String(settings.smtp_host || '').toLowerCase().includes('resend');
 
                   return (
-                    <div className="space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Mode d'envoi Email</label>
-                          <select
-                            value={effectiveEmailProvider}
-                            onChange={(e) => handleChange('email_provider', e.target.value)}
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                          >
-                            <option value="brevo_api">Brevo API v3 (HTTP — Recommandé Cloud)</option>
-                            <option value="smtp">Serveur SMTP (Gmail / Brevo Relay / Custom)</option>
-                          </select>
+                    <>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest flex items-center gap-2">
+                            <Mail size={16} className="text-indigo-600" />
+                            <span>Configuration Email (Brevo / Resend / Gmail SMTP)</span>
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Passerelle globale utilisée pour les OTP, licences, validations et notifications système.
+                          </p>
                         </div>
-
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-slate-500">Expéditeur (Email From)</label>
-                          <input
-                            type="text"
-                            value={settings.email_from || ''}
-                            onChange={(e) => handleChange('email_from', e.target.value)}
-                            placeholder='"MégafixaEduc Pro" <contact@megafixa.com>'
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                          />
-                        </div>
-
-                        {effectiveEmailProvider === 'brevo_api' ? (
-                          <div className="space-y-2 md:col-span-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-500">Clé API Brevo (xkeysib-...)</label>
-                              {(settings.has_brevo_api_key || settings.brevo_api_key === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              value={settings.brevo_api_key || ''}
-                              onChange={(e) => handleChange('brevo_api_key', e.target.value)}
-                              placeholder="xkeysib-xxxxxxxxxxxxxxxxxxxxxxxx"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                            />
-                          </div>
-                        ) : (
-                          <>
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold text-slate-500">Hôte SMTP</label>
-                              <input
-                                type="text"
-                                value={settings.smtp_host || ''}
-                                onChange={(e) => handleChange('smtp_host', e.target.value)}
-                                placeholder="smtp.gmail.com ou smtp-relay.brevo.com"
-                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                              />
-                            </div>
-                            <div className="grid grid-cols-2 gap-3">
-                              <div className="space-y-2">
-                                <label className="text-xs font-bold text-slate-500">Port SMTP</label>
-                                <input
-                                  type="text"
-                                  value={settings.smtp_port || '587'}
-                                  onChange={(e) => {
-                                    const nextPort = e.target.value;
-                                    setSettings((prev: any) => ({
-                                      ...prev,
-                                      smtp_port: nextPort,
-                                      ...(nextPort.trim() === '465'
-                                        ? { smtp_secure: 'true' }
-                                        : nextPort.trim() === '587'
-                                          ? { smtp_secure: 'false' }
-                                          : {}),
-                                    }));
-                                  }}
-                                  placeholder="587 ou 465"
-                                  className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                                />
-                              </div>
-                              <div className="space-y-2">
-                                <label className="text-xs font-bold text-slate-500">Chiffrement</label>
-                                <select
-                                  value={String(settings.smtp_secure || 'false')}
-                                  onChange={(e) => handleChange('smtp_secure', e.target.value)}
-                                  className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                                >
-                                  <option value="false">STARTTLS (Port 587)</option>
-                                  <option value="true">SSL/TLS (Port 465)</option>
-                                </select>
-                              </div>
-                            </div>
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold text-slate-500">Utilisateur / Email SMTP</label>
-                              <input
-                                type="text"
-                                value={settings.smtp_user || ''}
-                                onChange={(e) => handleChange('smtp_user', e.target.value)}
-                                placeholder={isGmailSmtp ? 'votre.adresse@gmail.com' : 'identifiant@domaine.com'}
-                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="text-xs font-bold text-slate-500">
-                                  {isGmailSmtp ? 'Mot de passe d\'application Gmail' : 'Mot de passe SMTP'}
-                                </label>
-                                {(settings.has_smtp_pass || settings.smtp_pass === '••••••••') && (
-                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                    ✓ Enregistré en sécurité
-                                  </span>
-                                )}
-                              </div>
-                              <input
-                                type="password"
-                                value={settings.smtp_pass || ''}
-                                onChange={(e) => handleChange('smtp_pass', e.target.value)}
-                                placeholder="••••••••••••••••"
-                                className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium"
-                              />
-                            </div>
-                          </>
-                        )}
-                      </div>
-
-                      {effectiveEmailProvider === 'smtp' && isGmailSmtp && (
-                        <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-800">
-                          Pour Gmail, utilisez un <strong>Mot de passe d'application Google</strong> (16 caractères) après avoir activé la validation en 2 étapes sur votre compte Google.
-                        </div>
-                      )}
-
-                      <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-100 space-y-3">
-                        <h4 className="text-xs font-bold text-indigo-950 flex items-center gap-2">
-                          <Send size={15} />
-                          Tester la configuration Email globale
-                        </h4>
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                          <input
-                            type="email"
-                            placeholder={settings.support_email || 'email-test@domaine.com'}
-                            value={testEmailAddress}
-                            onChange={(e) => setTestEmailAddress(e.target.value)}
-                            className="flex-1 px-4 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"
-                          />
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={handleTestEmail}
-                            disabled={testEmailLoading}
-                            className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                          >
-                            {testEmailLoading ? (
-                              <>
-                                <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                                <span>Envoi...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Send size={14} />
-                                <span>Tester l'email</span>
-                              </>
+                            onClick={() =>
+                              setSettings((prev: any) => ({
+                                ...prev,
+                                email_provider: 'brevo_api',
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border whitespace-nowrap shrink-0",
+                              effectiveEmailProvider === 'brevo_api'
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                             )}
+                          >
+                            Brevo API
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings((prev: any) => ({
+                                ...prev,
+                                email_provider: 'resend_api',
+                                ...(prev.smtp_user === 'resend' && !prev.resend_api_key && prev.smtp_pass && prev.smtp_pass !== '••••••••'
+                                  ? { resend_api_key: prev.smtp_pass }
+                                  : {}),
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border whitespace-nowrap shrink-0",
+                              effectiveEmailProvider === 'resend_api'
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                            )}
+                          >
+                            Resend API
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings((prev: any) => ({
+                                ...prev,
+                                email_provider: 'smtp',
+                                smtp_host: 'smtp-relay.brevo.com',
+                                smtp_port: '587',
+                                smtp_secure: 'false',
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border whitespace-nowrap shrink-0",
+                              effectiveEmailProvider === 'smtp' && String(settings.smtp_host || '').includes('brevo')
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                            )}
+                          >
+                            Brevo SMTP
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings((prev: any) => ({
+                                ...prev,
+                                email_provider: 'smtp',
+                                smtp_host: 'smtp.resend.com',
+                                smtp_port: '465',
+                                smtp_secure: 'true',
+                                smtp_user: prev.smtp_user || 'resend',
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border whitespace-nowrap shrink-0",
+                              effectiveEmailProvider === 'smtp' && isResendSmtp
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                            )}
+                          >
+                            Resend SMTP
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings((prev: any) => ({
+                                ...prev,
+                                email_provider: 'smtp',
+                                smtp_host: 'smtp.gmail.com',
+                                smtp_port: '465',
+                                smtp_secure: 'true',
+                              }))
+                            }
+                            className={cn(
+                              "px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all border whitespace-nowrap shrink-0",
+                              effectiveEmailProvider === 'smtp' && isGmailSmtp
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                            )}
+                          >
+                            Gmail SMTP
                           </button>
                         </div>
                       </div>
-                    </div>
+
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-slate-500">Mode d'envoi Email</label>
+                            <select
+                              value={effectiveEmailProvider}
+                              onChange={(e) => handleChange('email_provider', e.target.value)}
+                              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                            >
+                              <option value="brevo_api">Brevo API v3 (HTTP — Recommandé Cloud)</option>
+                              <option value="resend_api">Resend API (HTTP — Recommandé Cloud)</option>
+                              <option value="smtp">Serveur SMTP (Gmail / Brevo Relay / Resend / Custom)</option>
+                            </select>
+                          </div>
+
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-slate-500">Expéditeur (Email From)</label>
+                            <input
+                              type="text"
+                              value={settings.email_from || ''}
+                              onChange={(e) => handleChange('email_from', e.target.value)}
+                              placeholder={
+                                effectiveEmailProvider === 'resend_api'
+                                  ? '"MégafixaEduc Pro" <onboarding@resend.dev>'
+                                  : '"MégafixaEduc Pro" <contact@megafixa.com>'
+                              }
+                              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                            />
+                          </div>
+
+                          {effectiveEmailProvider === 'brevo_api' ? (
+                            <div className="md:col-span-2">
+                              {renderSecretField({
+                                secretKey: 'brevo_api_key',
+                                label: 'Clé API Brevo (xkeysib-...)',
+                                placeholder: 'xkeysib-xxxxxxxxxxxxxxxxxxxxxxxx',
+                                focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400'
+                              })}
+                            </div>
+                          ) : effectiveEmailProvider === 'resend_api' ? (
+                            <div className="md:col-span-2 space-y-3">
+                              {renderSecretField({
+                                secretKey: 'resend_api_key',
+                                label: 'Clé API Resend (re_...)',
+                                placeholder: 're_xxxxxxxxxxxxxxxxxxxxxxxx',
+                                focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400'
+                              })}
+                              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700 leading-relaxed">
+                                Pour envoyer vers n'importe quel destinataire avec Resend, vérifiez votre domaine d'envoi dans Resend et renseignez une adresse de ce domaine dans <strong>Expéditeur (Email From)</strong>. Pour un test rapide sans domaine personnalisé, utilisez <code className="font-mono font-bold">onboarding@resend.dev</code> vers l'adresse propriétaire du compte Resend.
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="space-y-2">
+                                <label className="text-xs font-bold text-slate-500">Hôte SMTP</label>
+                                <input
+                                  type="text"
+                                  value={settings.smtp_host || ''}
+                                  onChange={(e) => handleChange('smtp_host', e.target.value)}
+                                  placeholder="smtp.gmail.com, smtp.resend.com ou smtp-relay.brevo.com"
+                                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                />
+                              </div>
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-2">
+                                  <label className="text-xs font-bold text-slate-500">Port SMTP</label>
+                                  <input
+                                    type="text"
+                                    value={settings.smtp_port || '587'}
+                                    onChange={(e) => {
+                                      const nextPort = e.target.value;
+                                      setSettings((prev: any) => ({
+                                        ...prev,
+                                        smtp_port: nextPort,
+                                        ...(nextPort.trim() === '465'
+                                          ? { smtp_secure: 'true' }
+                                          : nextPort.trim() === '587'
+                                            ? { smtp_secure: 'false' }
+                                            : {}),
+                                      }));
+                                    }}
+                                    placeholder="587 ou 465"
+                                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                  />
+                                </div>
+                                <div className="space-y-2">
+                                  <label className="text-xs font-bold text-slate-500">Chiffrement</label>
+                                  <select
+                                    value={String(settings.smtp_secure || 'false')}
+                                    onChange={(e) => handleChange('smtp_secure', e.target.value)}
+                                    className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                  >
+                                    <option value="false">STARTTLS (Port 587)</option>
+                                    <option value="true">SSL/TLS (Port 465)</option>
+                                  </select>
+                                </div>
+                              </div>
+                              <div className="space-y-2">
+                                <label className="text-xs font-bold text-slate-500">Utilisateur / Login SMTP</label>
+                                <input
+                                  type="text"
+                                  value={settings.smtp_user || ''}
+                                  onChange={(e) => handleChange('smtp_user', e.target.value)}
+                                  placeholder={isGmailSmtp ? 'votre.adresse@gmail.com' : isResendSmtp ? 'resend' : 'identifiant@domaine.com'}
+                                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium"
+                                />
+                              </div>
+                              <div>
+                                {renderSecretField({
+                                  secretKey: 'smtp_pass',
+                                  label: isGmailSmtp ? "Mot de passe d'application Gmail" : 'Mot de passe / Clé SMTP',
+                                  placeholder: '••••••••••••••••',
+                                  focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400'
+                                })}
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        {effectiveEmailProvider === 'smtp' && isGmailSmtp && (
+                          <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-800">
+                            Pour Gmail, utilisez votre adresse complète et un <strong>Mot de passe d'application Google</strong> (16 caractères) après avoir activé la validation en 2 étapes sur votre compte Google.
+                          </div>
+                        )}
+
+                        <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-100 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h4 className="text-xs font-bold text-indigo-950 flex items-center gap-2">
+                              <Send size={15} />
+                              Tester la configuration Email globale
+                            </h4>
+                            <span className="text-[11px] font-bold text-indigo-700 bg-white px-2.5 py-0.5 rounded-lg border border-indigo-200">
+                              Passerelle active : {effectiveEmailProvider === 'brevo_api' ? 'Brevo API' : effectiveEmailProvider === 'resend_api' ? 'Resend API' : (settings.smtp_host || 'SMTP')}
+                            </span>
+                          </div>
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                            <input
+                              type="email"
+                              placeholder={settings.support_email || 'email-test@domaine.com'}
+                              value={testEmailAddress}
+                              onChange={(e) => setTestEmailAddress(e.target.value)}
+                              className="flex-1 px-4 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-indigo-500/20 outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleTestEmail}
+                              disabled={testEmailLoading}
+                              className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                            >
+                              {testEmailLoading ? (
+                                <>
+                                  <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                                  <span>Envoi...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Send size={14} />
+                                  <span>Tester l'email</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          {testEmailStatus && (
+                            <div className={cn(
+                              "p-3 rounded-xl border text-xs flex items-start gap-2.5",
+                              testEmailStatus.success
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                                : "bg-rose-50 border-rose-200 text-rose-900"
+                            )}>
+                              {testEmailStatus.success ? (
+                                <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                              )}
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="font-semibold leading-relaxed">{testEmailStatus.message}</p>
+                                {(testEmailStatus.providerUsed || testEmailStatus.fromUsed) && (
+                                  <p className="text-[11px] opacity-80">
+                                    {testEmailStatus.providerUsed ? `Fournisseur : ${testEmailStatus.providerUsed}` : ''}
+                                    {testEmailStatus.providerUsed && testEmailStatus.fromUsed ? ' • ' : ''}
+                                    {testEmailStatus.fromUsed ? `Expéditeur : ${testEmailStatus.fromUsed}` : ''}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </>
                   );
                 })()}
               </section>
@@ -1413,14 +1765,7 @@ export default function SuperAdminSettings() {
                 </div>
 
                 {(() => {
-                  const hasGlobalBrevo = Boolean(
-                    settings.has_brevo_api_key ||
-                    String(settings.sms_api_key || '').trim().startsWith('xkeysib-')
-                  );
-                  const effectiveSmsProvider =
-                    settings.sms_provider && settings.sms_provider !== 'simulation'
-                      ? settings.sms_provider
-                      : (hasGlobalBrevo ? 'brevo' : (settings.sms_provider || 'simulation'));
+                  const effectiveSmsProvider = computeEffectiveSmsProvider(settings);
 
                   return (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1429,7 +1774,7 @@ export default function SuperAdminSettings() {
                         <select 
                           value={effectiveSmsProvider} 
                           onChange={(e) => handleChange('sms_provider', e.target.value)}
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
                         >
                           <option value="simulation">Simulation (Log console uniquement)</option>
                           <option value="brevo">Brevo Transactional SMS (API v3)</option>
@@ -1445,25 +1790,16 @@ export default function SuperAdminSettings() {
                           value={settings.sms_sender_id || ''} 
                           onChange={(e) => handleChange('sms_sender_id', e.target.value)}
                           placeholder="MEGAFIXA (Max 11 car.)"
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
                         />
                       </div>
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-xs font-bold text-slate-500">
-                            {effectiveSmsProvider === 'brevo' ? 'Clé API Brevo SMS (optionnel si configurée côté serveur)' : 'API Key / Account SID'}
-                          </label>
-                          {(settings.has_sms_api_key || settings.sms_api_key === '••••••••') && (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                              ✓ Enregistré en sécurité
-                            </span>
-                          )}
-                        </div>
-                        <input 
-                          type="password" 
-                          value={settings.sms_api_key || ''} 
-                          onChange={(e) => {
-                            const val = e.target.value;
+                      <div>
+                        {renderSecretField({
+                          secretKey: 'sms_api_key',
+                          label: effectiveSmsProvider === 'brevo' ? 'Clé API Brevo SMS (optionnel si clé Brevo remplie)' : 'API Key / Account SID',
+                          placeholder: effectiveSmsProvider === 'brevo' ? 'xkeysib-... (optionnel)' : 'ACxxxxxxxxxxxxxxxxxxxxxxxx',
+                          focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400',
+                          onValueChange: (val) => {
                             setSettings((prev: any) => ({
                               ...prev,
                               sms_api_key: val,
@@ -1471,28 +1807,17 @@ export default function SuperAdminSettings() {
                                 ? { sms_provider: 'brevo' }
                                 : {})
                             }));
-                          }}
-                          placeholder={effectiveSmsProvider === 'brevo' ? 'xkeysib-... (optionnel)' : 'ACxxxxxxxxxxxxxxxxxxxxxxxx'}
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                        />
+                          }
+                        })}
                       </div>
                       {effectiveSmsProvider !== 'brevo' && (
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-xs font-bold text-slate-500">Auth Token / Secret</label>
-                            {(settings.has_sms_auth_token || settings.sms_auth_token === '••••••••') && (
-                              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                ✓ Enregistré en sécurité
-                              </span>
-                            )}
-                          </div>
-                          <input 
-                            type="password" 
-                            value={settings.sms_auth_token || ''} 
-                            onChange={(e) => handleChange('sms_auth_token', e.target.value)}
-                            placeholder="••••••••••••••••••••"
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 font-medium" 
-                          />
+                        <div>
+                          {renderSecretField({
+                            secretKey: 'sms_auth_token',
+                            label: 'Auth Token / Secret',
+                            placeholder: '••••••••••••••••••••',
+                            focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400'
+                          })}
                         </div>
                       )}
                     </div>
@@ -1549,14 +1874,7 @@ export default function SuperAdminSettings() {
                 </div>
 
                 {(() => {
-                  const hasGlobalBrevoWa = Boolean(
-                    settings.has_brevo_api_key ||
-                    String(settings.whatsapp_api_key || '').trim().startsWith('xkeysib-')
-                  );
-                  const effectiveWaProvider =
-                    settings.whatsapp_provider && settings.whatsapp_provider !== 'simulation'
-                      ? settings.whatsapp_provider
-                      : (hasGlobalBrevoWa ? 'brevo_whatsapp' : (settings.whatsapp_provider || 'simulation'));
+                  const effectiveWaProvider = computeEffectiveWaProvider(settings);
 
                   return (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1565,7 +1883,7 @@ export default function SuperAdminSettings() {
                         <select
                           value={effectiveWaProvider}
                           onChange={(e) => handleChange('whatsapp_provider', e.target.value)}
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-teal-500/20 font-medium"
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-teal-500/20 font-medium"
                         >
                           <option value="simulation">Simulation (Console interne)</option>
                           <option value="brevo_whatsapp">Brevo WhatsApp Business API (v3)</option>
@@ -1581,25 +1899,18 @@ export default function SuperAdminSettings() {
                           value={settings.whatsapp_sender_number || ''}
                           onChange={(e) => handleChange('whatsapp_sender_number', e.target.value)}
                           placeholder={settings.support_whatsapp || '+2290100000000'}
-                          className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm focus:ring-2 focus:ring-teal-500/20 font-medium"
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-teal-500/20 font-medium"
                         />
                       </div>
 
                       {effectiveWaProvider === 'brevo_whatsapp' && (
-                        <div className="space-y-2 md:col-span-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-xs font-bold text-slate-500">Clé API Brevo WhatsApp (optionnel si clé Brevo globale remplie)</label>
-                            {(settings.has_whatsapp_api_key || settings.whatsapp_api_key === '••••••••') && (
-                              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                ✓ Enregistré en sécurité
-                              </span>
-                            )}
-                          </div>
-                          <input
-                            type="password"
-                            value={settings.whatsapp_api_key || ''}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                        <div className="md:col-span-2">
+                          {renderSecretField({
+                            secretKey: 'whatsapp_api_key',
+                            label: 'Clé API Brevo WhatsApp (optionnel si clé Brevo globale remplie)',
+                            placeholder: 'xkeysib-... (repli automatique sur la clé Brevo globale)',
+                            focusClass: 'focus-within:ring-2 focus-within:ring-teal-500/20 focus-within:border-teal-400',
+                            onValueChange: (val) => {
                               setSettings((prev: any) => ({
                                 ...prev,
                                 whatsapp_api_key: val,
@@ -1607,10 +1918,8 @@ export default function SuperAdminSettings() {
                                   ? { whatsapp_provider: 'brevo_whatsapp' }
                                   : {})
                               }));
-                            }}
-                            placeholder="xkeysib-... (repli automatique sur la clé Brevo globale)"
-                            className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
-                          />
+                            }
+                          })}
                         </div>
                       )}
 
@@ -1623,25 +1932,16 @@ export default function SuperAdminSettings() {
                               value={settings.whatsapp_account_sid || ''}
                               onChange={(e) => handleChange('whatsapp_account_sid', e.target.value)}
                               placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxx"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
+                              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
                             />
                           </div>
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-500">Twilio Auth Token</label>
-                              {(settings.has_whatsapp_auth_token || settings.whatsapp_auth_token === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              value={settings.whatsapp_auth_token || ''}
-                              onChange={(e) => handleChange('whatsapp_auth_token', e.target.value)}
-                              placeholder="••••••••••••••••••••"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
-                            />
+                          <div>
+                            {renderSecretField({
+                              secretKey: 'whatsapp_auth_token',
+                              label: 'Twilio Auth Token',
+                              placeholder: '••••••••••••••••••••',
+                              focusClass: 'focus-within:ring-2 focus-within:ring-teal-500/20 focus-within:border-teal-400'
+                            })}
                           </div>
                         </>
                       )}
@@ -1655,25 +1955,16 @@ export default function SuperAdminSettings() {
                               value={settings.whatsapp_phone_number_id || ''}
                               onChange={(e) => handleChange('whatsapp_phone_number_id', e.target.value)}
                               placeholder="109283746512345"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
+                              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
                             />
                           </div>
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-500">Meta Permanent Access Token</label>
-                              {(settings.has_whatsapp_auth_token || settings.whatsapp_auth_token === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              value={settings.whatsapp_auth_token || ''}
-                              onChange={(e) => handleChange('whatsapp_auth_token', e.target.value)}
-                              placeholder="EAAG..."
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
-                            />
+                          <div>
+                            {renderSecretField({
+                              secretKey: 'whatsapp_auth_token',
+                              label: 'Meta Permanent Access Token',
+                              placeholder: 'EAAG...',
+                              focusClass: 'focus-within:ring-2 focus-within:ring-teal-500/20 focus-within:border-teal-400'
+                            })}
                           </div>
                         </>
                       )}
@@ -1687,25 +1978,16 @@ export default function SuperAdminSettings() {
                               value={settings.whatsapp_api_url || ''}
                               onChange={(e) => handleChange('whatsapp_api_url', e.target.value)}
                               placeholder="https://api.whatsapp-gateway.com/send"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
+                              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
                             />
                           </div>
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-xs font-bold text-slate-500">Clé API / Bearer Token</label>
-                              {(settings.has_whatsapp_api_key || settings.whatsapp_api_key === '••••••••') && (
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                  ✓ Enregistré en sécurité
-                                </span>
-                              )}
-                            </div>
-                            <input
-                              type="password"
-                              value={settings.whatsapp_api_key || ''}
-                              onChange={(e) => handleChange('whatsapp_api_key', e.target.value)}
-                              placeholder="••••••••••••••••••••"
-                              className="w-full px-4 py-2.5 bg-slate-50 border-none rounded-xl text-sm font-mono focus:ring-2 focus:ring-teal-500/20"
-                            />
+                          <div>
+                            {renderSecretField({
+                              secretKey: 'whatsapp_api_key',
+                              label: 'Clé API / Bearer Token',
+                              placeholder: '••••••••••••••••••••',
+                              focusClass: 'focus-within:ring-2 focus-within:ring-teal-500/20 focus-within:border-teal-400'
+                            })}
                           </div>
                         </>
                       )}
@@ -1796,6 +2078,8 @@ export default function SuperAdminSettings() {
                     <p className="text-xs font-bold text-slate-800 mt-1 truncate">
                       {messagingGlobalDefaults?.smtp?.provider === 'brevo_api'
                         ? 'Brevo API Transactionnelle v3'
+                        : messagingGlobalDefaults?.smtp?.provider === 'resend_api'
+                        ? 'Resend API Transactionnelle'
                         : `${messagingGlobalDefaults?.smtp?.host || 'smtp.gmail.com'}:${messagingGlobalDefaults?.smtp?.port || '587'}`}
                     </p>
                     <p className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -1991,10 +2275,14 @@ export default function SuperAdminSettings() {
                               <p className="text-[11px] font-medium truncate">
                                 {hasCustomSmtp
                                   ? school.email_provider === 'brevo_api'
-                                    ? `Brevo API v3${school.smtp_from ? ` (${school.smtp_from})` : ''}`
+                                    ? `Brevo API v3${school.email_from ? ` (${school.email_from})` : ''}`
+                                    : school.email_provider === 'resend_api'
+                                    ? `Resend API${school.email_from ? ` (${school.email_from})` : ''}`
                                     : `${school.smtp_host || 'Non spécifié'}${school.smtp_user ? ` (${school.smtp_user})` : ''}`
                                   : messagingGlobalDefaults?.smtp?.provider === 'brevo_api'
                                     ? 'Repli : Brevo API v3'
+                                    : messagingGlobalDefaults?.smtp?.provider === 'resend_api'
+                                    ? 'Repli : Resend API'
                                     : `Repli : ${messagingGlobalDefaults?.smtp?.host || 'smtp.gmail.com'}`}
                               </p>
                             </div>
@@ -2077,18 +2365,63 @@ export default function SuperAdminSettings() {
           {activeTab === 'security' && (
             <div className="p-8 space-y-8">
               <section className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-4">
                   <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest">Clés API Système</h3>
-                  <button className="text-xs font-bold text-indigo-600 hover:underline">Générer une nouvelle clé</button>
+                  <button
+                    type="button"
+                    onClick={handleRotateSystemApiKey}
+                    disabled={rotatingSystemKey}
+                    className="text-xs font-bold text-indigo-600 hover:underline disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {rotatingSystemKey && <RefreshCw size={12} className="animate-spin" />}
+                    <span>{rotatingSystemKey ? 'Génération...' : 'Générer une nouvelle clé'}</span>
+                  </button>
                 </div>
                 <div className="space-y-3">
-                  <div className="p-4 bg-slate-50 rounded-xl flex items-center justify-between border border-slate-100">
-                    <div>
+                  <div className="p-4 bg-slate-50 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-slate-200">
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold text-slate-900">API Key Back-office</p>
-                      <p className="text-[10px] text-slate-400 font-mono mt-1">sk_live_************************</p>
+                      <p className="text-xs text-slate-700 font-mono mt-1 break-all">
+                        {unlockedSecrets.system_backoffice_api_key && settings.system_backoffice_api_key && settings.system_backoffice_api_key !== '••••••••'
+                          ? settings.system_backoffice_api_key
+                          : 'sk_live_••••••••••••••••••••••••'}
+                      </p>
                     </div>
-                    <div className="flex gap-2">
-                      <button className="p-2 text-slate-400 hover:text-slate-600"><Lock size={16} /></button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSecretLock('system_backoffice_api_key')}
+                        disabled={revealingKey === 'system_backoffice_api_key'}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer border",
+                          unlockedSecrets.system_backoffice_api_key
+                            ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                        )}
+                      >
+                        {revealingKey === 'system_backoffice_api_key' ? (
+                          <RefreshCw size={13} className="animate-spin" />
+                        ) : unlockedSecrets.system_backoffice_api_key ? (
+                          <Unlock size={13} />
+                        ) : (
+                          <Lock size={13} />
+                        )}
+                        <span>{unlockedSecrets.system_backoffice_api_key ? 'Verrouiller' : 'Déverrouiller'}</span>
+                      </button>
+                      {unlockedSecrets.system_backoffice_api_key && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopySecret('system_backoffice_api_key')}
+                          title="Copier la clé API système"
+                          className="p-2 bg-white border border-slate-200 rounded-lg text-slate-600 hover:text-indigo-600 transition-colors cursor-pointer"
+                        >
+                          {copiedSecretKey === 'system_backoffice_api_key' ? (
+                            <Check size={14} className="text-emerald-600" />
+                          ) : (
+                            <Copy size={14} />
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
