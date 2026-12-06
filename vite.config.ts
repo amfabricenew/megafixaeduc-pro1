@@ -20,9 +20,15 @@ export default defineConfig(({mode}) => {
           cleanupOutdatedCaches: true,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
-          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
-          globIgnores: ['**/logo_megafixa_badge.png', '**/logo_megafixa_circle.png'],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
+          maximumFileSizeToCacheInBytes: 1024 * 1024,
+          globIgnores: [
+            '**/logo_megafixa_badge.png',
+            '**/logo_megafixa_circle.png',
+            '**/vendor-xlsx*.js',
+            '**/vendor-export*.js',
+            '**/vendor-charts*.js',
+          ],
+          globPatterns: ['**/*.{js,css,html,svg,ico,woff2}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -125,6 +131,8 @@ export default defineConfig(({mode}) => {
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      sourcemap: false,
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 800,
       rollupOptions: {
         output: {

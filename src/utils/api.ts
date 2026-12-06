@@ -26,10 +26,10 @@ export function getLastUserActivityAt(): number {
   return lastDomActivityAt;
 }
 
-export function markUserActivity(broadcast = true): number {
+export function markUserActivity(broadcast = true, forceStorageWrite = false): number {
   const now = Date.now();
   lastDomActivityAt = now;
-  if (now - lastStorageActivitySyncAt >= 2500) {
+  if (forceStorageWrite || now - lastStorageActivitySyncAt >= 2500) {
     lastStorageActivitySyncAt = now;
     try {
       window.localStorage?.setItem(LAST_ACTIVITY_STORAGE_KEY, String(now));

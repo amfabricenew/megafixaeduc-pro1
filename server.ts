@@ -10,7 +10,6 @@ import helmet from "helmet";
 import cors from "cors";
 import compression from "compression";
 import { rateLimit } from "express-rate-limit";
-import { createServer as createViteServer } from "vite";
 import Database from "better-sqlite3";
 import fs from "fs";
 import path from "path";
@@ -580,22 +579,34 @@ db.exec(`
 `);
 
 const SESSION_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
+const SERVER_SESSION_GRACE_MS = 15 * 1000;
 const SESSION_PERSIST_THROTTLE_MS = 20 * 1000;
 const activeSessionIdleMap = new Map<string, { userId: number; lastActivityAt: number; revoked: boolean; lastPersistedAt: number }>();
 let lastSessionPruneAt = 0;
+
+function pruneInMemorySessions(now: number): void {
+  if (now - lastSessionPruneAt < 10 * 60 * 1000 && activeSessionIdleMap.size < 500) return;
+  lastSessionPruneAt = now;
+  const maxAgeMs = SESSION_INACTIVITY_TIMEOUT_MS + 60 * 60 * 1000;
+  for (const [k, v] of activeSessionIdleMap.entries()) {
+    if (v.revoked || now - v.lastActivityAt > maxAgeMs) {
+      activeSessionIdleMap.delete(k);
+    }
+  }
+  try {
+    db.prepare("DELETE FROM auth_sessions WHERE last_activity_at < ?").run(now - 24 * 60 * 60 * 1000);
+  } catch {}
+}
 
 function createAuthSession(userId: number): string {
   const sid = crypto.randomUUID();
   const now = Date.now();
   activeSessionIdleMap.set(sid, { userId, lastActivityAt: now, revoked: false, lastPersistedAt: now });
+  pruneInMemorySessions(now);
   try {
     db.prepare(
       "INSERT OR REPLACE INTO auth_sessions (sid, user_id, last_activity_at, created_at, revoked) VALUES (?, ?, ?, ?, 0)"
     ).run(sid, userId, now, now);
-    if (now - lastSessionPruneAt > 10 * 60 * 1000) {
-      lastSessionPruneAt = now;
-      db.prepare("DELETE FROM auth_sessions WHERE last_activity_at < ?").run(now - 24 * 60 * 60 * 1000);
-    }
   } catch {}
   return sid;
 }
@@ -617,6 +628,7 @@ function touchAuthSession(
   updateActivity: boolean
 ): { valid: boolean; reason?: 'inactivity' | 'revoked'; lastActivityAt: number } {
   const now = Date.now();
+  pruneInMemorySessions(now);
   let entry = activeSessionIdleMap.get(sid);
 
   if (!entry) {
@@ -648,7 +660,7 @@ function touchAuthSession(
     return { valid: false, reason: 'revoked', lastActivityAt: entry.lastActivityAt };
   }
 
-  if (now - entry.lastActivityAt >= SESSION_INACTIVITY_TIMEOUT_MS) {
+  if (now - entry.lastActivityAt >= SESSION_INACTIVITY_TIMEOUT_MS + SERVER_SESSION_GRACE_MS) {
     entry.revoked = true;
     try {
       db.prepare("UPDATE auth_sessions SET revoked = 1 WHERE sid = ?").run(sid);
@@ -1418,21 +1430,29 @@ function serializeSqlValue(v: any): string {
 }
 
 function generateFullSqlDump(): string {
-  const allTables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as any[]).map(t => t.name);
+  const allTables = (
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('auth_sessions')")
+      .all() as any[]
+  ).map(t => t.name);
   const sqlChunks: string[] = ["PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n"];
 
   for (const table of allTables) {
     const rows = db.prepare(`SELECT * FROM "${table}"`).all() as any[];
     if (rows.length > 0) {
+      const cols = Object.keys(rows[0]);
+      const quotedCols = cols.map(c => `"${c}"`).join(", ");
+      const prefix = `INSERT OR REPLACE INTO "${table}" (${quotedCols}) VALUES (`;
       for (const row of rows) {
-        const cols = Object.keys(row);
         const vals = cols.map(c => serializeSqlValue(row[c]));
-        sqlChunks.push(`INSERT OR REPLACE INTO "${table}" (${cols.map(c => `"${c}"`).join(", ")}) VALUES (${vals.join(", ")});\n`);
+        sqlChunks.push(`${prefix}${vals.join(", ")});\n`);
       }
     }
   }
   sqlChunks.push("COMMIT;\nPRAGMA foreign_keys=ON;\n");
-  return sqlChunks.join('');
+  const result = sqlChunks.join('');
+  sqlChunks.length = 0;
+  return result;
 }
 
 function createSafetyBackup(prefix = 'pre_update'): string | null {
@@ -1577,7 +1597,7 @@ function executeResilientSqlRestore(
       if (forceReplaceAll || (!mergeOnly && !getDatabaseStats().hasRealData)) {
         const allTables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as any[]).map(t => t.name);
         for (const tbl of allTables) {
-          if (tbl === 'backup_snapshots') continue;
+          if (tbl === 'backup_snapshots' || tbl === 'auth_sessions') continue;
           try { db.prepare(`DELETE FROM "${tbl}"`).run(); } catch {}
         }
       } else if (mergeOnly && replaceConfigTables) {
@@ -1603,6 +1623,7 @@ function executeResilientSqlRestore(
 
         const tblMatch = stmt.match(/^INSERT(?:\s+OR\s+(?:REPLACE|IGNORE))?\s+INTO\s+["`]?([a-zA-Z0-9_]+)["`]?/i);
         const targetTable = tblMatch ? tblMatch[1].toLowerCase() : '';
+        if (targetTable === 'auth_sessions') continue;
         const shouldReplaceThisTable =
           forceReplaceAll || updateExisting || (replaceConfigTables && CONFIG_TABLES.has(targetTable));
 
@@ -2521,6 +2542,7 @@ let activeCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointAllowShrink = false;
 let queuedCheckpointReason = 'coalesced';
+let lastSavedCheckpointDataVersion = -1;
 
 async function saveCheckpoint(
   reason = 'manual',
@@ -2577,22 +2599,24 @@ async function saveCheckpoint(
         } catch {}
       }
 
-      const sqlDump = generateFullSqlDump();
+      let sqlDump: string | null = generateFullSqlDump();
 
       // 1. Atomic local runtime mirror
       const tmpPath = `${AUTO_BACKUP_PATH}.tmp`;
       fs.writeFileSync(tmpPath, sqlDump, 'utf8');
       fs.renameSync(tmpPath, AUTO_BACKUP_PATH);
 
-      const vault = buildSchoolAccountsVault();
-      const vaultJson = JSON.stringify(vault);
-      const vaultTmp = `${SCHOOL_VAULT_PATH}.tmp`;
-      fs.writeFileSync(vaultTmp, vaultJson, 'utf8');
-      fs.renameSync(vaultTmp, SCHOOL_VAULT_PATH);
+      {
+        const vault = buildSchoolAccountsVault();
+        const vaultTmp = `${SCHOOL_VAULT_PATH}.tmp`;
+        fs.writeFileSync(vaultTmp, JSON.stringify(vault), 'utf8');
+        fs.renameSync(vaultTmp, SCHOOL_VAULT_PATH);
+      }
 
       // 2. Authoritative Cloud SQL (PostgreSQL) Persistence
       if (!OFFLINE_MODE && isCloudSqlConfigured()) {
         if (!hasCompletedInitialPgHydration) {
+          sqlDump = null;
           console.warn(`[Cloud SQL] Skipping cloud overwrite (${reason}) because initial hydration has not completed.`);
           return false;
         }
@@ -2606,10 +2630,12 @@ async function saveCheckpoint(
           allowShrink: effectiveAllowShrink,
           normalized: buildNormalizedPgPayload(),
         });
+        sqlDump = null;
         if (pgResult.saved) {
           lastSyncedPgVersion = pgResult.version;
           writeLocalPgSyncVersion(pgResult.version);
           lastPgCheckAt = Date.now();
+          lastSavedCheckpointDataVersion = serverDataVersion;
           hasCompletedInitialPgHydration = true;
           console.log(`[Cloud SQL] Checkpoint saved (${reason}, v${pgResult.version}, schools=${stats.schoolCount}, users=${stats.userCount}, students=${stats.studentCount}).`);
           return true;
@@ -2618,6 +2644,8 @@ async function saveCheckpoint(
           return false;
         }
       }
+      sqlDump = null;
+      lastSavedCheckpointDataVersion = serverDataVersion;
       return true;
     } catch (err: any) {
       console.warn("[Persistence] Notice saving checkpoint:", err?.message || err);
@@ -2705,8 +2733,11 @@ async function processAutoRejection() {
 // Check for auto-rejections every hour
 setInterval(processAutoRejection, 60 * 60 * 1000);
 
-// Periodic checkpoint (every 10 minutes to preserve local & cloud durability)
+// Periodic checkpoint (every 10 minutes, skipped if no mutation occurred since last checkpoint)
 setInterval(() => {
+  if (hasCompletedInitialPgHydration && serverDataVersion === lastSavedCheckpointDataVersion) {
+    return;
+  }
   saveCheckpoint('periodic').catch(() => {});
 }, 10 * 60 * 1000);
 
@@ -7544,13 +7575,15 @@ async function startServer() {
   });
 
   const vitePromise = process.env.NODE_ENV !== "production"
-    ? createViteServer({
-        server: {
-          middlewareMode: true,
-          hmr: false
-        },
-        appType: "spa",
-      })
+    ? import("vite").then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: false
+          },
+          appType: "spa",
+        })
+      )
     : null;
   if (vitePromise) {
     vitePromise.catch((err) => {
@@ -7669,7 +7702,6 @@ async function startServer() {
           if (isDeletionRoute) {
             markExplicitDeletion();
           }
-          saveLocalCheckpointSync({ allowShrink: true });
           const bgCheckpoint = saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: true }).catch(() => false);
           await Promise.race([
             bgCheckpoint,
@@ -7786,6 +7818,11 @@ async function startServer() {
     const rawId = String(req.body?.email || req.body?.username || req.body?.identifiant || '').trim().toLowerCase();
     const bucketKey = `${ip}:${rawId || 'anon'}`;
     const now = Date.now();
+    if (loginAttemptsMap.size > 200) {
+      for (const [k, v] of loginAttemptsMap.entries()) {
+        if (now > v.resetAt) loginAttemptsMap.delete(k);
+      }
+    }
     const record = loginAttemptsMap.get(bucketKey);
 
     if (record) {
@@ -7816,13 +7853,14 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     if (!hasSyncedCanonicalJwtSecret) {
       await Promise.race([
         ensureCanonicalJwtSecretReady().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 5000)),
+        new Promise((resolve) => setTimeout(resolve, 6000)),
       ]);
     }
     if (!hasCompletedInitialPgHydration) {
       await Promise.race([
+        initialHydrationPromise,
         ensureCloudSqlHydrated().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 8000)),
+        new Promise((resolve) => setTimeout(resolve, 10000)),
       ]);
     }
     req._pgHydrationChecked = true;
@@ -7833,7 +7871,7 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     // Re-sync canonical JWT secret from PostgreSQL once in case another instance rotated/issued the token
     await Promise.race([
       ensureCanonicalJwtSecretReady(true).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 3500)),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
     ]);
     ({ user, err } = verifyJwtTokenWithFallback(token));
   }
@@ -7846,6 +7884,9 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1").get(String(user.email)) as any;
   }
   if (!dbUser) {
+    if (!hasCompletedInitialPgHydration && isCloudSqlConfigured() && !OFFLINE_MODE) {
+      return res.status(503).json({ error: "Initialisation des données en cours, veuillez réessayer." });
+    }
     return res.status(401).json({ error: "Compte utilisateur introuvable." });
   }
 
@@ -7854,7 +7895,7 @@ const authenticateToken = async (req: any, res: any, next: any) => {
   }
 
   const sid = user.sid ? String(user.sid) : `legacy:${dbUser.id}:${user.iat || 0}`;
-  const reqPathClean = (req.path || '').toLowerCase();
+  const reqPathClean = (req.path || '').toLowerCase().replace(/^\/api/, '');
   const hasExplicitActivityHeader = req.headers['x-user-activity'] === '1';
   const hasBackgroundPollHeader = req.headers['x-background-poll'] === '1';
   const isPassivePollEndpoint =

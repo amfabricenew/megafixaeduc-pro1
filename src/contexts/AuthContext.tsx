@@ -268,6 +268,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (response.status === 401) {
           const errPayload = await response.clone().json().catch(() => null);
+          if (errPayload?.code === 'SESSION_INACTIVE' || errPayload?.code === 'SESSION_REVOKED') {
+            logout(
+              errPayload.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked',
+              errPayload?.error
+            );
+            return;
+          }
           const refreshedToken = await trySilentSessionRefresh(true);
           if (refreshedToken) {
             const retryRes = await apiFetch('/api/auth/me', {
@@ -282,10 +289,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               return;
             }
           }
-          // Only log out when backend explicitly confirms session/account invalidation
-          const errText = String(errPayload?.error || '').toLowerCase();
-          if (errText.includes('session') || errText.includes('compte') || errText.includes('refusé')) {
-            logout();
+          // Re-verify once after a short delay so transient cold-start/deploy hydration never logs out active sessions
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          const latestToken = safeGet('token');
+          if (!latestToken) return;
+          const confirmRes = await apiFetch('/api/auth/me', {
+            headers: { 'Authorization': `Bearer ${latestToken}` }
+          }).catch(() => null);
+          if (confirmRes && confirmRes.ok) {
+            const userData = await confirmRes.json();
+            const serialized = JSON.stringify(userData);
+            userJsonRef.current = serialized;
+            safeSet('user', serialized);
+            setUser(userData);
+            return;
+          }
+          if (confirmRes && confirmRes.status === 401) {
+            const confirmPayload = await confirmRes.clone().json().catch(() => null);
+            const errText = String(confirmPayload?.error || errPayload?.error || '').toLowerCase();
+            if (
+              confirmPayload?.code === 'SESSION_INACTIVE' ||
+              confirmPayload?.code === 'SESSION_REVOKED' ||
+              errText.includes('session') ||
+              errText.includes('compte') ||
+              errText.includes('refusé')
+            ) {
+              logout(
+                confirmPayload?.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked',
+                confirmPayload?.error || errPayload?.error
+              );
+            }
           }
         } else if (response.status === 403) {
           const errPayload = await response.clone().json().catch(() => null);
@@ -378,7 +411,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       window.sessionStorage?.removeItem(LOGOUT_REASON_SESSION_KEY);
     } catch {}
-    markUserActivity();
+    markUserActivity(true, true);
     lastServerPingAtRef.current = Date.now();
     setInactivityWarningSeconds(null);
     safeSet('token', token);
@@ -482,8 +515,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (!safeGet(LAST_ACTIVITY_STORAGE_KEY)) {
-      markUserActivity(false);
+      markUserActivity(false, true);
     }
+
+    let pingInFlight = false;
+    const syncActivityToServer = (forcePing = false) => {
+      const now = Date.now();
+      const elapsed = now - getLastUserActivityAt();
+      if (elapsed >= INACTIVITY_TIMEOUT_MS) return;
+      if (pingInFlight) return;
+      if (!forcePing && now - lastServerPingAtRef.current < 45000) return;
+
+      const activeToken = safeGet('token');
+      if (!activeToken) return;
+
+      pingInFlight = true;
+      lastServerPingAtRef.current = now;
+      fetch('/api/auth/ping', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${activeToken}`,
+          'X-User-Activity': '1',
+        },
+      })
+        .then(async (res) => {
+          if (res.status === 401) {
+            const payload = await res.json().catch(() => null);
+            if (payload?.code === 'SESSION_INACTIVE' || payload?.code === 'SESSION_REVOKED') {
+              logout(payload?.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked', payload?.error);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          pingInFlight = false;
+        });
+    };
 
     let lastLocalThrottleAt = 0;
     const onHumanActivity = () => {
@@ -492,18 +559,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lastLocalThrottleAt = now;
       markUserActivity(true);
       setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
+      if (now - lastServerPingAtRef.current >= 45000) {
+        syncActivityToServer();
+      }
     };
 
     const activityEvents: Array<keyof WindowEventMap> = [
       'pointerdown',
       'keydown',
       'touchstart',
-      'scroll',
+      'wheel',
       'mousemove',
     ];
     activityEvents.forEach((evt) => {
       window.addEventListener(evt, onHumanActivity, { passive: true });
     });
+    // Use capture=true for scroll because scrolling inside overflow containers (<main>) does not bubble to window
+    window.addEventListener('scroll', onHumanActivity, { capture: true, passive: true });
+
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const lastAct = getLastUserActivityAt();
+      if (now - lastAct >= INACTIVITY_TIMEOUT_MS) {
+        logout('inactivity');
+        return;
+      }
+      if (lastAct > lastServerPingAtRef.current || now - lastServerPingAtRef.current >= 45000) {
+        syncActivityToServer(now - lastServerPingAtRef.current >= 30000);
+      }
+    };
 
     const handleForceLogoutEvent = (e: Event) => {
       const custom = e as CustomEvent<{ reason?: 'inactivity' | 'revoked'; message?: string }>;
@@ -533,6 +618,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
 
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
     window.addEventListener('megafixa-force-logout', handleForceLogoutEvent);
     window.addEventListener('storage', handleCrossTabStorage);
 
@@ -553,33 +640,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
       }
 
-      // Sync recent human activity to the server every ~60s so active users stay seamlessly connected
+      // Sync recent human activity whenever activity happened after the last server ping
       if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        elapsed < 65000 &&
-        now - lastServerPingAtRef.current >= 60000
+        lastAct > lastServerPingAtRef.current &&
+        now - lastServerPingAtRef.current >= 45000
       ) {
-        lastServerPingAtRef.current = now;
-        const activeToken = safeGet('token');
-        if (activeToken) {
-          fetch('/api/auth/ping', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${activeToken}`,
-              'X-User-Activity': '1',
-            },
-          })
-            .then(async (res) => {
-              if (res.status === 401) {
-                const payload = await res.json().catch(() => null);
-                if (payload?.code === 'SESSION_INACTIVE' || payload?.code === 'SESSION_REVOKED') {
-                  logout(payload?.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked', payload?.error);
-                }
-              }
-            })
-            .catch(() => {});
-        }
+        syncActivityToServer();
       }
     }, 5000);
 
@@ -588,6 +654,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       activityEvents.forEach((evt) => {
         window.removeEventListener(evt, onHumanActivity);
       });
+      window.removeEventListener('scroll', onHumanActivity, { capture: true });
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
       window.removeEventListener('megafixa-force-logout', handleForceLogoutEvent);
       window.removeEventListener('storage', handleCrossTabStorage);
       if (bc) bc.close();
