@@ -136,11 +136,46 @@ export default function SuperAdminSettings() {
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const settingsLoadedRef = React.useRef(false);
-  const [unlockedSecrets, setUnlockedSecrets] = React.useState<Record<string, boolean>>({});
-  const unlockedSecretsRef = React.useRef<Record<string, boolean>>({});
-  React.useEffect(() => {
-    unlockedSecretsRef.current = unlockedSecrets;
-  }, [unlockedSecrets]);
+  const UNLOCKED_SECRETS_SESSION_KEY = 'megafixa_sa_unlocked_keys';
+  const readInitialUnlockedSecrets = (): Record<string, boolean> => {
+    try {
+      if (typeof window === 'undefined' || window.localStorage?.getItem('logged_out') === 'true') return {};
+      const raw = window.sessionStorage?.getItem(UNLOCKED_SECRETS_SESSION_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return {};
+      const clean: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v === true && typeof k === 'string') clean[k] = true;
+      }
+      return clean;
+    } catch {
+      return {};
+    }
+  };
+  const [unlockedSecrets, setUnlockedSecrets] = React.useState<Record<string, boolean>>(readInitialUnlockedSecrets);
+  const unlockedSecretsRef = React.useRef<Record<string, boolean>>(unlockedSecrets);
+  const editedSecretsRef = React.useRef<Record<string, boolean>>({});
+  const updateUnlockedSecrets = (
+    updater: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)
+  ) => {
+    const next = typeof updater === 'function' ? updater(unlockedSecretsRef.current) : updater;
+    const cleaned: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(next || {})) {
+      if (v) cleaned[k] = true;
+    }
+    unlockedSecretsRef.current = cleaned;
+    setUnlockedSecrets(cleaned);
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        if (Object.keys(cleaned).length > 0) {
+          window.sessionStorage.setItem(UNLOCKED_SECRETS_SESSION_KEY, JSON.stringify(cleaned));
+        } else {
+          window.sessionStorage.removeItem(UNLOCKED_SECRETS_SESSION_KEY);
+        }
+      }
+    } catch {}
+  };
   const [revealingKey, setRevealingKey] = React.useState<string | null>(null);
   const [clearedSecrets, setClearedSecrets] = React.useState<string[]>([]);
   const [copiedSecretKey, setCopiedSecretKey] = React.useState<string | null>(null);
@@ -229,14 +264,49 @@ export default function SuperAdminSettings() {
     }
   };
 
+  const revealUnlockedKeysFromServer = async (data: any) => {
+    if (!data || typeof data !== 'object') return;
+    const keysToReveal = Object.keys(unlockedSecretsRef.current).filter(
+      (k) =>
+        unlockedSecretsRef.current[k] &&
+        !editedSecretsRef.current[k] &&
+        (data[k] === '••••••••' || (data[`has_${k}`] && !data[k]))
+    );
+    if (keysToReveal.length === 0) return;
+
+    await Promise.all(
+      keysToReveal.map(async (k) => {
+        try {
+          const res = await apiFetch('/api/super-admin/settings/reveal-secret', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: k })
+          });
+          const revealed = await res.json().catch(() => null);
+          if (res.ok && revealed?.success && typeof revealed.value === 'string' && revealed.value.length > 0) {
+            setSettings((prev: any) => ({
+              ...prev,
+              [k]: revealed.value
+            }));
+          }
+        } catch {}
+      })
+    );
+  };
+
   const applySettingsPayload = (data: any, options?: { preserveUnlockedSecrets?: boolean }) => {
     if (!data || typeof data !== 'object') return;
     settingsLoadedRef.current = true;
     if (options?.preserveUnlockedSecrets) {
       setSettings((prev: any) => {
         const merged = { ...data };
-        for (const [k, isUnlocked] of Object.entries(unlockedSecretsRef.current)) {
-          if (isUnlocked && typeof prev?.[k] === 'string' && prev[k] && prev[k] !== '••••••••') {
+        const keysToPreserve = new Set([
+          ...Object.keys(unlockedSecretsRef.current),
+          ...Object.keys(editedSecretsRef.current),
+        ]);
+        for (const k of keysToPreserve) {
+          const shouldKeep = Boolean(unlockedSecretsRef.current[k] || editedSecretsRef.current[k]);
+          if (shouldKeep && typeof prev?.[k] === 'string' && prev[k] && prev[k] !== '••••••••') {
             merged[k] = prev[k];
           }
         }
@@ -278,6 +348,7 @@ export default function SuperAdminSettings() {
       if (response.ok) {
         const data = await response.json();
         applySettingsPayload(data, { preserveUnlockedSecrets: true });
+        void revealUnlockedKeysFromServer(data);
       }
     } catch (error) {
       console.error("Error fetching settings:", error);
@@ -293,8 +364,17 @@ export default function SuperAdminSettings() {
       fetchSettings();
       fetchPlans();
     };
+    const handleForceLogout = () => {
+      try {
+        window.sessionStorage?.removeItem(UNLOCKED_SECRETS_SESSION_KEY);
+      } catch {}
+    };
     window.addEventListener('megafixa-cloud-reconciled', handleCloudReconciled);
-    return () => window.removeEventListener('megafixa-cloud-reconciled', handleCloudReconciled);
+    window.addEventListener('megafixa-force-logout', handleForceLogout);
+    return () => {
+      window.removeEventListener('megafixa-cloud-reconciled', handleCloudReconciled);
+      window.removeEventListener('megafixa-force-logout', handleForceLogout);
+    };
   }, []);
 
   React.useEffect(() => {
@@ -392,7 +472,7 @@ export default function SuperAdminSettings() {
   const handleToggleSecretLock = async (secretKey: string) => {
     const currentlyUnlocked = Boolean(unlockedSecrets[secretKey]);
     if (currentlyUnlocked) {
-      setUnlockedSecrets(prev => ({ ...prev, [secretKey]: false }));
+      updateUnlockedSecrets(prev => ({ ...prev, [secretKey]: false }));
       return;
     }
 
@@ -422,17 +502,18 @@ export default function SuperAdminSettings() {
         setRevealingKey(null);
       }
     }
-    setUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
+    updateUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
   };
 
   const handleClearSecret = (secretKey: string) => {
+    delete editedSecretsRef.current[secretKey];
     setSettings((prev: any) => ({
       ...prev,
       [secretKey]: '',
       [`has_${secretKey}`]: false
     }));
     setClearedSecrets(prev => (prev.includes(secretKey) ? prev : [...prev, secretKey]));
-    setUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
+    updateUnlockedSecrets(prev => ({ ...prev, [secretKey]: true }));
   };
 
   const handleCopySecret = async (secretKey: string) => {
@@ -478,7 +559,7 @@ export default function SuperAdminSettings() {
         throw new Error(data?.error || "Impossible de générer une nouvelle clé.");
       }
       if (data.settings) {
-        applySettingsPayload({ ...data.settings, system_backoffice_api_key: data.value });
+        applySettingsPayload({ ...data.settings, system_backoffice_api_key: data.value }, { preserveUnlockedSecrets: true });
       } else {
         setSettings((prev: any) => ({
           ...prev,
@@ -486,7 +567,8 @@ export default function SuperAdminSettings() {
           has_system_backoffice_api_key: true
         }));
       }
-      setUnlockedSecrets(prev => ({ ...prev, system_backoffice_api_key: true }));
+      editedSecretsRef.current.system_backoffice_api_key = true;
+      updateUnlockedSecrets(prev => ({ ...prev, system_backoffice_api_key: true }));
       toast.success("Nouvelle clé API Back-office générée et enregistrée.");
     } catch (err: any) {
       toast.error(err?.message || "Erreur lors de la génération de la clé");
@@ -544,8 +626,15 @@ export default function SuperAdminSettings() {
             value={rawValue}
             onChange={(e) => {
               let val = e.target.value;
-              if (rawValue === '••••••••' && val.startsWith('••••••••') && val.length > 8) {
-                val = val.slice(8);
+              if (rawValue === '••••••••' && val !== '••••••••') {
+                if (/^•+$/.test(val) && val.length < 8) {
+                  val = '';
+                } else if (val.includes('•')) {
+                  val = val.replace(/•/g, '');
+                }
+              }
+              if (val && !/^•+$/.test(val)) {
+                editedSecretsRef.current[secretKey] = true;
               }
               setClearedSecrets(prev => prev.filter(k => k !== secretKey));
               if (onValueChange) {
