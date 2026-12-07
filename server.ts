@@ -15,6 +15,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import dns from "dns";
+import https from "https";
 import zlib from "zlib";
 import { fileURLToPath } from "url";
 
@@ -6563,11 +6564,12 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
       dbProvider = String(overrideConfig.email_provider).trim();
       hasExplicitOverrideProvider = true;
     }
+    const cleanSecretStr = (v: any) => String(v || '').trim().replace(/^["']+|["']+$/g, '').trim();
     if (overrideConfig.brevo_api_key !== undefined && !isMaskedSecret(overrideConfig.brevo_api_key)) {
-      dbBrevoApiKey = String(overrideConfig.brevo_api_key).trim();
+      dbBrevoApiKey = cleanSecretStr(overrideConfig.brevo_api_key);
     }
     if (overrideConfig.resend_api_key !== undefined && !isMaskedSecret(overrideConfig.resend_api_key)) {
-      dbResendApiKey = String(overrideConfig.resend_api_key).trim();
+      dbResendApiKey = cleanSecretStr(overrideConfig.resend_api_key);
     }
     if (overrideConfig.smtp_host !== undefined && String(overrideConfig.smtp_host).trim() !== '') {
       dbHost = String(overrideConfig.smtp_host).trim();
@@ -6589,7 +6591,7 @@ async function getSmtpConfig(schoolId?: number, overrideConfig?: Partial<{
     }
   }
 
-  const brevoApiKey = (dbBrevoApiKey || PLATFORM_EMAIL_CONFIG.brevoApiKey || '').trim();
+  const brevoApiKey = (dbBrevoApiKey || PLATFORM_EMAIL_CONFIG.brevoApiKey || '').trim().replace(/^["']+|["']+$/g, '').trim();
   const user = (dbUser || PLATFORM_EMAIL_CONFIG.smtpUser || '').trim();
   const pass = (dbPass || PLATFORM_EMAIL_CONFIG.smtpPass || '').trim();
   const isLegacyResendInSmtp = user.toLowerCase() === 'resend' && pass.startsWith('re_');
@@ -7059,33 +7061,18 @@ async function sendWhatsAppService(options: {
       };
     }
     try {
-      const brevoRes = await fetch('https://api.brevo.com/v3/whatsapp/sendMessage', {
-        method: 'POST',
-        headers: {
-          'api-key': brevoKey,
-          'Content-Type': 'application/json',
-          'Accept': 'application/json'
-        },
-        body: JSON.stringify({
-          senderNumber: senderDigits,
-          contactNumbers: [digitsOnly],
-          text: message
-        }),
-        signal: AbortSignal.timeout(15000)
+      const brevoRes = await postBrevoJsonIpv4('/v3/whatsapp/sendMessage', brevoKey, {
+        senderNumber: senderDigits,
+        contactNumbers: [digitsOnly],
+        text: message
       });
 
       if (brevoRes.ok) {
         console.log(`[WHATSAPP BREVO SUCCESS] Sent to ${digitsOnly}`);
         return { success: true, simulated: false, status: 'delivered', provider: 'brevo_whatsapp', isCustom: cfg.isCustom };
       } else {
-        const errData = await brevoRes.json().catch(() => ({}));
-        let errMsg = errData?.message || `Erreur API Brevo WhatsApp (HTTP ${brevoRes.status})`;
-        if (brevoRes.status === 401) {
-          errMsg = "Clé API Brevo (xkeysib-...) invalide ou refusée pour WhatsApp.";
-        } else if (typeof errMsg === 'string' && errMsg.toLowerCase().includes('sender')) {
-          errMsg = `${errMsg} — Vérifiez que le numéro expéditeur (${cfg.senderNumber}) est validé dans Brevo WhatsApp Campaigns/Transactional.`;
-        }
-        console.error("Brevo WhatsApp API error:", errData);
+        const errMsg = formatBrevoApiError(brevoRes.status, brevoRes.data, brevoKey, 'whatsapp', cfg.senderNumber);
+        console.warn("Brevo WhatsApp API error:", errMsg);
         return {
           success: false,
           simulated: false,
@@ -7096,7 +7083,7 @@ async function sendWhatsAppService(options: {
         };
       }
     } catch (e: any) {
-      console.error("Brevo WhatsApp exception:", e);
+      console.warn("Brevo WhatsApp exception:", e?.message || e);
       return { success: false, simulated: false, status: 'failed', provider: 'brevo_whatsapp', isCustom: cfg.isCustom, error: e.message };
     }
   }
@@ -7146,6 +7133,94 @@ async function sendWhatsAppSimulation(options: { to: string, message: string, re
   return { success: result.success, simulated: result.simulated };
 }
 
+async function postBrevoJsonIpv4(
+  endpointPath: string,
+  apiKey: string,
+  payload: Record<string, any>,
+  timeoutMs = 15000
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const bodyStr = JSON.stringify(payload);
+  return await new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: 'api.brevo.com',
+        port: 443,
+        path: endpointPath,
+        method: 'POST',
+        family: 4,
+        headers: {
+          'api-key': apiKey,
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { raw += chunk; });
+        res.on('end', () => {
+          let data: any = {};
+          try {
+            data = raw ? JSON.parse(raw) : {};
+          } catch {
+            data = { message: raw };
+          }
+          const status = res.statusCode || 500;
+          resolve({ ok: status >= 200 && status < 300, status, data });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error(`Délai d'attente dépassé (${timeoutMs} ms)`));
+    });
+    req.on('error', (err) => reject(err));
+    req.write(bodyStr);
+    req.end();
+  });
+}
+
+function formatBrevoApiError(
+  status: number,
+  errData: any,
+  apiKey: string,
+  channel: 'email' | 'sms' | 'whatsapp',
+  senderInfo?: string
+): string {
+  const cleanKey = (apiKey || '').trim();
+  if (cleanKey.startsWith('xsmtpsib-')) {
+    return "Vous avez saisi une clé SMTP Brevo (xsmtpsib-...) au lieu d'une clé API v3 (xkeysib-...). Générez une clé API v3 (xkeysib-...) ou utilisez le mode Serveur SMTP.";
+  }
+
+  const rawMsg = typeof errData?.message === 'string' ? errData.message.trim() : '';
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (lowerMsg.includes('unrecognised ip') || lowerMsg.includes('unrecognized ip') || lowerMsg.includes('authorised_ips')) {
+    const ipMatch = rawMsg.match(/address\s+([0-9a-fA-F:.]+?)(?=\s|$|\.(?:\s|$))/i);
+    const detectedIp = ipMatch ? ipMatch[1] : '';
+    const ipHint = detectedIp ? ` (IP serveur détectée : ${detectedIp})` : '';
+    return `Accès bloqué par la liste d'IP autorisées de Brevo${ipHint}. Sur ce serveur Cloud à IP dynamique, ouvrez https://app.brevo.com/security/authorised_ips puis désactivez le blocage IP (ou ajoutez cette IP).`;
+  }
+
+  if (lowerMsg.includes('sender')) {
+    if (channel === 'whatsapp') {
+      return `${rawMsg} — Vérifiez que le numéro expéditeur (${senderInfo || 'WhatsApp'}) est validé dans Brevo WhatsApp.`;
+    }
+    return `${rawMsg} — Vérifiez que l'adresse expéditeur (${senderInfo || ''}) est bien validée dans votre compte Brevo (Expéditeurs & IP).`;
+  }
+
+  if (status === 401) {
+    if (rawMsg && !lowerMsg.includes('key not found') && !lowerMsg.includes('unauthorized')) {
+      return `Clé API Brevo refusée (${rawMsg}).`;
+    }
+    const channelLabel = channel === 'whatsapp' ? ' pour WhatsApp' : channel === 'sms' ? ' pour les SMS' : '';
+    return `Clé API Brevo (xkeysib-...) invalide, révoquée ou refusée par Brevo${channelLabel}.`;
+  }
+
+  return rawMsg || `Erreur API Brevo ${channel.toUpperCase()} (HTTP ${status})`;
+}
+
 async function sendViaBrevoHttpApi(
   cfg: Awaited<ReturnType<typeof getSmtpConfig>>,
   recipientArray: string[],
@@ -7178,35 +7253,19 @@ async function sendViaBrevoHttpApi(
   }
 
   try {
-    const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'api-key': cfg.brevoApiKey,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(brevoPayload),
-      signal: AbortSignal.timeout(15000)
-    });
+    const brevoRes = await postBrevoJsonIpv4('/v3/smtp/email', cfg.brevoApiKey, brevoPayload, 15000);
 
     if (brevoRes.ok) {
-      const resJson = await brevoRes.json().catch(() => ({}));
-      console.log(`[BREVO EMAIL SUCCESS] Sent to ${recipientStr} (MessageId: ${resJson?.messageId || 'ok'}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
+      console.log(`[BREVO EMAIL SUCCESS] Sent to ${recipientStr} (MessageId: ${brevoRes.data?.messageId || 'ok'}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
       return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email };
     } else {
-      const errData = await brevoRes.json().catch(() => ({}));
-      let errMsg = errData?.message || `Erreur API Brevo Email (HTTP ${brevoRes.status})`;
-      if (typeof errMsg === 'string' && errMsg.toLowerCase().includes('sender')) {
-        errMsg = `${errMsg} — Vérifiez que l'adresse expéditeur (${senderObj.email}) est bien validée dans votre compte Brevo (Expéditeurs & IP).`;
-      } else if (brevoRes.status === 401) {
-        errMsg = "Clé API Brevo (xkeysib-...) invalide ou refusée par Brevo.";
-      }
-      console.warn(`[BREVO EMAIL ERROR] ${errMsg}`);
+      const errMsg = formatBrevoApiError(brevoRes.status, brevoRes.data, cfg.brevoApiKey, 'email', senderObj.email);
+      console.warn(`[BREVO EMAIL] ${errMsg}`);
       return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email, error: errMsg };
     }
   } catch (err: any) {
     const errMsg = `Impossible de joindre l'API Brevo (https://api.brevo.com) : ${err?.message || err}`;
-    console.warn(`[BREVO EMAIL NETWORK ERROR] ${errMsg}`);
+    console.warn(`[BREVO EMAIL NETWORK] ${errMsg}`);
     return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email, error: errMsg };
   }
 }
@@ -7317,12 +7376,25 @@ async function sendMailWithFallback(options: SendEmailOptions): Promise<SendEmai
   try {
     // Option A1: Resend Transactional Email HTTP API (HTTPS port 443)
     if (cfg.provider === 'resend_api' || cfg.host === 'api.resend.com') {
-      return await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      const resendRes = await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      if (resendRes.success || isExplicitTestMode) return resendRes;
+      if (cfg.brevoApiKey) {
+        const fallbackRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        if (fallbackRes.success) return fallbackRes;
+      }
+      return resendRes;
     }
 
     // Option A2: Brevo Transactional Email HTTP API v3 (HTTPS port 443)
     if (cfg.provider === 'brevo_api' || cfg.host === 'api.brevo.com') {
-      return await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      const brevoRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      if (brevoRes.success || isExplicitTestMode) return brevoRes;
+      if (cfg.resendApiKey) {
+        console.log(`[BREVO->RESEND API FALLBACK] Retrying email delivery via Resend HTTP API (HTTPS 443)...`);
+        const fallbackRes = await sendViaResendHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+        if (fallbackRes.success) return fallbackRes;
+      }
+      return brevoRes;
     }
 
     // Option B: Standard SMTP (supports Gmail SMTP, Brevo SMTP Relay, Resend SMTP, custom SMTP) over IPv4
@@ -28476,34 +28548,23 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         } else {
           try {
             const cleanSender = (senderNumberOrName || 'MEGAFIXA').replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'MEGAFIXA';
-            const brevoRes = await fetch('https://api.brevo.com/v3/transactionalSMS/sms', {
-              method: 'POST',
-              headers: {
-                'api-key': brevoKey,
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-              },
-              body: JSON.stringify({
-                sender: cleanSender,
-                recipient: formattedPhone,
-                content: messageText,
-                type: 'transactional'
-              })
+            const brevoRes = await postBrevoJsonIpv4('/v3/transactionalSMS/sms', brevoKey, {
+              sender: cleanSender,
+              recipient: formattedPhone,
+              content: messageText,
+              type: 'transactional'
             });
 
             if (brevoRes.ok) {
               status = 'delivered';
               console.log(`[SMS BREVO SUCCESS] Sent to ${formattedPhone}`);
             } else {
-              const errData = await brevoRes.json().catch(() => ({}));
-              console.error("Brevo SMS error:", errData);
               status = 'failed';
-              errorDetail = brevoRes.status === 401
-                ? "Clé API Brevo (xkeysib-...) invalide ou refusée pour les SMS."
-                : (errData?.message || `Erreur API Brevo SMS (HTTP ${brevoRes.status})`);
+              errorDetail = formatBrevoApiError(brevoRes.status, brevoRes.data, brevoKey, 'sms', cleanSender);
+              console.warn("Brevo SMS error:", errorDetail);
             }
           } catch (e: any) {
-            console.error("Brevo SMS exception:", e);
+            console.warn("Brevo SMS exception:", e?.message || e);
             status = 'failed';
             errorDetail = e.message;
           }
@@ -36383,11 +36444,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           ) {
             continue;
           }
-          const valStr = value === null ? '' : (typeof value === 'string' ? value : JSON.stringify(value));
+          let valStr = value === null ? '' : (typeof value === 'string' ? value : JSON.stringify(value));
           if (typeof valStr !== 'string') continue;
           // Never overwrite stored secret keys with masked placeholder strings or empty values unless explicitly cleared
-          if (SUPER_ADMIN_SECRET_KEY_SET.has(key) && (!valStr.trim() || /^[•*]+$/.test(valStr.trim()))) {
-            continue;
+          if (SUPER_ADMIN_SECRET_KEY_SET.has(key)) {
+            valStr = valStr.trim().replace(/^["']+|["']+$/g, '').trim();
+            if (!valStr || /^[•*]+$/.test(valStr)) {
+              continue;
+            }
           }
           stmtSaas.run(key, valStr);
           stmtSuper.run(key, valStr);
@@ -36590,29 +36654,16 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           return res.status(400).json({ success: false, simulated: false, provider: 'brevo', error: "Clé API Brevo manquante pour les SMS globaux." });
         }
         const cleanSender = (globalSms.senderId || 'MEGAFIXA').replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'MEGAFIXA';
-        const brevoRes = await fetch('https://api.brevo.com/v3/transactionalSMS/sms', {
-          method: 'POST',
-          headers: {
-            'api-key': brevoKey,
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: JSON.stringify({
-            sender: cleanSender,
-            recipient: formattedPhone,
-            content: testText,
-            type: 'transactional'
-          }),
-          signal: AbortSignal.timeout(15000)
+        const brevoRes = await postBrevoJsonIpv4('/v3/transactionalSMS/sms', brevoKey, {
+          sender: cleanSender,
+          recipient: formattedPhone,
+          content: testText,
+          type: 'transactional'
         });
         if (brevoRes.ok) {
           return res.json({ success: true, simulated: false, provider: 'brevo', message: `SMS réel envoyé avec succès à ${formattedPhone} via Brevo !` });
         } else {
-          const errData = await brevoRes.json().catch(() => ({}));
-          let errMsg = errData?.message || `Erreur API Brevo SMS (HTTP ${brevoRes.status})`;
-          if (brevoRes.status === 401) {
-            errMsg = "Clé API Brevo (xkeysib-...) invalide ou refusée pour les SMS.";
-          }
+          const errMsg = formatBrevoApiError(brevoRes.status, brevoRes.data, brevoKey, 'sms', cleanSender);
           return res.status(400).json({ success: false, simulated: false, provider: 'brevo', error: errMsg });
         }
       }
@@ -36911,15 +36962,16 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         // 1. SMTP / Brevo / Resend Email Config
         if (smtp) {
           const existingSmtp = db.prepare("SELECT id, smtp_pass, brevo_api_key, resend_api_key FROM school_smtp_configs WHERE school_id = ?").get(schoolId) as any;
+          const cleanSchoolSecret = (v: any) => String(v || '').trim().replace(/^["']+|["']+$/g, '').trim();
           const finalPass = clearedSet.has('smtp_pass')
             ? ''
-            : (isRealSecretInput(smtp.smtp_pass) ? smtp.smtp_pass.trim() : (existingSmtp?.smtp_pass || ''));
+            : (isRealSecretInput(smtp.smtp_pass) ? cleanSchoolSecret(smtp.smtp_pass) : (existingSmtp?.smtp_pass || ''));
           const finalBrevoKey = clearedSet.has('smtp_brevo_api_key')
             ? ''
-            : (isRealSecretInput(smtp.brevo_api_key) ? smtp.brevo_api_key.trim() : (existingSmtp?.brevo_api_key || ''));
+            : (isRealSecretInput(smtp.brevo_api_key) ? cleanSchoolSecret(smtp.brevo_api_key) : (existingSmtp?.brevo_api_key || ''));
           const finalResendKey = clearedSet.has('smtp_resend_api_key')
             ? ''
-            : (isRealSecretInput(smtp.resend_api_key) ? smtp.resend_api_key.trim() : (existingSmtp?.resend_api_key || ''));
+            : (isRealSecretInput(smtp.resend_api_key) ? cleanSchoolSecret(smtp.resend_api_key) : (existingSmtp?.resend_api_key || ''));
 
           if (existingSmtp) {
             db.prepare(`

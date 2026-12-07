@@ -318,8 +318,12 @@ export default function SchoolMessagingModal({
             value={value}
             onChange={(e) => {
               let val = e.target.value;
-              if (value === '••••••••' && val.startsWith('••••••••') && val.length > 8) {
-                val = val.slice(8);
+              if (value === '••••••••' && val !== '••••••••') {
+                if (/^•+$/.test(val) && val.length < 8) {
+                  val = '';
+                } else if (val.includes('•')) {
+                  val = val.replace(/•/g, '');
+                }
               }
               setClearedSecrets(prev => prev.filter(t => t !== clearToken));
               onChange(val);
@@ -762,6 +766,9 @@ export default function SchoolMessagingModal({
                               onChange={(e) => setSmtpForm({ ...smtpForm, email_from: e.target.value })}
                               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none"
                             />
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                            Renseignez une clé API v3 (<code className="font-mono font-bold">xkeysib-...</code>) et vérifiez dans Brevo que l'expéditeur est validé et que la restriction d'IP autorisées ne bloque pas l'IP dynamique du serveur.
                           </div>
                         </div>
                       ) : smtpForm.email_provider === 'resend_api' ? (

@@ -720,7 +720,13 @@ export default function SuperAdminSettings() {
           }
         })
       });
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText || `Réponse invalide (${response.status})` };
+      }
       if (response.ok && data.success) {
         setTestEmailStatus({
           success: true,
@@ -769,11 +775,12 @@ export default function SuperAdminSettings() {
             sms_provider: settings.sms_provider,
             sms_api_key: settings.sms_api_key,
             sms_auth_token: settings.sms_auth_token,
-            sms_sender_id: settings.sms_sender_id
+            sms_sender_id: settings.sms_sender_id,
+            brevo_api_key: settings.brevo_api_key
           }
         })
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (response.ok && data.success) {
         if (data.simulated) {
           toast(data.message, { icon: 'ℹ️' });
@@ -810,11 +817,12 @@ export default function SuperAdminSettings() {
             whatsapp_account_sid: settings.whatsapp_account_sid,
             whatsapp_auth_token: settings.whatsapp_auth_token,
             whatsapp_phone_number_id: settings.whatsapp_phone_number_id,
-            whatsapp_api_url: settings.whatsapp_api_url
+            whatsapp_api_url: settings.whatsapp_api_url,
+            brevo_api_key: settings.brevo_api_key
           }
         })
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (response.ok && data.success) {
         if (data.simulated) {
           toast(data.message, { icon: 'ℹ️' });
@@ -1683,13 +1691,16 @@ export default function SuperAdminSettings() {
                           </div>
 
                           {effectiveEmailProvider === 'brevo_api' ? (
-                            <div className="md:col-span-2">
+                            <div className="md:col-span-2 space-y-3">
                               {renderSecretField({
                                 secretKey: 'brevo_api_key',
                                 label: 'Clé API Brevo (xkeysib-...)',
                                 placeholder: 'xkeysib-xxxxxxxxxxxxxxxxxxxxxxxx',
                                 focusClass: 'focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-400'
                               })}
+                              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700 leading-relaxed">
+                                Utilisez une clé API v3 (<code className="font-mono font-bold">xkeysib-...</code>) et validez l'adresse d'expéditeur dans <strong>Brevo → Expéditeurs & IP</strong>. Si Brevo bloque les requêtes depuis ce serveur Cloud (IP dynamique), désactivez la restriction d'IP dans <strong>Brevo → Sécurité → IP autorisées</strong>.
+                              </div>
                             </div>
                           ) : effectiveEmailProvider === 'resend_api' ? (
                             <div className="md:col-span-2 space-y-3">
