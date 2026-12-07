@@ -17,6 +17,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import SchoolCreationRequestModal from '../components/SchoolCreationRequestModal';
 import { formatStudentLimit } from '../constants/productFeatures';
+import { apiFetch } from '../utils/api';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -47,8 +48,11 @@ export default function Signup() {
     if (nomParam) setNom(nomParam);
     if (planParam) setSelectedPlan(planParam);
 
-    fetch('/api/public/config')
-      .then(res => res.json())
+    apiFetch('/api/public/config')
+      .then(async res => {
+        const text = await res.text();
+        return text && text.trim() ? JSON.parse(text) : null;
+      })
       .then(data => {
         if (data?.config?.currency || data?.currency) {
           setCurrencyLabel(data?.config?.currency || data?.currency);

@@ -60,6 +60,12 @@ const safeGet = (key: string): string | null => {
   }
 };
 
+const getValidToken = (): string | null => {
+  const t = safeGet('token');
+  if (!t || t === 'null' || t === 'undefined' || !t.includes('.')) return null;
+  return t;
+};
+
 const safeSet = (key: string, value: string): void => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -106,7 +112,7 @@ const isPublicUnblockedRoute = (): boolean => {
 
 const getInitialCachedUser = (): { user: User | null; serialized: string } => {
   if (typeof window === 'undefined') return { user: null, serialized: '' };
-  if (safeGet('logged_out') === 'true' || !safeGet('token')) {
+  if (safeGet('logged_out') === 'true' || !getValidToken()) {
     return { user: null, serialized: '' };
   }
   const lastActRaw = safeGet(LAST_ACTIVITY_STORAGE_KEY);
@@ -145,7 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(initialCache.user);
   const [loading, setLoading] = useState<boolean>(() => {
     if (isPublicUnblockedRoute()) return false;
-    if (safeGet('logged_out') === 'true' || !safeGet('token')) return false;
+    if (safeGet('logged_out') === 'true' || !getValidToken()) return false;
     return !initialCache.user;
   });
   const [schoolPlan, setSchoolPlan] = useState<string | null>(null);
@@ -248,7 +254,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const promise = (async () => {
       try {
         await proactiveSessionRefreshIfNeeded().catch(() => {});
-        const token = safeGet('token');
+        const token = getValidToken();
         if (!token) {
           setLoading(false);
           return;
@@ -291,7 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           // Re-verify once after a short delay so transient cold-start/deploy hydration never logs out active sessions
           await new Promise((resolve) => setTimeout(resolve, 1000));
-          const latestToken = safeGet('token');
+          const latestToken = getValidToken();
           if (!latestToken) return;
           const confirmRes = await apiFetch('/api/auth/me', {
             headers: { 'Authorization': `Bearer ${latestToken}` }
@@ -343,7 +349,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
   const logoutInProgressRef = React.useRef<boolean>(false);
-  const lastServerPingAtRef = React.useRef<number>(Date.now());
+  const lastServerPingAtRef = React.useRef<number>(0);
 
   const logout = useCallback((reason?: 'manual' | 'inactivity' | 'revoked', customMessage?: string) => {
     if (logoutInProgressRef.current) return;
@@ -432,7 +438,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const publicRoute = isPublicUnblockedRoute();
     const isLoggedOut = safeGet('logged_out') === 'true';
-    const token = safeGet('token');
+    const token = getValidToken();
 
     if (publicRoute) {
       setLoading(false);
@@ -526,7 +532,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pingInFlight) return;
       if (!forcePing && now - lastServerPingAtRef.current < 45000) return;
 
-      const activeToken = safeGet('token');
+      const activeToken = getValidToken();
       if (!activeToken) return;
 
       pingInFlight = true;
@@ -551,6 +557,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           pingInFlight = false;
         });
     };
+
+    if (lastServerPingAtRef.current === 0 && Date.now() - getLastUserActivityAt() < INACTIVITY_TIMEOUT_MS) {
+      syncActivityToServer(true);
+    }
 
     let lastLocalThrottleAt = 0;
     const onHumanActivity = () => {

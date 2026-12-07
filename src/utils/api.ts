@@ -310,7 +310,9 @@ export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<
 
   sessionRefreshPromise = (async () => {
     try {
-      const currentToken = safeStorageGet('token');
+      const rawToken = safeStorageGet('token');
+      const currentToken =
+        rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.includes('.') ? rawToken : null;
 
       // 1. Try native backend rolling session refresh first (works for password + Google logins)
       if (currentToken) {
@@ -340,6 +342,12 @@ export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<
 
       // 2. Fallback: Firebase authenticated Google session (loaded lazily so landing/app boot stays fast)
       const { auth } = await import('../lib/firebase');
+      if (auth && typeof (auth as any).authStateReady === 'function') {
+        await Promise.race([
+          (auth as any).authStateReady().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
       const fbUser = auth?.currentUser;
       if (!fbUser || !fbUser.emailVerified) {
         lastSessionRefreshFailedAt = Date.now();
@@ -400,7 +408,11 @@ const executeSingleFetch = async (
   init?: RequestInit,
   retryCount = 0
 ): Promise<Response> => {
-  const token = safeStorageGet('token');
+  const rawStoredToken = safeStorageGet('token');
+  const token =
+    rawStoredToken && rawStoredToken !== 'null' && rawStoredToken !== 'undefined' && rawStoredToken.includes('.')
+      ? rawStoredToken
+      : null;
   const selectedYearId = safeStorageGet('selected_year_id');
 
   let url = '';
@@ -563,6 +575,12 @@ const executeSingleFetch = async (
       const delayMs = retryCount === 0 ? 1200 : 2500;
       await new Promise(resolve => setTimeout(resolve, delayMs));
       return executeSingleFetch(input, init, retryCount + 1);
+    } else if (res.status === 503 && resContentType.includes('application/json') && retryCount < 2) {
+      const err503 = await res.clone().json().catch(() => null);
+      if (err503?.code === 'JWT_SYNC_PENDING') {
+        await new Promise(resolve => setTimeout(resolve, retryCount === 0 ? 1000 : 2000));
+        return executeSingleFetch(input, init, retryCount + 1);
+      }
     } else if (!isMutation) {
       const isBusinessJson503 = res.status === 503 && resContentType.includes('application/json');
       if (retryCount < 2 && !isBusinessJson503 && [502, 503, 504].includes(res.status)) {

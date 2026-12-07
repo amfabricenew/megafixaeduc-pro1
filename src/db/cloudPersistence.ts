@@ -1,6 +1,6 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { pgDb, isCloudSqlConfigured, withTransientPgRecovery } from './index.ts';
 import {
   cloudCheckpoints,
@@ -90,52 +90,135 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
   }
 }
 
+function parseJwtSecretHistory(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      const s = typeof item === 'string' ? item.trim() : '';
+      if (s.length >= 32 && s !== 'fallback_secret_for_dev_only' && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+        if (out.length >= 6) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export async function getOrInitCloudJwtSecretDetailed(
-  fallbackSecret: string
-): Promise<{ secret: string; syncedWithDb: boolean }> {
+  fallbackSecret: string,
+  preferredEnvSecret?: string
+): Promise<{ secret: string; historySecrets: string[]; syncedWithDb: boolean }> {
+  const cleanEnv = preferredEnvSecret && preferredEnvSecret.trim().length >= 32 && preferredEnvSecret.trim() !== 'fallback_secret_for_dev_only'
+    ? preferredEnvSecret.trim()
+    : '';
+  const cleanFallback = fallbackSecret && fallbackSecret.trim().length >= 32 && fallbackSecret.trim() !== 'fallback_secret_for_dev_only'
+    ? fallbackSecret.trim()
+    : '';
+
   if (!isCloudSqlConfigured()) {
-    return { secret: fallbackSecret, syncedWithDb: false };
+    return {
+      secret: cleanEnv || cleanFallback || fallbackSecret,
+      historySecrets: cleanEnv && cleanFallback && cleanEnv !== cleanFallback ? [cleanFallback] : [],
+      syncedWithDb: false,
+    };
   }
   try {
     return await withTransientPgRecovery(async () => {
-      const existing = await pgDb
-        .select({ value: superAdminSettings.value })
+      const rows = await pgDb
+        .select({ key: superAdminSettings.key, value: superAdminSettings.value })
         .from(superAdminSettings)
-        .where(eq(superAdminSettings.key, 'system_jwt_secret'))
-        .limit(1);
+        .where(inArray(superAdminSettings.key, ['system_jwt_secret', 'system_jwt_secret_history']));
 
-      const existingVal = existing[0]?.value?.trim();
-      if (existingVal && existingVal.length >= 32) {
-        return { secret: existingVal, syncedWithDb: true };
+      const rowMap = new Map<string, string>();
+      for (const r of rows) {
+        rowMap.set(r.key, r.value);
       }
 
-      if (fallbackSecret && fallbackSecret.trim().length >= 32) {
+      const existingVal = rowMap.get('system_jwt_secret')?.trim() || '';
+      const existingHistory = parseJwtSecretHistory(rowMap.get('system_jwt_secret_history'));
+      const historySet = new Set<string>(existingHistory);
+
+      let canonicalSecret = existingVal.length >= 32 ? existingVal : '';
+
+      if (!canonicalSecret) {
+        const seedSecret = cleanEnv || cleanFallback;
+        if (seedSecret) {
+          await pgDb
+            .insert(superAdminSettings)
+            .values({
+              key: 'system_jwt_secret',
+              value: seedSecret,
+              updatedAt: new Date(),
+            })
+            .onConflictDoNothing({ target: superAdminSettings.key });
+
+          const afterInsert = await pgDb
+            .select({ value: superAdminSettings.value })
+            .from(superAdminSettings)
+            .where(eq(superAdminSettings.key, 'system_jwt_secret'))
+            .limit(1);
+
+          const finalVal = afterInsert[0]?.value?.trim() || '';
+          if (finalVal.length >= 32) {
+            canonicalSecret = finalVal;
+          }
+        }
+      }
+
+      // Preserve prior DB secret in rolling history if an env secret differs (multi-env / rotation safety)
+      let historyChanged = false;
+      if (cleanEnv && canonicalSecret && cleanEnv !== canonicalSecret && !historySet.has(canonicalSecret)) {
+        historySet.add(canonicalSecret);
+        historyChanged = true;
+      }
+
+      const mergedHistory = Array.from(historySet).slice(-6);
+      if (historyChanged && mergedHistory.length > 0) {
         await pgDb
           .insert(superAdminSettings)
           .values({
-            key: 'system_jwt_secret',
-            value: fallbackSecret.trim(),
+            key: 'system_jwt_secret_history',
+            value: JSON.stringify(mergedHistory),
             updatedAt: new Date(),
           })
-          .onConflictDoNothing({ target: superAdminSettings.key });
-
-        const afterInsert = await pgDb
-          .select({ value: superAdminSettings.value })
-          .from(superAdminSettings)
-          .where(eq(superAdminSettings.key, 'system_jwt_secret'))
-          .limit(1);
-
-        const finalVal = afterInsert[0]?.value?.trim();
-        if (finalVal && finalVal.length >= 32) {
-          return { secret: finalVal, syncedWithDb: true };
-        }
+          .onConflictDoUpdate({
+            target: superAdminSettings.key,
+            set: {
+              value: JSON.stringify(mergedHistory),
+              updatedAt: new Date(),
+            },
+          });
       }
-      return { secret: fallbackSecret, syncedWithDb: false };
+
+      if (canonicalSecret.length >= 32) {
+        return {
+          secret: canonicalSecret,
+          historySecrets: mergedHistory,
+          syncedWithDb: true,
+        };
+      }
+
+      return {
+        secret: cleanEnv || cleanFallback || fallbackSecret,
+        historySecrets: mergedHistory,
+        syncedWithDb: false,
+      };
     });
   } catch (error) {
     console.warn('[Cloud SQL] JWT secret sync notice:', (error as any)?.message || String(error));
   }
-  return { secret: fallbackSecret, syncedWithDb: false };
+  return {
+    secret: cleanEnv || cleanFallback || fallbackSecret,
+    historySecrets: [],
+    syncedWithDb: false,
+  };
 }
 
 export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<string> {
@@ -367,12 +450,13 @@ export async function saveMasterCheckpointToCloudSql(
         });
 
       if (input.normalized) {
-        // Batch sync Super Admin settings key-value table (deduplicated by key)
+        // Batch sync Super Admin settings key-value table (never overwrite authoritative JWT secret/history from checkpoints)
         if (input.normalized.settingsRows.length > 0) {
           const settingsMap = new Map<string, { key: string; value: string; updatedAt: Date }>();
           for (const s of input.normalized.settingsRows) {
             if (!s?.key) continue;
             const k = String(s.key);
+            if (k === 'system_jwt_secret' || k === 'system_jwt_secret_history') continue;
             settingsMap.set(k, {
               key: k,
               value: String(s.value ?? ''),
@@ -381,6 +465,12 @@ export async function saveMasterCheckpointToCloudSql(
           }
           const settingsValues = Array.from(settingsMap.values());
           if (settingsValues.length > 0) {
+            if (input.allowShrink || input.superAdminCustomized) {
+              const keepKeys = Array.from(
+                new Set([...settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history'])
+              );
+              await tx.delete(superAdminSettings).where(notInArray(superAdminSettings.key, keepKeys));
+            }
             await tx
               .insert(superAdminSettings)
               .values(settingsValues)

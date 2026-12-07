@@ -26,6 +26,27 @@ import {
   Search
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { apiFetch } from '../utils/api';
+
+async function parseSafeJsonResponse(res: Response): Promise<any> {
+  try {
+    const text = await res.text();
+    if (!text || !text.trim()) {
+      return {
+        success: false,
+        error: res.ok
+          ? "Réponse vide du serveur. Veuillez réessayer."
+          : `Le serveur n'a pas renvoyé de réponse valide (${res.status}). Veuillez réessayer dans un instant.`
+      };
+    }
+    return JSON.parse(text);
+  } catch {
+    return {
+      success: false,
+      error: `Réponse inattendue du serveur (${res.status || 'réseau'}). Veuillez réessayer.`
+    };
+  }
+}
 
 interface SchoolCreationRequestModalProps {
   isOpen: boolean;
@@ -151,8 +172,8 @@ export default function SchoolCreationRequestModal({
 
       if (urlRef) {
         setLoading(true);
-        fetch(`/api/public/school-requests/${urlRef}/status`)
-          .then(res => res.json())
+        apiFetch(`/api/public/school-requests/${encodeURIComponent(urlRef)}/status`)
+          .then(parseSafeJsonResponse)
           .then(data => {
             if (data && data.reference) {
               setViewingStatus(data);
@@ -165,11 +186,12 @@ export default function SchoolCreationRequestModal({
               }
             }
           })
+          .catch(() => {})
           .finally(() => setLoading(false));
       }
 
-      fetch('/api/public/school-requests/config')
-        .then(res => res.json())
+      apiFetch('/api/public/school-requests/config')
+        .then(parseSafeJsonResponse)
         .then(data => {
           if (data && data.support_contacts) {
             setConfig(data);
@@ -199,19 +221,19 @@ export default function SchoolCreationRequestModal({
     }
     setSubmittingComplaint(true);
     try {
-      const res = await fetch(`/api/public/school-requests/${createdRequest.reference}/complaint`, {
+      const res = await apiFetch(`/api/public/school-requests/${encodeURIComponent(createdRequest.reference)}/complaint`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: complaintText })
       });
-      const data = await res.json();
-      if (res.ok) {
+      const data = await parseSafeJsonResponse(res);
+      if (res.ok && data?.success !== false) {
         toast.success("Votre réclamation a été transmise.");
         setComplaintText('');
         setStep(3);
         setViewingStatus(prev => ({ ...prev, has_complaint: true }));
       } else {
-        toast.error(data.error || "Erreur lors de l'envoi");
+        toast.error(data?.error || "Erreur lors de l'envoi");
       }
     } catch (e) {
       toast.error("Erreur de connexion");
@@ -300,7 +322,7 @@ export default function SchoolCreationRequestModal({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/public/school-requests', {
+      const res = await apiFetch('/api/public/school-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -316,13 +338,13 @@ export default function SchoolCreationRequestModal({
         })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        const errMessage = data.error || "Échec de l'envoi de la demande";
+      const data = await parseSafeJsonResponse(res);
+      if (!res.ok || !data?.success) {
+        const errMessage = data?.error || "Échec de l'envoi de la demande";
         setSubmitFeedback({
-          code: data.code,
+          code: data?.code,
           message: errMessage,
-          reference: data.reference
+          reference: data?.reference
         });
         toast.error(errMessage);
         return;
@@ -339,7 +361,7 @@ export default function SchoolCreationRequestModal({
       }
       setStep(2);
     } catch (err: any) {
-      const errMessage = err.message || "Erreur de connexion";
+      const errMessage = err?.message || "Erreur de connexion";
       setSubmitFeedback({ message: errMessage });
       toast.error(errMessage);
     } finally {
@@ -354,7 +376,7 @@ export default function SchoolCreationRequestModal({
 
     setSubmittingPayment(true);
     try {
-      const res = await fetch(`/api/public/school-requests/${createdRequest.reference}/confirm-payment`, {
+      const res = await apiFetch(`/api/public/school-requests/${encodeURIComponent(createdRequest.reference)}/confirm-payment`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -364,15 +386,15 @@ export default function SchoolCreationRequestModal({
         })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Échec de la validation du paiement");
+      const data = await parseSafeJsonResponse(res);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Échec de la validation du paiement");
       }
 
       toast.success("Paiement signalé avec succès !");
       setStep(3);
     } catch (err: any) {
-      toast.error(err.message || "Erreur de validation");
+      toast.error(err?.message || "Erreur de validation");
     } finally {
       setSubmittingPayment(false);
     }
@@ -393,11 +415,11 @@ export default function SchoolCreationRequestModal({
 
     setLoading(true);
     try {
-      const res = await fetch(`/api/public/school-requests/${trackingRef.trim()}/status`);
-      const data = await res.json();
+      const res = await apiFetch(`/api/public/school-requests/${encodeURIComponent(trackingRef.trim())}/status`);
+      const data = await parseSafeJsonResponse(res);
       
-      if (!res.ok || !data.reference) {
-        throw new Error(data.error || "Référence introuvable.");
+      if (!res.ok || !data?.reference) {
+        throw new Error(data?.error || "Référence introuvable.");
       }
 
       setViewingStatus(data);
@@ -420,7 +442,7 @@ export default function SchoolCreationRequestModal({
       
       toast.success("Dossier retrouvé avec succès.");
     } catch (err: any) {
-      toast.error(err.message);
+      toast.error(err?.message || "Erreur lors de la recherche du dossier.");
     } finally {
       setLoading(false);
     }
@@ -808,8 +830,8 @@ export default function SchoolCreationRequestModal({
                           setMode('tracking');
                           setSubmitFeedback(null);
                           setLoading(true);
-                          fetch(`/api/public/school-requests/${encodeURIComponent(submitFeedback.reference!)}/status`)
-                            .then(r => r.json())
+                          apiFetch(`/api/public/school-requests/${encodeURIComponent(submitFeedback.reference!)}/status`)
+                            .then(parseSafeJsonResponse)
                             .then(statusData => {
                               if (statusData?.reference) {
                                 setViewingStatus(statusData);

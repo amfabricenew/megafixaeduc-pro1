@@ -2525,9 +2525,16 @@ export default function SuperAdminSettings() {
                       <p className="text-xs text-slate-500">Exiger le 2FA pour tous les super-administrateurs</p>
                     </div>
                     <button 
-                      onClick={() => handleChange('require_2fa', settings.require_2fa === 'true' ? 'false' : 'true')}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        const nextVal = settings.require_2fa === 'true' ? 'false' : 'true';
+                        const nextSettings = { ...settings, require_2fa: nextVal };
+                        setSettings(nextSettings);
+                        void handleSave(nextSettings);
+                      }}
                       className={cn(
-                        "w-10 h-5 rounded-full transition-all relative",
+                        "w-10 h-5 rounded-full transition-all relative cursor-pointer disabled:opacity-60",
                         settings.require_2fa === 'true' ? "bg-indigo-600" : "bg-slate-300"
                       )}
                     >
@@ -2550,9 +2557,16 @@ export default function SuperAdminSettings() {
                   <h4 className="text-sm font-bold text-rose-900">Mode Maintenance</h4>
                   <p className="text-xs text-rose-600 mt-1">Activer ce mode affichera une page d'attente à tous les utilisateurs. Seuls les super-admins pourront accéder au back-office.</p>
                   <button 
-                    onClick={() => handleChange('maintenance_mode', settings.maintenance_mode === 'true' ? 'false' : 'true')}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      const nextVal = settings.maintenance_mode === 'true' ? 'false' : 'true';
+                      const nextSettings = { ...settings, maintenance_mode: nextVal };
+                      setSettings(nextSettings);
+                      void handleSave(nextSettings);
+                    }}
                     className={cn(
-                      "mt-4 px-4 py-2 text-white text-xs font-bold rounded-xl transition-all",
+                      "mt-4 px-4 py-2 text-white text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-60",
                       settings.maintenance_mode === 'true' ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"
                     )}
                   >

@@ -30,6 +30,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
+import { apiFetch } from '../../utils/api';
 import {
   APP_FEATURES,
   ALL_APP_FEATURE_IDS,
@@ -60,6 +61,7 @@ export interface Plan {
 export default function PlansManagement() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [loading, setLoading] = useState(true);
+  const [savingPlan, setSavingPlan] = useState(false);
   const [isEditing, setIsEditing] = useState<Plan | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const [planToDelete, setPlanToDelete] = useState<Plan | null>(null);
@@ -69,12 +71,7 @@ export default function PlansManagement() {
   const fetchPlans = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('token');
-      const response = await fetch('/api/super-admin/plans', {
-        headers: { 
-          'Authorization': `Bearer ${token}` 
-        }
-      });
+      const response = await apiFetch('/api/super-admin/plans');
       if (response.ok) {
         const data = await response.json();
         setPlans(data);
@@ -101,12 +98,10 @@ export default function PlansManagement() {
   const handleToggleActive = async (plan: Plan) => {
     const nextStatus = !plan.is_active;
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`/api/super-admin/plans/${plan.id}`, {
+      const response = await apiFetch(`/api/super-admin/plans/${plan.id}`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({ 
           ...plan, 
@@ -114,12 +109,13 @@ export default function PlansManagement() {
         })
       });
 
+      const data = await response.json().catch(() => null);
       if (response.ok) {
         toast.success(nextStatus ? `Offre « ${plan.name} » activée` : `Offre « ${plan.name} » désactivée`);
         setPlans(prev => prev.map(p => p.id === plan.id ? { ...p, is_active: nextStatus } : p));
         window.dispatchEvent(new Event('school_subscription_updated'));
       } else {
-        toast.error("Erreur lors de la mise à jour du statut");
+        toast.error(data?.error || "Erreur lors de la mise à jour du statut");
       }
     } catch (error) {
       toast.error("Erreur de communication avec le serveur");
@@ -139,12 +135,10 @@ export default function PlansManagement() {
       : [...APP_FEATURES.map(f => f.name), ...customFeatures];
 
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`/api/super-admin/plans/${plan.id}`, {
+      const response = await apiFetch(`/api/super-admin/plans/${plan.id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
           ...plan,
@@ -153,6 +147,7 @@ export default function PlansManagement() {
         })
       });
 
+      const data = await response.json().catch(() => null);
       if (response.ok) {
         toast.success(
           allChecked
@@ -162,7 +157,7 @@ export default function PlansManagement() {
         fetchPlans();
         window.dispatchEvent(new Event('school_subscription_updated'));
       } else {
-        toast.error("Erreur lors de la mise à jour des fonctionnalités");
+        toast.error(data?.error || "Erreur lors de la mise à jour des fonctionnalités");
       }
     } catch {
       toast.error("Erreur de communication avec le serveur");
@@ -170,52 +165,52 @@ export default function PlansManagement() {
   };
 
   const handleSavePlan = async (planData: Partial<Plan>) => {
+    if (savingPlan) return;
+    setSavingPlan(true);
     try {
-      const token = localStorage.getItem('token');
-      const isUpdate = !!isEditing;
-      const url = isUpdate ? `/api/super-admin/plans/${planData.id}` : '/api/super-admin/plans';
+      const isUpdate = Boolean(isEditing && (planData.id !== undefined && planData.id !== null && String(planData.id).trim() !== ''));
+      const url = isUpdate ? `/api/super-admin/plans/${encodeURIComponent(String(planData.id))}` : '/api/super-admin/plans';
       const method = isUpdate ? 'PUT' : 'POST';
       
-      const response = await fetch(url, {
+      const response = await apiFetch(url, {
         method,
         headers: { 
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(planData)
       });
 
-      if (response.ok) {
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.success !== false) {
         toast.success(isUpdate ? "Formule mise à jour avec succès" : "Nouvelle formule créée avec succès");
         setIsEditing(null);
         setIsAdding(false);
-        fetchPlans();
+        await fetchPlans();
         window.dispatchEvent(new Event('school_subscription_updated'));
       } else {
-        toast.error("Erreur lors de l'enregistrement de la formule");
+        toast.error(data?.error || `Erreur lors de l'enregistrement de la formule (${response.status})`);
       }
-    } catch (error) {
-      toast.error("Erreur de connexion au serveur");
+    } catch (error: any) {
+      toast.error(error?.message || "Erreur de connexion au serveur");
+    } finally {
+      setSavingPlan(false);
     }
   };
 
   const confirmDeletePlan = async () => {
     if (!planToDelete) return;
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`/api/super-admin/plans/${planToDelete.id}`, {
+      const response = await apiFetch(`/api/super-admin/plans/${planToDelete.id}`, {
         method: 'DELETE',
-        headers: { 
-          'Authorization': `Bearer ${token}` 
-        }
       });
+      const data = await response.json().catch(() => null);
       if (response.ok) {
         toast.success(`Offre « ${planToDelete.name} » supprimée`);
         setPlans(prev => prev.filter(p => p.id !== planToDelete.id));
         setPlanToDelete(null);
         window.dispatchEvent(new Event('school_subscription_updated'));
       } else {
-        toast.error("Impossible de supprimer cette formule");
+        toast.error(data?.error || "Impossible de supprimer cette formule");
       }
     } catch (error) {
       toast.error("Erreur lors de la suppression");
@@ -273,7 +268,7 @@ export default function PlansManagement() {
 
           <div className="flex flex-wrap items-center gap-3">
             <button
-              onClick={() => setIsAdding(true)}
+              onClick={() => { setIsEditing(null); setIsAdding(true); }}
               className="flex items-center gap-2 px-5 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-2xl font-bold text-xs md:text-sm transition-all shadow-lg shadow-amber-500/20 active:scale-95 shrink-0"
             >
               <Plus size={18} />
@@ -574,7 +569,7 @@ export default function PlansManagement() {
                   {/* Secondary buttons: Edit and Delete */}
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setIsEditing(plan)}
+                      onClick={() => { setIsAdding(false); setIsEditing(plan); }}
                       className="flex-1 py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5"
                     >
                       <Edit3 size={14} />
@@ -616,6 +611,7 @@ export default function PlansManagement() {
             >
               <PlanForm 
                 initialData={isEditing || undefined}
+                saving={savingPlan}
                 onSave={handleSavePlan}
                 onCancel={() => { setIsEditing(null); setIsAdding(false); }}
               />
@@ -664,10 +660,12 @@ export default function PlansManagement() {
 // PlanForm Component for Creating and Editing Plans
 function PlanForm({ 
   initialData, 
+  saving = false,
   onSave, 
   onCancel 
 }: { 
   initialData?: Plan, 
+  saving?: boolean,
   onSave: (p: Partial<Plan>) => void, 
   onCancel: () => void 
 }) {
@@ -681,10 +679,12 @@ function PlanForm({
   const [selectedFeatureIds, setSelectedFeatureIds] = useState<string[]>(initialFeatureIds);
   const [formData, setFormData] = useState<Partial<Plan>>(() => {
     if (initialData) {
+      const parsedStudentLimit = Number(initialData.student_limit);
+      const parsedStaffLimit = Number(initialData.staff_limit);
       return {
         ...initialData,
-        student_limit: isUnlimitedLimit(initialData.student_limit) ? 0 : Number(initialData.student_limit),
-        staff_limit: isUnlimitedLimit(initialData.staff_limit) ? 0 : Number(initialData.staff_limit),
+        student_limit: isUnlimitedLimit(initialData.student_limit) ? 0 : (Number.isFinite(parsedStudentLimit) ? parsedStudentLimit : 500),
+        staff_limit: isUnlimitedLimit(initialData.staff_limit) ? 0 : (Number.isFinite(parsedStaffLimit) ? parsedStaffLimit : 50),
       };
     }
     return {
@@ -1091,10 +1091,11 @@ function PlanForm({
         </button>
         <button 
           type="submit"
-          className="flex-1 py-2.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2"
+          disabled={saving}
+          className="flex-1 py-2.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 disabled:cursor-not-allowed rounded-xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2"
         >
           <Save size={16} />
-          <span>{initialData ? 'Mettre à jour' : 'Enregistrer la formule'}</span>
+          <span>{saving ? 'Enregistrement...' : (initialData ? 'Mettre à jour' : 'Enregistrer la formule')}</span>
         </button>
       </div>
     </form>

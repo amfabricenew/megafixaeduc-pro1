@@ -24,6 +24,7 @@ import {
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import toast from 'react-hot-toast';
+import { apiFetch } from '../../utils/api';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -67,18 +68,10 @@ export default function SubscriptionsManagement() {
   const fetchData = async () => {
     try {
       const [subsRes, statsRes, licRes, plansRes] = await Promise.all([
-        fetch('/api/super-admin/subscriptions', {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        }),
-        fetch('/api/super-admin/stats', {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        }),
-        fetch('/api/super-admin/licenses', {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        }),
-        fetch('/api/super-admin/plans', {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        })
+        apiFetch('/api/super-admin/subscriptions'),
+        apiFetch('/api/super-admin/stats'),
+        apiFetch('/api/super-admin/licenses'),
+        apiFetch('/api/super-admin/plans')
       ]);
 
       if (subsRes.ok) setSubscriptions(await subsRes.json());
@@ -128,11 +121,10 @@ export default function SubscriptionsManagement() {
 
     setGenerating(true);
     try {
-      const res = await fetch('/api/super-admin/licenses/generate', {
+      const res = await apiFetch('/api/super-admin/licenses/generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`
         },
         body: JSON.stringify(newLicForm)
       });
@@ -166,9 +158,8 @@ export default function SubscriptionsManagement() {
 
   const handleResendEmail = async (id: number, email: string) => {
     try {
-      const res = await fetch(`/api/super-admin/licenses/${id}/resend`, {
+      const res = await apiFetch(`/api/super-admin/licenses/${id}/resend`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error);

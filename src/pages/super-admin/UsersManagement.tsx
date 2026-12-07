@@ -1,82 +1,47 @@
 import React from 'react';
-import { 
-  Search, 
-  Filter, 
-  MoreVertical, 
-  Mail, 
-  Phone, 
-  Shield, 
-  Calendar,
+import { useNavigate } from 'react-router-dom';
+import {
+  Search,
+  Shield,
   CheckCircle2,
-  XCircle,
-  AlertCircle,
-  ExternalLink,
-  Plus,
-  Clock
+  Clock,
+  Building2
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { apiFetch } from '../../utils/api';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-const MOCK_USERS = [
-  { 
-    id: 1, 
-    nom: 'Jean Dupont', 
-    email: 'jean.dupont@ecole-excellence.com', 
-    role: 'admin', 
-    status: 'active', 
-    school: 'École Excellence', 
-    last_login: 'Il y a 5 min',
-    trial: false
-  },
-  { 
-    id: 2, 
-    nom: 'Marie Koné', 
-    email: 'm.kone@lycee-moderne.edu', 
-    role: 'admin', 
-    status: 'trial', 
-    school: 'Lycée Moderne de la Paix', 
-    last_login: 'Il y a 2 heures',
-    trial: true
-  },
-  { 
-    id: 3, 
-    nom: 'Paul Kouassi', 
-    email: 'paul.k@megafixa.com', 
-    role: 'super_admin', 
-    status: 'active', 
-    school: 'Mégafixa HQ', 
-    last_login: 'En ligne',
-    trial: false
-  },
-  { 
-    id: 4, 
-    nom: 'Sophie Bernard', 
-    email: 's.bernard@institut-st-joseph.org', 
-    role: 'admin', 
-    status: 'inactive', 
-    school: 'Institut Saint Joseph', 
-    last_login: 'Le 10 Sep 2026',
-    trial: false
-  },
-];
+const ROLE_LABELS: Record<string, string> = {
+  super_admin: 'Super Admin',
+  admin: 'Admin École',
+  direction: 'Direction',
+  censeur: 'Censeur',
+  surveillant: 'Surveillant',
+  secretariat: 'Secrétariat',
+  secretaire: 'Secrétaire',
+  enseignant: 'Enseignant',
+  comptable: 'Comptable',
+  parent: 'Parent',
+  eleve: 'Élève'
+};
 
 export default function UsersManagement() {
+  const navigate = useNavigate();
   const [users, setUsers] = React.useState<any[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [searchTerm, setSearchTerm] = React.useState('');
+  const [roleFilter, setRoleFilter] = React.useState<string>('all');
 
   const fetchUsers = async () => {
     try {
-      const response = await fetch('/api/super-admin/users', {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-      });
+      const response = await apiFetch('/api/super-admin/users');
       if (response.ok) {
         const data = await response.json();
-        setUsers(data);
+        setUsers(Array.isArray(data) ? data : []);
       }
     } catch (error) {
       console.error("Error fetching users:", error);
@@ -89,11 +54,19 @@ export default function UsersManagement() {
     fetchUsers();
   }, []);
 
-  const filteredUsers = users.filter(u => 
-    u.nom?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.school_name?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredUsers = users.filter((u) => {
+    const q = searchTerm.toLowerCase();
+    const matchesSearch =
+      !q ||
+      u.nom?.toLowerCase().includes(q) ||
+      u.email?.toLowerCase().includes(q) ||
+      u.school_name?.toLowerCase().includes(q);
+    if (!matchesSearch) return false;
+    if (roleFilter === 'all') return true;
+    if (roleFilter === 'admin') return u.role === 'admin' || u.role === 'direction';
+    if (roleFilter === 'super_admin') return u.role === 'super_admin';
+    return u.role !== 'admin' && u.role !== 'super_admin';
+  });
 
   if (loading) {
     return (
@@ -109,11 +82,15 @@ export default function UsersManagement() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Utilisateurs & Clients</h1>
-          <p className="text-slate-500">Gérez les comptes écoles et les administrateurs du système.</p>
+          <p className="text-slate-500">Vue unifiée de tous les comptes enregistrés dans la base de données ({users.length}).</p>
         </div>
-        <button className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-200 hover:bg-indigo-700 transition-all">
-          <Plus size={18} />
-          Ajouter un utilisateur
+        <button
+          type="button"
+          onClick={() => navigate('/super-admin/clients')}
+          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-indigo-200 hover:bg-indigo-700 transition-all cursor-pointer"
+        >
+          <Building2 size={18} />
+          Gérer les Écoles
         </button>
       </div>
 
@@ -121,8 +98,8 @@ export default function UsersManagement() {
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-4">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input 
-            type="text" 
+          <input
+            type="text"
             placeholder="Rechercher par nom, email ou école..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
@@ -130,14 +107,16 @@ export default function UsersManagement() {
           />
         </div>
         <div className="flex items-center gap-2">
-          <select className="bg-slate-50 border-none rounded-xl px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500/20">
-            <option>Tous les rôles</option>
-            <option>Administrateurs</option>
-            <option>Super Admins</option>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="bg-slate-50 border-none rounded-xl px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500/20"
+          >
+            <option value="all">Tous les rôles</option>
+            <option value="admin">Administrateurs École</option>
+            <option value="super_admin">Super Admins</option>
+            <option value="other">Personnel / Enseignants / Parents</option>
           </select>
-          <button className="p-2 text-slate-500 hover:bg-slate-100 rounded-xl">
-            <Filter size={18} />
-          </button>
         </div>
       </div>
 
@@ -152,59 +131,59 @@ export default function UsersManagement() {
                 <th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">École / Client</th>
                 <th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Statut</th>
                 <th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Dernière Connexion</th>
-                <th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
-              {filteredUsers.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50/50 transition-colors group">
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 font-bold border border-slate-200">
-                        {u.nom?.charAt(0) || '?'}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 truncate">{u.nom}</p>
-                        <p className="text-xs text-slate-500 truncate">{u.email}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4">
-                    <span className={cn(
-                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase",
-                      u.role === 'super_admin' ? "bg-indigo-50 text-indigo-600" : "bg-slate-50 text-slate-600"
-                    )}>
-                      {u.role === 'super_admin' ? <Shield size={12} /> : null}
-                      {u.role === 'super_admin' ? 'Super Admin' : 'Admin École'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-sm font-medium text-slate-600">
-                    {u.school_name || 'Global'}
-                  </td>
-                  <td className="px-6 py-4">
-                    <span className={cn(
-                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase",
-                      "bg-emerald-50 text-emerald-600"
-                    )}>
-                      <CheckCircle2 size={12} />
-                      Actif
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-xs font-medium text-slate-500">
-                    {u.last_seen ? new Date(u.last_seen).toLocaleDateString() : 'Jamais'}
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-2">
-                      <button className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all" title="Détails">
-                        <ExternalLink size={16} />
-                      </button>
-                      <button className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-all">
-                        <MoreVertical size={16} />
-                      </button>
-                    </div>
+              {filteredUsers.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-6 py-12 text-center text-slate-500 italic">
+                    Aucun utilisateur trouvé.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredUsers.map((u) => {
+                  const isApproved = u.approuve === undefined || u.approuve === null || Number(u.approuve) === 1;
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50/50 transition-colors group">
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-3">
+                          <div className="h-10 w-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 font-bold border border-slate-200">
+                            {u.nom?.charAt(0)?.toUpperCase() || '?'}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 truncate">{u.nom}</p>
+                            <p className="text-xs text-slate-500 truncate">{u.email}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className={cn(
+                          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase",
+                          u.role === 'super_admin' ? "bg-indigo-50 text-indigo-600" : "bg-slate-50 text-slate-600"
+                        )}>
+                          {u.role === 'super_admin' ? <Shield size={12} /> : null}
+                          {ROLE_LABELS[u.role] || u.role}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-sm font-medium text-slate-600">
+                        {u.school_name || (u.role === 'super_admin' ? 'Plateforme Globale' : 'Non rattaché')}
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className={cn(
+                          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase",
+                          isApproved ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"
+                        )}>
+                          {isApproved ? <CheckCircle2 size={12} /> : <Clock size={12} />}
+                          {isApproved ? 'Actif' : 'En attente'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-xs font-medium text-slate-500">
+                        {u.last_seen ? new Date(u.last_seen).toLocaleDateString('fr-FR') : 'Jamais'}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

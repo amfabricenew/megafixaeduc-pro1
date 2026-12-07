@@ -187,95 +187,167 @@ const knownJwtSecrets = new Set<string>();
 let hasSyncedCanonicalJwtSecret = false;
 let canonicalJwtSecretPromise: Promise<string> | null = null;
 
-let runtimeJwtSecret = (() => {
+function getConfiguredEnvJwtSecret(): string {
   const envSecret = process.env.JWT_SECRET;
-  if (envSecret && envSecret.trim().length >= 32 && envSecret !== 'fallback_secret_for_dev_only') {
-    const s = envSecret.trim();
-    knownJwtSecrets.add(s);
-    hasSyncedCanonicalJwtSecret = true;
-    return s;
+  if (envSecret && envSecret.trim().length >= 32 && envSecret.trim() !== 'fallback_secret_for_dev_only') {
+    return envSecret.trim();
   }
-  const secretPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret');
-  const legacySecretPath = path.join(process.cwd(), '.jwt_secret');
+  return '';
+}
+
+function parseLocalJwtHistory(raw: string): string[] {
   try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+      .filter((s) => s.length >= 32 && s !== 'fallback_secret_for_dev_only')
+      .slice(-6);
+  } catch {
+    return [];
+  }
+}
+
+let runtimeJwtSecret = (() => {
+  const envSecret = getConfiguredEnvJwtSecret();
+  if (envSecret) {
+    knownJwtSecrets.add(envSecret);
+  }
+
+  const secretPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret');
+  const historyPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret_history');
+  const legacySecretPath = path.join(process.cwd(), '.jwt_secret');
+
+  let diskSecret = '';
+  try {
+    if (fs.existsSync(historyPath)) {
+      const hist = parseLocalJwtHistory(fs.readFileSync(historyPath, 'utf8'));
+      for (const h of hist) knownJwtSecrets.add(h);
+    }
     if (fs.existsSync(secretPath)) {
       const stored = fs.readFileSync(secretPath, 'utf8').trim();
       if (stored.length >= 32) {
         knownJwtSecrets.add(stored);
-        return stored;
+        diskSecret = stored;
       }
     }
     if (secretPath !== legacySecretPath && fs.existsSync(legacySecretPath)) {
       const storedLegacy = fs.readFileSync(legacySecretPath, 'utf8').trim();
       if (storedLegacy.length >= 32) {
-        try { fs.writeFileSync(secretPath, storedLegacy, { mode: 0o600 }); } catch {}
         knownJwtSecrets.add(storedLegacy);
-        return storedLegacy;
+        if (!diskSecret) {
+          diskSecret = storedLegacy;
+          try { fs.writeFileSync(secretPath, storedLegacy, { mode: 0o600 }); } catch {}
+        }
       }
     }
-    const generated = crypto.randomBytes(64).toString('hex');
-    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
-    knownJwtSecrets.add(generated);
-    return generated;
-  } catch {
-    const generated = crypto.randomBytes(64).toString('hex');
-    knownJwtSecrets.add(generated);
-    return generated;
+  } catch {}
+
+  if (envSecret) {
+    return envSecret;
   }
+  if (diskSecret) {
+    return diskSecret;
+  }
+
+  const generated = crypto.randomBytes(64).toString('hex');
+  knownJwtSecrets.add(generated);
+  try {
+    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+  } catch {}
+  return generated;
 })();
 
 function getJwtSecret(): string {
   return runtimeJwtSecret;
 }
 
-function setCanonicalJwtSecret(nextSecret: string): void {
+function setCanonicalJwtSecret(nextSecret: string, extraHistorySecrets: string[] = []): void {
+  const envSecret = getConfiguredEnvJwtSecret();
   const clean = String(nextSecret || '').trim();
-  if (clean.length < 32) return;
+
+  for (const extra of extraHistorySecrets) {
+    const h = String(extra || '').trim();
+    if (h.length >= 32 && h !== 'fallback_secret_for_dev_only') {
+      knownJwtSecrets.add(h);
+    }
+  }
+
   if (runtimeJwtSecret && runtimeJwtSecret.length >= 32) {
     knownJwtSecrets.add(runtimeJwtSecret);
   }
-  knownJwtSecrets.add(clean);
+  if (clean.length >= 32 && clean !== 'fallback_secret_for_dev_only') {
+    knownJwtSecrets.add(clean);
+  }
+
+  if (envSecret) {
+    knownJwtSecrets.add(envSecret);
+    runtimeJwtSecret = envSecret;
+    return;
+  }
+
+  if (clean.length < 32) return;
   runtimeJwtSecret = clean;
+
   try {
     const secretPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret');
     fs.writeFileSync(secretPath, clean, { mode: 0o600 });
+
+    const historyToPersist = Array.from(knownJwtSecrets)
+      .filter((s) => s.length >= 32 && s !== clean)
+      .slice(-6);
+    if (historyToPersist.length > 0) {
+      const historyPath = path.join(PERSISTENT_DATA_DIR, '.jwt_secret_history');
+      fs.writeFileSync(historyPath, JSON.stringify(historyToPersist), { mode: 0o600 });
+    }
   } catch {}
+
   try {
     if (typeof db !== 'undefined' && db && db.open && tableExists('super_admin_settings')) {
       db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('system_jwt_secret', ?)").run(clean);
+      const historyToPersist = Array.from(knownJwtSecrets)
+        .filter((s) => s.length >= 32 && s !== clean)
+        .slice(-6);
+      if (historyToPersist.length > 0) {
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('system_jwt_secret_history', ?)").run(
+          JSON.stringify(historyToPersist)
+        );
+      }
     }
   } catch {}
 }
 
 async function ensureCanonicalJwtSecretReady(forceRefresh = false): Promise<string> {
-  const envSecret = process.env.JWT_SECRET;
-  if (envSecret && envSecret.trim().length >= 32 && envSecret !== 'fallback_secret_for_dev_only') {
+  if (!isCloudSqlConfigured() || OFFLINE_MODE) {
+    syncRuntimeJwtSecretWithDb(true);
     hasSyncedCanonicalJwtSecret = true;
     return runtimeJwtSecret;
   }
   if (hasSyncedCanonicalJwtSecret && !forceRefresh) {
     return runtimeJwtSecret;
   }
-  if (canonicalJwtSecretPromise && !forceRefresh) {
-    return canonicalJwtSecretPromise;
+  if (canonicalJwtSecretPromise) {
+    if (!forceRefresh) {
+      return canonicalJwtSecretPromise;
+    }
+    await canonicalJwtSecretPromise.catch(() => {});
   }
+  const envSecret = getConfiguredEnvJwtSecret();
   canonicalJwtSecretPromise = (async () => {
     try {
-      if (isCloudSqlConfigured()) {
-        const res = await getOrInitCloudJwtSecretDetailed(runtimeJwtSecret);
-        if (res.secret && res.secret.length >= 32) {
-          setCanonicalJwtSecret(res.secret);
-          if (res.syncedWithDb) {
-            hasSyncedCanonicalJwtSecret = true;
-          }
-          return res.secret;
+      const res = await getOrInitCloudJwtSecretDetailed(runtimeJwtSecret, envSecret);
+      const historyList = Array.isArray(res.historySecrets) ? res.historySecrets : [];
+      if (res.secret && res.secret.length >= 32) {
+        setCanonicalJwtSecret(res.secret, historyList);
+        if (res.syncedWithDb) {
+          hasSyncedCanonicalJwtSecret = true;
         }
-      } else {
-        syncRuntimeJwtSecretWithDb(true);
-        hasSyncedCanonicalJwtSecret = true;
+        return runtimeJwtSecret;
       }
+      syncRuntimeJwtSecretWithDb(false);
       return runtimeJwtSecret;
     } catch {
+      syncRuntimeJwtSecretWithDb(false);
       return runtimeJwtSecret;
     } finally {
       canonicalJwtSecretPromise = null;
@@ -1097,6 +1169,24 @@ function markSuperAdminConfigCustomized(isoTimestamp?: string): string {
     } catch {}
   }
   return ts;
+}
+
+function isMaintenanceModeActive(): boolean {
+  try {
+    if (tableExists('super_admin_settings')) {
+      const r = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'maintenance_mode'").get() as any;
+      if (r && r.value !== undefined && r.value !== null) {
+        return String(r.value).trim().toLowerCase() === 'true';
+      }
+    }
+    if (tableExists('saas_settings')) {
+      const r2 = db.prepare("SELECT value FROM saas_settings WHERE key = 'maintenance_mode'").get() as any;
+      if (r2 && r2.value !== undefined && r2.value !== null) {
+        return String(r2.value).trim().toLowerCase() === 'true';
+      }
+    }
+  } catch {}
+  return false;
 }
 
 function extractVaultSuperAdminConfigMeta(vault: SchoolAccountsVault | null | undefined): SuperAdminConfigMeta {
@@ -2176,15 +2266,29 @@ let lastSyncedPgVersion = readLocalPgSyncVersion();
 let lastPgCheckAt = 0;
 
 function syncRuntimeJwtSecretWithDb(writeIfMissing = false): void {
-  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 32 && process.env.JWT_SECRET !== 'fallback_secret_for_dev_only') {
-    return;
-  }
   try {
     if (!db || !db.open || !tableExists('super_admin_settings')) return;
+    const histRow = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'system_jwt_secret_history'").get() as any;
+    const histSecrets = histRow?.value ? parseLocalJwtHistory(String(histRow.value)) : [];
+    for (const hs of histSecrets) {
+      knownJwtSecrets.add(hs);
+    }
+
     const row = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'system_jwt_secret'").get() as any;
-    if (row?.value && String(row.value).trim().length >= 32) {
-      setCanonicalJwtSecret(String(row.value).trim());
-      hasSyncedCanonicalJwtSecret = true;
+    const dbSecret = row?.value ? String(row.value).trim() : '';
+
+    if (getConfiguredEnvJwtSecret()) {
+      if (dbSecret.length >= 32) {
+        knownJwtSecrets.add(dbSecret);
+      }
+      return;
+    }
+
+    if (dbSecret.length >= 32 && dbSecret !== 'fallback_secret_for_dev_only') {
+      setCanonicalJwtSecret(dbSecret, histSecrets);
+      if (!isCloudSqlConfigured() || OFFLINE_MODE) {
+        hasSyncedCanonicalJwtSecret = true;
+      }
     } else if (writeIfMissing && runtimeJwtSecret && runtimeJwtSecret.length >= 32) {
       db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('system_jwt_secret', ?)").run(runtimeJwtSecret);
     }
@@ -2235,7 +2339,24 @@ function applyNormalizedStateFromPg(
         const stmtSaas = tableExists('saas_settings')
           ? db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)")
           : null;
+        const incomingKeys = new Set(norm.settingsRows.map((s) => String(s.key)));
+        const preservedInternalKeys = new Set([
+          'system_jwt_secret',
+          'system_jwt_secret_history',
+          'plans_initial_seeded',
+          'saas_settings_initial_seeded',
+          'logo_colors_v1_migrated',
+        ]);
         db.transaction(() => {
+          const existingSuperKeys = db.prepare("SELECT key FROM super_admin_settings").all() as Array<{ key: string }>;
+          for (const row of existingSuperKeys) {
+            if (!incomingKeys.has(row.key) && !preservedInternalKeys.has(row.key)) {
+              db.prepare("DELETE FROM super_admin_settings WHERE key = ?").run(row.key);
+              if (tableExists('saas_settings')) {
+                try { db.prepare("DELETE FROM saas_settings WHERE key = ?").run(row.key); } catch {}
+              }
+            }
+          }
           for (const s of norm.settingsRows) {
             stmtSuper.run(s.key, s.value);
             if (stmtSaas) {
@@ -2270,11 +2391,11 @@ function applyNormalizedStateFromPg(
   return applied;
 }
 
-async function ensureCloudSqlHydrated(): Promise<void> {
+async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}): Promise<void> {
   if (!isCloudSqlConfigured() || OFFLINE_MODE) return;
 
   const now = Date.now();
-  if (hasCompletedInitialPgHydration && now - lastPgCheckAt < 2500) {
+  if (hasCompletedInitialPgHydration && !options.forceMetaCheck && now - lastPgCheckAt < 1500) {
     return;
   }
 
@@ -2333,15 +2454,14 @@ async function ensureCloudSqlHydrated(): Promise<void> {
           }
 
           ensureApprovedRequestsHaveSchools();
-          syncRuntimeJwtSecretWithDb(false);
-          await ensureCanonicalJwtSecretReady().catch(() => {});
+          await ensureCanonicalJwtSecretReady(true).catch(() => {});
           lastSyncedPgVersion = remoteVersion;
           writeLocalPgSyncVersion(remoteVersion);
           saveLocalCheckpointSync({ allowShrink: true });
           bumpServerDataVersion();
         } else if (!hasCompletedInitialPgHydration) {
           // Local disk cache already matched remote PG version; keep version marker & JWT secret in sync
-          await ensureCanonicalJwtSecretReady().catch(() => {});
+          await ensureCanonicalJwtSecretReady(true).catch(() => {});
           lastSyncedPgVersion = Math.max(lastSyncedPgVersion, remoteVersion);
           writeLocalPgSyncVersion(lastSyncedPgVersion);
         }
@@ -7625,7 +7745,7 @@ async function startServer() {
       if (!hasSyncedCanonicalJwtSecret) {
         await Promise.race([
           ensureCanonicalJwtSecretReady().catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 3000)),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
         ]);
       }
       if (!hasCompletedInitialPgHydration) {
@@ -7634,14 +7754,26 @@ async function startServer() {
           initialHydrationPromise,
           new Promise((resolve) => setTimeout(resolve, 10000)),
         ]);
-      } else if (
-        req.method === 'GET' &&
-        req.headers['x-background-poll'] !== '1' &&
-        reqPath !== '/notifications' &&
-        reqPath !== '/super-admin/notifications' &&
-        Date.now() - lastPgCheckAt >= 60000
-      ) {
-        void ensureCloudSqlHydrated().catch(() => {});
+      } else {
+        const isMutationReq = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+        const isLightAuthCheck = reqPath === '/auth/logout' || reqPath === '/auth/ping' || reqPath === '/auth/refresh';
+        if (isMutationReq && !isLightAuthCheck && Date.now() - lastPgCheckAt >= 1500) {
+          await Promise.race([
+            ensureCloudSqlHydrated().catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        } else if (
+          req.method === 'GET' &&
+          req.headers['x-background-poll'] !== '1' &&
+          reqPath !== '/notifications' &&
+          reqPath !== '/super-admin/notifications' &&
+          Date.now() - lastPgCheckAt >= 2000
+        ) {
+          await Promise.race([
+            ensureCloudSqlHydrated().catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        }
       }
       req._pgHydrationChecked = true;
     }
@@ -7843,9 +7975,12 @@ async function startServer() {
 const authenticateToken = async (req: any, res: any, next: any) => {
   const authHeader = req.headers['authorization'];
   const requestedYearId = req.headers['x-academic-year-id'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const rawToken =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : (typeof authHeader === 'string' ? authHeader.split(' ')[1]?.trim() : '');
 
-  if (!token) {
+  if (!rawToken || rawToken === 'null' || rawToken === 'undefined' || !rawToken.includes('.')) {
     return res.status(401).json({ error: "Accès refusé. Veuillez vous connecter avec vos identifiants." });
   }
 
@@ -7866,16 +8001,28 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     req._pgHydrationChecked = true;
   }
 
-  let { user, err } = verifyJwtTokenWithFallback(token);
+  let { user, err } = verifyJwtTokenWithFallback(rawToken);
   if ((err || !user) && err?.name !== 'TokenExpiredError' && err?.name !== 'NotBeforeError') {
-    // Re-sync canonical JWT secret from PostgreSQL once in case another instance rotated/issued the token
+    // Re-sync canonical JWT secret & history from PostgreSQL once in case another instance rotated/issued the token
     await Promise.race([
       ensureCanonicalJwtSecretReady(true).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 4000)),
+      new Promise((resolve) => setTimeout(resolve, 6000)),
     ]);
-    ({ user, err } = verifyJwtTokenWithFallback(token));
+    ({ user, err } = verifyJwtTokenWithFallback(rawToken));
   }
   if (err || !user) {
+    if (
+      err?.name !== 'TokenExpiredError' &&
+      err?.name !== 'NotBeforeError' &&
+      isCloudSqlConfigured() &&
+      !OFFLINE_MODE &&
+      !hasSyncedCanonicalJwtSecret
+    ) {
+      return res.status(503).json({
+        error: "Initialisation de la session en cours, veuillez réessayer.",
+        code: "JWT_SYNC_PENDING",
+      });
+    }
     return res.status(401).json({ error: "Session expirée ou invalide. Veuillez vous reconnecter." });
   }
 
@@ -7896,6 +8043,20 @@ const authenticateToken = async (req: any, res: any, next: any) => {
 
   const sid = user.sid ? String(user.sid) : `legacy:${dbUser.id}:${user.iat || 0}`;
   const reqPathClean = (req.path || '').toLowerCase().replace(/^\/api/, '');
+
+  if (
+    dbUser.role !== 'super_admin' &&
+    reqPathClean !== '/auth/logout' &&
+    reqPathClean !== '/auth/ping' &&
+    isMaintenanceModeActive()
+  ) {
+    return res.status(503).json({
+      error: "La plateforme est actuellement en mode maintenance. Seuls les super-administrateurs peuvent y accéder.",
+      code: "MAINTENANCE_MODE",
+      maintenance_mode: true,
+    });
+  }
+
   const hasExplicitActivityHeader = req.headers['x-user-activity'] === '1';
   const hasBackgroundPollHeader = req.headers['x-background-poll'] === '1';
   const isPassivePollEndpoint =
@@ -7953,9 +8114,12 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.use((req, res, next) => {
     const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.split(' ')[1];
+    const token =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : (typeof authHeader === 'string' ? authHeader.split(' ')[1]?.trim() : '');
     
-    if (token) {
+    if (token && token !== 'null' && token !== 'undefined' && token.includes('.')) {
       try {
         const { user: decoded } = verifyJwtTokenWithFallback(token);
         if (decoded && (decoded.id || decoded.email)) {
@@ -8116,6 +8280,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       database: pgActive ? "PostgreSQL (Cloud SQL) — Base de données unique" : "SQLite locale",
       cloudSqlVersion: lastSyncedPgVersion,
       hydrated: hasCompletedInitialPgHydration,
+      maintenance_mode: isMaintenanceModeActive(),
       buildId: APP_BUILD_ID,
       dataVersion: String(serverDataVersion),
       timestamp: new Date().toISOString()
@@ -24126,6 +24291,15 @@ function executeYearTransition(
       return res.status(401).json({ success: false, error: "Identifiants incorrects" });
     }
 
+    if (user.role !== 'super_admin' && isMaintenanceModeActive()) {
+      return res.status(503).json({
+        success: false,
+        code: "MAINTENANCE_MODE",
+        maintenance_mode: true,
+        error: "La plateforme est actuellement en mode maintenance. Seuls les super-administrateurs peuvent se connecter."
+      });
+    }
+
     // Prepare user object for response (remove sensitive info)
     const { mot_de_passe, mot_de_passe_initial, ...userSafe } = user;
     
@@ -24236,7 +24410,7 @@ function executeYearTransition(
   });
 
   app.get("/api/auth/me", authenticateToken, (req: any, res: any) => {
-    const user = db.prepare("SELECT id, nom, email, role, approuve, permissions, enseignant_id, personnel_id, eleve_id, google_id, school_id, is_test_account, is_first_login, must_change_password FROM utilisateurs WHERE id = ?").get(req.user.id) as any;
+    const user = db.prepare("SELECT id, nom, email, identifiant, telephone, role, approuve, permissions, enseignant_id, personnel_id, eleve_id, google_id, school_id, is_test_account, is_first_login, must_change_password FROM utilisateurs WHERE id = ?").get(req.user.id) as any;
     if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
     
     // Get default permissions for role
@@ -24338,8 +24512,11 @@ function executeYearTransition(
   app.post("/api/auth/logout", (req: any, res: any) => {
     try {
       const authHeader = req.headers['authorization'];
-      const token = authHeader && authHeader.split(' ')[1];
-      if (token) {
+      const token =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : (typeof authHeader === 'string' ? authHeader.split(' ')[1]?.trim() : '');
+      if (token && token !== 'null' && token !== 'undefined' && token.includes('.')) {
         const { user } = verifyJwtTokenWithFallback(token);
         const sid = user?.sid ? String(user.sid) : (user?.id ? `legacy:${user.id}:${user.iat || 0}` : null);
         revokeAuthSession(sid);
@@ -26471,7 +26648,7 @@ Cette clé servira lors du premier accès de votre établissement au système po
   });
 
   // Admin endpoint to save product configuration and keep `plans` table synchronized
-  app.post("/api/admin/product-config", authenticateToken, (req: any, res) => {
+  app.post("/api/admin/product-config", authenticateToken, async (req: any, res) => {
     try {
       if (req.user.role !== 'super_admin') {
         return res.status(403).json({ error: "Accès réservé au super-administrateur" });
@@ -26606,8 +26783,17 @@ Cette clé servira lors du premier accès de votre établissement au système po
         markSuperAdminConfigCustomized();
       })();
 
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('product_config_update');
+      recordSaasLog(req.userId, 'UPDATE_PRODUCT_CONFIG', { plansCount: Array.isArray(plans) ? plans.length : 0 }, req);
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      req._checkpointSaved = true;
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('product_config_update', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
       res.json({ success: true, message: "Configuration produit publiée avec succès" });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -33214,87 +33400,244 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.post("/api/super-admin/plans", authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
-      const { name, price, period, features, featureIds, color, is_recommended, type, is_active, student_limit, staff_limit, description } = req.body;
-      const featuresArr = Array.isArray(features) ? features : [];
+      const {
+        name,
+        price,
+        period,
+        features,
+        featureIds,
+        color,
+        is_recommended,
+        type,
+        is_active,
+        active,
+        student_limit,
+        staff_limit,
+        description
+      } = req.body || {};
+
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Le nom de la formule est requis." });
+      }
+
+      const rawPrice = price === '' || price === null || price === undefined ? 0 : Number(price);
+      const priceVal = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
+      const periodVal = String(period || '').trim() || 'mois';
+      let featuresArr: string[] = [];
+      if (Array.isArray(features)) {
+        featuresArr = features.map((f: any) => String(f || '').trim()).filter(Boolean);
+      } else if (typeof features === 'string' && features.trim()) {
+        try {
+          const parsed = JSON.parse(features);
+          if (Array.isArray(parsed)) featuresArr = parsed.map((f: any) => String(f || '').trim()).filter(Boolean);
+        } catch {}
+      }
+      const explicitIds = Array.isArray(featureIds)
+        ? featureIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+        : undefined;
+      const colorVal = String(color || '').trim() || 'indigo';
+      const isRecommendedVal = is_recommended ? 1 : 0;
+      const typeVal = String(type || '').trim() || (priceVal === 0 ? 'trial' : 'paid');
+      const isActiveVal = is_active !== undefined ? (is_active ? 1 : 0) : (active !== undefined ? (active ? 1 : 0) : 1);
       const studentLimitVal = parsePlanLimitValue(student_limit, 500);
       const staffLimitVal = parsePlanLimitValue(staff_limit, 50);
-      const info = db.prepare("INSERT INTO plans (name, price, period, features, color, is_recommended, type, student_limit, staff_limit, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(
-          name,
-          price ?? 0,
-          period || 'mois',
+      const descVal = description !== undefined && description !== null && String(description).trim() !== ''
+        ? String(description).trim()
+        : null;
+
+      let newPlanId = 0;
+      db.transaction(() => {
+        const info = db.prepare(
+          "INSERT INTO plans (name, price, period, features, color, is_recommended, type, student_limit, staff_limit, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(
+          cleanName,
+          priceVal,
+          periodVal,
           JSON.stringify(featuresArr),
-          color || 'indigo',
-          is_recommended ? 1 : 0,
-          type || (Number(price ?? 0) === 0 ? 'trial' : 'paid'),
+          colorVal,
+          isRecommendedVal,
+          typeVal,
           studentLimitVal,
           staffLimitVal,
-          description || null,
-          is_active !== undefined ? (is_active ? 1 : 0) : 1
+          descVal,
+          isActiveVal
         );
-      syncPlanFeatureMatrixEntry(info.lastInsertRowid as number, featuresArr, name, Array.isArray(featureIds) ? featureIds : undefined);
-      db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      markSuperAdminConfigCustomized();
-      saveLocalCheckpointSync();
+        newPlanId = Number(info.lastInsertRowid);
+        syncPlanFeatureMatrixEntry(newPlanId, featuresArr, cleanName, explicitIds);
+        const syncedPlans = getConfiguredPlansFromDb(false);
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('product_plans', ?)").run(JSON.stringify(syncedPlans));
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        markSuperAdminConfigCustomized();
+      })();
+
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      saveLocalCheckpointSync({ allowShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('plan_create');
-      res.json({ success: true, id: info.lastInsertRowid });
-    } catch (err) {
-      res.status(500).json({ error: "Erreur lors de la création du plan." });
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('plan_create', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+      const createdPlan = getConfiguredPlansFromDb(false).find((p: any) => Number(p.id) === newPlanId) || null;
+      res.json({ success: true, id: newPlanId, plan: createdPlan });
+    } catch (err: any) {
+      console.error("[SuperAdmin Plans POST] Error:", err);
+      res.status(500).json({ success: false, error: err?.message || "Erreur lors de la création de la formule." });
     }
   });
 
   app.put("/api/super-admin/plans/:id", authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
-      const { name, price, period, features, featureIds, color, is_recommended, type, is_active, student_limit, staff_limit, description } = req.body;
-      const featuresArr = Array.isArray(features) ? features : [];
-      const studentLimitVal = parsePlanLimitValue(student_limit, 500);
-      const staffLimitVal = parsePlanLimitValue(staff_limit, 50);
-      db.prepare("UPDATE plans SET name = ?, price = ?, period = ?, features = ?, color = ?, is_recommended = ?, type = ?, is_active = ?, student_limit = ?, staff_limit = ?, description = ? WHERE id = ?")
-        .run(
-          name, 
-          price ?? 0, 
-          period || 'mois', 
-          JSON.stringify(featuresArr), 
-          color || 'indigo', 
-          is_recommended ? 1 : 0, 
-          type || (Number(price ?? 0) === 0 ? 'trial' : 'paid'), 
-          is_active !== undefined ? (is_active ? 1 : 0) : 1, 
-          studentLimitVal, 
-          staffLimitVal, 
-          description || null,
-          req.params.id
+      const {
+        name,
+        price,
+        period,
+        features,
+        featureIds,
+        color,
+        is_recommended,
+        type,
+        is_active,
+        active,
+        student_limit,
+        staff_limit,
+        description
+      } = req.body || {};
+
+      const rawIdParam = String(req.params.id || '').trim();
+      const numericId = /^\d+$/.test(rawIdParam) ? Number(rawIdParam) : null;
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        return res.status(400).json({ success: false, error: "Le nom de la formule est requis." });
+      }
+
+      let existingPlan = numericId !== null
+        ? (db.prepare("SELECT * FROM plans WHERE id = ?").get(numericId) as any)
+        : null;
+      if (!existingPlan) {
+        existingPlan = db.prepare("SELECT * FROM plans WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1").get(cleanName) as any;
+      }
+      if (!existingPlan) {
+        return res.status(404).json({ success: false, error: "Formule introuvable. Veuillez actualiser la liste." });
+      }
+
+      const targetId = Number(existingPlan.id);
+      const rawPrice = price === '' || price === null || price === undefined ? Number(existingPlan.price ?? 0) : Number(price);
+      const priceVal = Number.isFinite(rawPrice) ? Math.max(0, Math.round(rawPrice)) : 0;
+      const periodVal = String(period || existingPlan.period || '').trim() || 'mois';
+      let featuresArr: string[] = [];
+      if (Array.isArray(features)) {
+        featuresArr = features.map((f: any) => String(f || '').trim()).filter(Boolean);
+      } else if (typeof features === 'string' && features.trim()) {
+        try {
+          const parsed = JSON.parse(features);
+          if (Array.isArray(parsed)) featuresArr = parsed.map((f: any) => String(f || '').trim()).filter(Boolean);
+        } catch {}
+      }
+      const explicitIds = Array.isArray(featureIds)
+        ? featureIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+        : undefined;
+      const colorVal = String(color || existingPlan.color || '').trim() || 'indigo';
+      const isRecommendedVal = is_recommended !== undefined ? (is_recommended ? 1 : 0) : Number(existingPlan.is_recommended || 0);
+      const typeVal = String(type || existingPlan.type || '').trim() || (priceVal === 0 ? 'trial' : 'paid');
+      const isActiveVal = is_active !== undefined
+        ? (is_active ? 1 : 0)
+        : (active !== undefined ? (active ? 1 : 0) : Number(existingPlan.is_active ?? 1));
+      const studentLimitVal = parsePlanLimitValue(student_limit, Number(existingPlan.student_limit ?? 500));
+      const staffLimitVal = parsePlanLimitValue(staff_limit, Number(existingPlan.staff_limit ?? 50));
+      const descVal = description !== undefined
+        ? (description !== null && String(description).trim() !== '' ? String(description).trim() : null)
+        : (existingPlan.description ?? null);
+
+      db.transaction(() => {
+        db.prepare(
+          "UPDATE plans SET name = ?, price = ?, period = ?, features = ?, color = ?, is_recommended = ?, type = ?, is_active = ?, student_limit = ?, staff_limit = ?, description = ? WHERE id = ?"
+        ).run(
+          cleanName,
+          priceVal,
+          periodVal,
+          JSON.stringify(featuresArr),
+          colorVal,
+          isRecommendedVal,
+          typeVal,
+          isActiveVal,
+          studentLimitVal,
+          staffLimitVal,
+          descVal,
+          targetId
         );
-      syncPlanFeatureMatrixEntry(req.params.id, featuresArr, name, Array.isArray(featureIds) ? featureIds : undefined);
-      db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      markSuperAdminConfigCustomized();
-      saveLocalCheckpointSync();
+        syncPlanFeatureMatrixEntry(targetId, featuresArr, cleanName, explicitIds);
+        if (rawIdParam && rawIdParam !== String(targetId)) {
+          const matrix = getProductFeatureMatrixMap();
+          if (matrix[rawIdParam]) {
+            delete matrix[rawIdParam];
+            saveProductFeatureMatrixMap(matrix);
+          }
+        }
+        const syncedPlans = getConfiguredPlansFromDb(false);
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('product_plans', ?)").run(JSON.stringify(syncedPlans));
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        markSuperAdminConfigCustomized();
+      })();
+
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      saveLocalCheckpointSync({ allowShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('plan_update');
-      res.json({ success: true });
-    } catch (err) {
-      res.status(500).json({ error: "Erreur lors de la mise à jour du plan." });
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('plan_update', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+      const updatedPlan = getConfiguredPlansFromDb(false).find((p: any) => Number(p.id) === targetId) || null;
+      res.json({ success: true, id: targetId, plan: updatedPlan });
+    } catch (err: any) {
+      console.error("[SuperAdmin Plans PUT] Error:", err);
+      res.status(500).json({ success: false, error: err?.message || "Erreur lors de l'enregistrement de la formule." });
     }
   });
 
   app.delete("/api/super-admin/plans/:id", authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
-      db.prepare("DELETE FROM plans WHERE id = ?").run(req.params.id);
-      const matrix = getProductFeatureMatrixMap();
-      delete matrix[String(req.params.id)];
-      saveProductFeatureMatrixMap(matrix);
-      db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
-      markSuperAdminConfigCustomized();
-      markExplicitDeletion();
-      saveLocalCheckpointSync();
+      const rawIdParam = String(req.params.id || '').trim();
+      const targetId = /^\d+$/.test(rawIdParam) ? Number(rawIdParam) : rawIdParam;
+      db.transaction(() => {
+        db.prepare("DELETE FROM plans WHERE id = ?").run(targetId);
+        const matrix = getProductFeatureMatrixMap();
+        delete matrix[String(targetId)];
+        delete matrix[rawIdParam];
+        saveProductFeatureMatrixMap(matrix);
+        const syncedPlans = getConfiguredPlansFromDb(false);
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('product_plans', ?)").run(JSON.stringify(syncedPlans));
+        db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
+        markSuperAdminConfigCustomized();
+        markExplicitDeletion();
+      })();
+
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      saveLocalCheckpointSync({ allowShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('plan_delete');
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('plan_delete', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
       res.json({ success: true });
-    } catch (err) {
-      res.status(500).json({ error: "Erreur lors de la suppression du plan." });
+    } catch (err: any) {
+      console.error("[SuperAdmin Plans DELETE] Error:", err);
+      res.status(500).json({ success: false, error: err?.message || "Erreur lors de la suppression du plan." });
     }
   });
 
@@ -34287,6 +34630,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       res.json({
         app_name: configMap.app_name ?? 'MégafixaEduc Pro',
         currency: configMap.default_currency ?? 'FCFA',
+        maintenance_mode: String(configMap.maintenance_mode || 'false').trim().toLowerCase() === 'true',
         payment_methods: paymentMethods,
         plan_payment_links: planPaymentLinks,
         plans,
@@ -34369,7 +34713,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           error: `L'adresse email « ${cleanDemandeurEmail} » n'est pas conforme. Veuillez saisir une adresse email valide (ex: nom@domaine.com).`
         });
       }
-      const demandeurDomainOk = await verifyEmailDomainIfOnline(cleanDemandeurEmail);
+      if (cleanSchoolEmail && !isConformantEmail(cleanSchoolEmail)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_SCHOOL_EMAIL",
+          error: `L'adresse email de l'école « ${cleanSchoolEmail} » n'est pas conforme. Veuillez saisir une adresse email valide (ex: contact@ecole.com).`
+        });
+      }
+
+      const [demandeurDomainOk, schoolDomainOk] = await Promise.all([
+        verifyEmailDomainIfOnline(cleanDemandeurEmail),
+        cleanSchoolEmail ? verifyEmailDomainIfOnline(cleanSchoolEmail) : Promise.resolve(true),
+      ]);
       if (!demandeurDomainOk) {
         return res.status(400).json({
           success: false,
@@ -34377,23 +34732,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           error: `Le domaine de l'adresse email « ${cleanDemandeurEmail} » semble introuvable ou non conforme pour recevoir des messages. Veuillez vérifier votre adresse.`
         });
       }
-
-      if (cleanSchoolEmail) {
-        if (!isConformantEmail(cleanSchoolEmail)) {
-          return res.status(400).json({
-            success: false,
-            code: "INVALID_SCHOOL_EMAIL",
-            error: `L'adresse email de l'école « ${cleanSchoolEmail} » n'est pas conforme. Veuillez saisir une adresse email valide (ex: contact@ecole.com).`
-          });
-        }
-        const schoolDomainOk = await verifyEmailDomainIfOnline(cleanSchoolEmail);
-        if (!schoolDomainOk) {
-          return res.status(400).json({
-            success: false,
-            code: "INVALID_SCHOOL_EMAIL_DOMAIN",
-            error: `Le domaine de l'adresse email de l'école « ${cleanSchoolEmail} » semble introuvable. Veuillez vérifier l'adresse saisie.`
-          });
-        }
+      if (cleanSchoolEmail && !schoolDomainOk) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_SCHOOL_EMAIL_DOMAIN",
+          error: `Le domaine de l'adresse email de l'école « ${cleanSchoolEmail} » semble introuvable. Veuillez vérifier l'adresse saisie.`
+        });
       }
 
       const demandeurTelDigits = cleanDemandeurTel.replace(/\D/g, '');
@@ -34548,87 +34892,111 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       const finalPlanName = matchedPlan ? matchedPlan.name : (plan_souhaite || 'Standard');
       const finalEstimatedAmount = matchedPlan ? Number(matchedPlan.price || 0) : (Number(montant_estime) || 0);
 
-      const stmt = db.prepare(`
-        INSERT INTO school_creation_requests (
-          reference, nom_ecole, type_etablissement, pays, ville, adresse,
-          telephone_ecole, email_ecole, plan_souhaite, montant_estime,
-          demandeur_nom, demandeur_fonction, demandeur_email, demandeur_telephone,
-          demandeur_whatsapp, notes, statut
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'payment_pending')
-      `);
+      let requestId = 0;
+      db.transaction(() => {
+        const stmt = db.prepare(`
+          INSERT INTO school_creation_requests (
+            reference, nom_ecole, type_etablissement, pays, ville, adresse,
+            telephone_ecole, email_ecole, plan_souhaite, montant_estime,
+            demandeur_nom, demandeur_fonction, demandeur_email, demandeur_telephone,
+            demandeur_whatsapp, notes, statut
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'payment_pending')
+        `);
 
-      const result = stmt.run(
-        cleanRef,
-        cleanSchoolName,
-        type_etablissement || 'Général',
-        cleanPays,
-        String(ville || '').trim(),
-        String(adresse || '').trim(),
-        cleanSchoolTel,
-        cleanSchoolEmail,
-        finalPlanName,
-        finalEstimatedAmount,
-        cleanDemandeurNom,
-        demandeur_fonction || 'Directeur / Fondateur',
-        cleanDemandeurEmail,
-        cleanDemandeurTel,
-        cleanWhatsapp || cleanDemandeurTel,
-        String(notes || '').trim()
-      );
+        const result = stmt.run(
+          cleanRef,
+          cleanSchoolName,
+          type_etablissement || 'Général',
+          cleanPays,
+          String(ville || '').trim(),
+          String(adresse || '').trim(),
+          cleanSchoolTel,
+          cleanSchoolEmail,
+          finalPlanName,
+          finalEstimatedAmount,
+          cleanDemandeurNom,
+          demandeur_fonction || 'Directeur / Fondateur',
+          cleanDemandeurEmail,
+          cleanDemandeurTel,
+          cleanWhatsapp || cleanDemandeurTel,
+          String(notes || '').trim()
+        );
+        requestId = Number(result.lastInsertRowid);
 
-      const requestId = Number(result.lastInsertRowid);
+        try {
+          const notifTitre = `Nouvelle demande d'école : ${cleanSchoolName}`;
+          const notifMsg = `Demande reçue de ${cleanDemandeurNom} (${demandeur_fonction || 'Demandeur'}) pour l'établissement « ${cleanSchoolName} » (${ville || 'N/A'}, ${cleanPays}). Formule souhaitée : ${finalPlanName}. Contact : ${cleanWhatsapp || cleanDemandeurTel}.`;
+          db.prepare(`
+            INSERT INTO super_admin_notifications (titre, message, type, school_id, school_name, school_code, admin_email, lu)
+            VALUES (?, ?, 'school_request', NULL, ?, ?, ?, 0)
+          `).run(notifTitre, notifMsg, cleanSchoolName, cleanRef, cleanDemandeurEmail);
+        } catch (notifErr) {
+          console.error("Erreur notification super admin demande école:", notifErr);
+        }
+      })();
+
       const newRequest = db.prepare("SELECT * FROM school_creation_requests WHERE id = ?").get(requestId) as any;
 
-      saveLocalCheckpointSync();
-      (req as any)._checkpointSaved = true;
-      await saveCheckpoint('create_school_request');
-
-      // Super Admin Real-Time Notification
-      try {
-        const notifTitre = `Nouvelle demande d'école : ${nom_ecole.trim()}`;
-        const notifMsg = `Demande reçue de ${demandeur_nom.trim()} (${demandeur_fonction || 'Demandeur'}) pour l'établissement « ${nom_ecole.trim()} » (${ville || 'N/A'}, ${pays || 'Bénin'}). Formule souhaitée : ${finalPlanName}. Contact : ${demandeur_whatsapp || demandeur_telephone}.`;
-        
-        db.prepare(`
-          INSERT INTO super_admin_notifications (titre, message, type, school_id, school_name, school_code, admin_email, lu)
-          VALUES (?, ?, 'school_request', NULL, ?, ?, ?, 0)
-        `).run(notifTitre, notifMsg, nom_ecole.trim(), cleanRef, demandeur_email.trim().toLowerCase());
-      } catch (notifErr) {
-        console.error("Erreur notification super admin demande école:", notifErr);
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
+      saveLocalCheckpointSync({ allowShrink: true });
+      (req as any)._checkpointSaved = true;
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('create_school_request', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
-      saveLocalCheckpointSync();
-
-      // Send acknowledgment email via Brevo / SMTP to both school email (if added) and promoter personal email
+      // Send acknowledgment email via Brevo / SMTP without ever stalling the HTTP response
       const submitRecipients = getSchoolRequestRecipients(newRequest);
       let submitEmailStatus: any = { sent: false, simulated: false, recipients: submitRecipients };
       if (submitRecipients.length > 0) {
-        try {
-          const mailRes = await sendMailWithFallback({
-            to: submitRecipients,
-            subject: `📋 Réception de votre demande d'ouverture d'école - ${cleanRef}`,
-            text: `Bonjour ${demandeur_nom},\n\nNous avons bien reçu votre demande de création de compte pour « ${nom_ecole} » sur MégafixaEduc Pro (Réf: ${cleanRef}).\n\nFormule souhaitée : ${finalPlanName}\n\nAucun mot de passe n'est requis maintenant : un mot de passe unique et sécurisé sera généré automatiquement lors de la validation de votre dossier.\n\nVeuillez procéder au règlement Mobile Money pour finaliser votre dossier.\n\nNos équipes valideront vos accès dans les 24h au plus.\n\nCordialement,\nL'équipe MégafixaEduc Pro`,
-            html: `<div style="font-family:sans-serif;padding:24px;background:#f8fafc;border-radius:16px;max-width:560px;margin:auto;">
-              <h2 style="color:#0f172a;margin-top:0;">Demande de création d'école reçue 📋</h2>
-              <p style="color:#334155;font-size:14px;line-height:1.6;">Bonjour <strong>${demandeur_nom}</strong>,</p>
-              <p style="color:#334155;font-size:14px;line-height:1.6;">Nous confirmons la bonne réception de la demande pour votre établissement <strong>${nom_ecole}</strong> sur la plateforme <strong>MégafixaEduc Pro</strong>.</p>
-              <div style="background:#ffffff;border:1px solid #e2e8f0;padding:16px;border-radius:12px;margin:16px 0;">
-                <p style="margin:4px 0;font-size:13px;"><strong>Référence de dossier :</strong> <span style="color:#4f46e5;font-weight:bold;">${cleanRef}</span></p>
-                <p style="margin:4px 0;font-size:13px;"><strong>Formule choisie :</strong> ${finalPlanName}</p>
-                <p style="margin:4px 0;font-size:13px;"><strong>Sécurité :</strong> Votre mot de passe unique et sécurisé sera généré automatiquement lors de l'activation.</p>
-                <p style="margin:4px 0;font-size:13px;"><strong>Délai de traitement :</strong> 24h maximum après confirmation du paiement</p>
-              </div>
-              <p style="color:#64748b;font-size:12px;">Suivre votre dossier : <a href="${getEffectiveAppUrl(req)}/school-request?ref=${cleanRef}">${getEffectiveAppUrl(req)}/school-request?ref=${cleanRef}</a></p>
-              <p style="color:#64748b;font-size:12px;">Pour toute question, contactez notre équipe au (+229) 0161107918 ou par WhatsApp.</p>
-            </div>`
-          });
+        const mailPromise = sendMailWithFallback({
+          to: submitRecipients,
+          subject: `📋 Réception de votre demande d'ouverture d'école - ${cleanRef}`,
+          text: `Bonjour ${cleanDemandeurNom},\n\nNous avons bien reçu votre demande de création de compte pour « ${cleanSchoolName} » sur MégafixaEduc Pro (Réf: ${cleanRef}).\n\nFormule souhaitée : ${finalPlanName}\n\nAucun mot de passe n'est requis maintenant : un mot de passe unique et sécurisé sera généré automatiquement lors de la validation de votre dossier.\n\nVeuillez procéder au règlement Mobile Money pour finaliser votre dossier.\n\nNos équipes valideront vos accès dans les 24h au plus.\n\nCordialement,\nL'équipe MégafixaEduc Pro`,
+          html: `<div style="font-family:sans-serif;padding:24px;background:#f8fafc;border-radius:16px;max-width:560px;margin:auto;">
+            <h2 style="color:#0f172a;margin-top:0;">Demande de création d'école reçue 📋</h2>
+            <p style="color:#334155;font-size:14px;line-height:1.6;">Bonjour <strong>${cleanDemandeurNom}</strong>,</p>
+            <p style="color:#334155;font-size:14px;line-height:1.6;">Nous confirmons la bonne réception de la demande pour votre établissement <strong>${cleanSchoolName}</strong> sur la plateforme <strong>MégafixaEduc Pro</strong>.</p>
+            <div style="background:#ffffff;border:1px solid #e2e8f0;padding:16px;border-radius:12px;margin:16px 0;">
+              <p style="margin:4px 0;font-size:13px;"><strong>Référence de dossier :</strong> <span style="color:#4f46e5;font-weight:bold;">${cleanRef}</span></p>
+              <p style="margin:4px 0;font-size:13px;"><strong>Formule choisie :</strong> ${finalPlanName}</p>
+              <p style="margin:4px 0;font-size:13px;"><strong>Sécurité :</strong> Votre mot de passe unique et sécurisé sera généré automatiquement lors de l'activation.</p>
+              <p style="margin:4px 0;font-size:13px;"><strong>Délai de traitement :</strong> 24h maximum après confirmation du paiement</p>
+            </div>
+            <p style="color:#64748b;font-size:12px;">Suivre votre dossier : <a href="${getEffectiveAppUrl(req)}/school-request?ref=${cleanRef}">${getEffectiveAppUrl(req)}/school-request?ref=${cleanRef}</a></p>
+            <p style="color:#64748b;font-size:12px;">Pour toute question, contactez notre équipe au (+229) 0161107918 ou par WhatsApp.</p>
+          </div>`
+        }).catch((mailErr: any) => ({
+          success: false,
+          simulated: false,
+          error: mailErr?.message || 'Erreur envoi email',
+          providerUsed: 'unknown',
+        }));
+
+        const racedMail = await Promise.race([
+          mailPromise.then((mailRes: any) => ({ timedOut: false as const, mailRes })),
+          new Promise<{ timedOut: true }>((resolve) => setTimeout(() => resolve({ timedOut: true as const }), 2500)),
+        ]);
+
+        if ('mailRes' in racedMail && !racedMail.timedOut) {
+          const mailRes = racedMail.mailRes;
           submitEmailStatus = {
-            sent: Boolean(mailRes.success && !mailRes.simulated),
-            simulated: Boolean(mailRes.simulated),
-            error: mailRes.error,
+            sent: Boolean(mailRes?.success && !mailRes?.simulated),
+            simulated: Boolean(mailRes?.simulated),
+            error: mailRes?.error,
             recipients: submitRecipients
           };
-        } catch (mailErr: any) {
-          submitEmailStatus = { sent: false, simulated: false, error: mailErr?.message, recipients: submitRecipients };
+        } else {
+          submitEmailStatus = {
+            sent: true,
+            queued: true,
+            simulated: false,
+            recipients: submitRecipients
+          };
         }
       }
 
@@ -34642,7 +35010,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       });
     } catch (err: any) {
       console.error("Erreur création demande école:", err);
-      res.status(500).json({ error: "Erreur lors de l'enregistrement de la demande : " + (err.message || err) });
+      res.status(500).json({ success: false, error: "Erreur lors de l'enregistrement de la demande : " + (err.message || err) });
     } finally {
       for (const k of lockKeys) {
         inFlightSchoolRequestSubmissions.delete(k);
@@ -34654,7 +35022,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.post("/api/public/school-requests/:id_or_ref/confirm-payment", async (req, res) => {
     try {
       const { id_or_ref } = req.params;
-      const { payment_method, payment_phone, payment_reference } = req.body;
+      const { payment_method, payment_phone, payment_reference } = req.body || {};
 
       const request = db.prepare(`
         SELECT * FROM school_creation_requests 
@@ -34662,7 +35030,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       `).get(id_or_ref, isNaN(Number(id_or_ref)) ? -1 : Number(id_or_ref)) as any;
 
       if (!request) {
-        return res.status(404).json({ error: "Dossier de demande introuvable." });
+        return res.status(404).json({ success: false, error: "Dossier de demande introuvable." });
       }
 
       const finalPaymentRef = payment_reference || `MOMO-${Date.now().toString(36).toUpperCase()}`;
@@ -34696,9 +35064,17 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       }
 
       const updated = db.prepare("SELECT * FROM school_creation_requests WHERE id = ?").get(request.id) as any;
-      saveLocalCheckpointSync();
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      saveLocalCheckpointSync({ allowShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('confirm_payment_school_request');
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('confirm_payment_school_request', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       // Notify both school email & promoter personal email of payment confirmation reception
       const paymentRecipients = getSchoolRequestRecipients(updated || request);
@@ -34717,7 +35093,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       });
     } catch (err: any) {
       console.error("Erreur confirmation paiement:", err);
-      res.status(500).json({ error: "Erreur lors de la confirmation du paiement : " + (err.message || err) });
+      res.status(500).json({ success: false, error: "Erreur lors de la confirmation du paiement : " + (err.message || err) });
     }
   });
 
@@ -35118,12 +35494,21 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         UPDATE school_creation_requests SET updated_at = CURRENT_TIMESTAMP WHERE id = ?
       `).run(request.id);
 
-      saveLocalCheckpointSync();
-      saveCheckpoint('complaint_school_request').catch(() => {});
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      saveLocalCheckpointSync({ allowShrink: true });
+      (req as any)._checkpointSaved = true;
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('complaint_school_request', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       res.json({ success: true, message: "Votre réclamation a été enregistrée. Le Super Admin en a été notifié." });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ success: false, error: err.message });
     }
   });
 
@@ -35810,7 +36195,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.get("/api/super-admin/users", authenticateToken, requireSuperAdmin, (req, res) => {
     try {
       const users = db.prepare(`
-        SELECT u.id, u.nom, u.email, u.role, u.last_seen, u.school_id, s.nom as school_name
+        SELECT u.id, u.nom, u.email, u.identifiant, u.telephone, u.role, u.approuve, u.is_test_account, u.last_seen, u.created_at, u.school_id, s.nom as school_name
         FROM utilisateurs u
         LEFT JOIN school_info s ON u.school_id = s.id
         ORDER BY u.created_at DESC
@@ -35902,18 +36287,30 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   const SUPER_ADMIN_SECRET_KEY_SET = new Set<string>(SUPER_ADMIN_SECRET_KEYS);
 
-  const ensureSystemBackofficeApiKey = (): string => {
+  const ensureSystemBackofficeApiKey = (): { key: string; created: boolean } => {
     const existing = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'system_backoffice_api_key'").get() as any;
     const currentVal = existing?.value ? String(existing.value).trim() : '';
     if (currentVal && currentVal.startsWith('sk_')) {
-      return currentVal;
+      return { key: currentVal, created: false };
     }
     const generated = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
     db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', generated);
     try {
       db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES (?, ?)").run('system_backoffice_api_key', generated);
     } catch {}
-    return generated;
+    return { key: generated, created: true };
+  };
+
+  const ensureSystemBackofficeApiKeySynced = async (): Promise<string> => {
+    const { key, created } = ensureSystemBackofficeApiKey();
+    if (created && !OFFLINE_MODE && isCloudSqlConfigured()) {
+      await Promise.race([
+        upsertSuperAdminSettingsToCloudSql([{ key: 'system_backoffice_api_key', value: key }]).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      saveCheckpoint('init_system_api_key', { allowShrink: true }).catch(() => false);
+    }
+    return key;
   };
 
   const buildSafeSuperAdminSettingsMap = () => {
@@ -35925,6 +36322,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     saasSettings.forEach((s: any) => { settingsMap[s.key] = s.value; });
     superAdminSettings.forEach((s: any) => { settingsMap[s.key] = s.value; });
     delete settingsMap.system_jwt_secret;
+    delete settingsMap.system_jwt_secret_history;
 
     for (const sk of SUPER_ADMIN_SECRET_KEYS) {
       const dbHas = Boolean(settingsMap[sk] && String(settingsMap[sk]).trim() !== '');
@@ -35940,8 +36338,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     return settingsMap;
   };
 
-  app.get("/api/super-admin/settings", authenticateToken, requireSuperAdmin, (req, res) => {
+  app.get("/api/super-admin/settings", authenticateToken, requireSuperAdmin, async (req, res) => {
     try {
+      await ensureSystemBackofficeApiKeySynced();
       res.setHeader('Cache-Control', 'no-store');
       res.json(buildSafeSuperAdminSettingsMap());
     } catch (err) {
@@ -35979,6 +36378,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             key === 'super_admin_config_customized' ||
             key === 'super_admin_config_updated_at' ||
             key === 'system_jwt_secret' ||
+            key === 'system_jwt_secret_history' ||
             clearedKeySet.has(key)
           ) {
             continue;
@@ -35998,13 +36398,19 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         persistedRows.push({ key: 'super_admin_config_updated_at', value: updatedIso });
       })();
 
+      recordSaasLog(
+        req.userId,
+        "UPDATE_SUPER_ADMIN_SETTINGS",
+        { keysUpdated: persistedRows.length, clearedKeys: clearSecretsInput },
+        req
+      );
       bumpServerDataVersion();
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
         res.setHeader('Cache-Control', 'no-store');
       }
 
-      // Commit updated super_admin_settings & deletions directly to PostgreSQL before returning HTTP 200
+      // Commit updated super_admin_settings, deletions, and authoritative Cloud SQL checkpoint before returning HTTP 200
       if (!OFFLINE_MODE && isCloudSqlConfigured()) {
         const pgSyncOps: Promise<any>[] = [];
         if (clearSecretsInput.length > 0) {
@@ -36016,15 +36422,17 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         if (pgSyncOps.length > 0) {
           await Promise.race([
             Promise.all(pgSyncOps),
-            new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
           ]);
         }
       }
 
-      // Defer heavy full-SQL-dump & master checkpoint snapshot to background so UI saves never stall/timeout
       req._checkpointSaved = true;
       res.__persistedBeforeSend = true;
-      scheduleCheckpoint('super_admin_settings', 150);
+      await Promise.race([
+        saveCheckpoint('super_admin_settings', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       res.json({ success: true, settings: buildSafeSuperAdminSettingsMap() });
     } catch (err: any) {
@@ -36033,7 +36441,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
-  app.post("/api/super-admin/settings/reveal-secret", authenticateToken, requireSuperAdmin, (req: any, res: any) => {
+  app.post("/api/super-admin/settings/reveal-secret", authenticateToken, requireSuperAdmin, async (req: any, res: any) => {
     try {
       const key = String(req.body?.key || '').trim();
       if (!SUPER_ADMIN_SECRET_KEY_SET.has(key)) {
@@ -36042,7 +36450,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       res.setHeader('Cache-Control', 'no-store');
       if (key === 'system_backoffice_api_key') {
-        const sysKey = ensureSystemBackofficeApiKey();
+        const sysKey = await ensureSystemBackofficeApiKeySynced();
         return res.json({ success: true, key, value: sysKey, source: 'database' });
       }
 
@@ -36092,14 +36500,17 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             { key: 'super_admin_config_customized', value: 'true' },
             { key: 'super_admin_config_updated_at', value: updatedIso },
           ]).catch(() => false),
-          new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
         ]);
       }
 
       recordSaasLog(req.userId, 'ROTATE_SYSTEM_API_KEY', {}, req);
       req._checkpointSaved = true;
       res.__persistedBeforeSend = true;
-      scheduleCheckpoint('rotate_api_key', 150);
+      await Promise.race([
+        saveCheckpoint('rotate_api_key', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       return res.json({
         success: true,
@@ -36680,7 +37091,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       }
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
-      scheduleCheckpoint('school_messaging_config', 150);
+      await Promise.race([
+        saveCheckpoint('school_messaging_config', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       res.json({ success: true, message: "Configuration des passerelles enregistrée avec succès." });
     } catch (err: any) {
@@ -36870,15 +37284,46 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.get("/api/super-admin/revenue-stats", authenticateToken, requireSuperAdmin, (req, res) => {
     try {
-      // Mock historical revenue data for the chart
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const months = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc'];
+      const currentYear = new Date().getFullYear();
       const currentMonth = new Date().getMonth();
-      const revenueData = months.slice(0, currentMonth + 1).map((name, i) => ({
+
+      const buckets = months.slice(0, currentMonth + 1).map((name, monthIdx) => ({
         name,
-        revenue: Math.floor(Math.random() * 500000) + 1000000,
-        subscriptions: Math.floor(Math.random() * 20) + 10
+        monthIndex: monthIdx,
+        revenue: 0,
+        subscriptions: 0,
       }));
-      res.json(revenueData);
+
+      const subRows = db.prepare(`
+        SELECT amount, status, created_at, validated_at
+        FROM subscription_transactions
+        WHERE LOWER(COALESCE(status, '')) IN ('validated', 'completed', 'paid', 'reussi', 'approved', 'actif')
+      `).all() as any[];
+
+      if (subRows.length > 0) {
+        for (const row of subRows) {
+          const dt = new Date(row.validated_at || row.created_at || Date.now());
+          if (!Number.isNaN(dt.getTime()) && dt.getFullYear() === currentYear && dt.getMonth() <= currentMonth) {
+            buckets[dt.getMonth()].revenue += Number(row.amount || 0);
+            buckets[dt.getMonth()].subscriptions += 1;
+          }
+        }
+      } else {
+        const schools = db.prepare("SELECT plan_abonnement, statut_abonnement, created_at FROM school_info WHERE statut_abonnement = 'actif'").all() as any[];
+        for (const s of schools) {
+          const plan = resolveConfiguredPlan(s.plan_abonnement, false);
+          const price = plan ? Number(plan.price || 0) : 0;
+          const dt = new Date(s.created_at || Date.now());
+          const mIdx = !Number.isNaN(dt.getTime()) && dt.getFullYear() === currentYear
+            ? Math.min(dt.getMonth(), currentMonth)
+            : currentMonth;
+          buckets[mIdx].revenue += price;
+          buckets[mIdx].subscriptions += 1;
+        }
+      }
+
+      res.json(buckets.map(({ name, revenue, subscriptions }) => ({ name, revenue, subscriptions })));
     } catch (err) {
       res.status(500).json({ error: "Erreur lors de la récupération des revenus." });
     }
@@ -36886,15 +37331,32 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.get("/api/super-admin/transactions", authenticateToken, requireSuperAdmin, (req, res) => {
     try {
-      const subTx = db.prepare("SELECT * FROM subscription_transactions ORDER BY created_at DESC").all();
+      const subTx = db.prepare("SELECT * FROM subscription_transactions ORDER BY created_at DESC").all() as any[];
       if (subTx && subTx.length > 0) {
-        return res.json(subTx);
+        const formatted = subTx.map((t: any) => {
+          const rawStatus = String(t.status || 'pending').toLowerCase();
+          const statut =
+            rawStatus === 'validated' || rawStatus === 'completed' || rawStatus === 'paid' || rawStatus === 'reussi' || rawStatus === 'approved'
+              ? 'reussi'
+              : rawStatus === 'failed' || rawStatus === 'rejected' || rawStatus === 'echoue'
+              ? 'echoue'
+              : 'en_attente';
+          return {
+            ...t,
+            ref_paiement: t.reference || `TRX-${t.id}`,
+            montant: Number(t.amount || 0),
+            methode_paiement: t.operator || t.payment_method_type || 'Mobile Money',
+            statut,
+            date_paiement: t.validated_at || t.created_at,
+          };
+        });
+        return res.json(formatted);
       }
-      // Fallback to student payments if no subscription transactions yet
+      // Fallback to student payments properly joined to their school
       const transactions = db.prepare(`
-        SELECT p.*, s.nom as school_name 
-        FROM paiements p 
-        JOIN school_info s ON 1=1
+        SELECT p.*, COALESCE(s.nom, 'Établissement') as school_name
+        FROM paiements p
+        LEFT JOIN school_info s ON p.school_id = s.id
         ORDER BY p.date_paiement DESC LIMIT 100
       `).all();
       res.json(transactions);
@@ -36903,34 +37365,51 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
-  app.post("/api/super-admin/profile", authenticateToken, requireSuperAdmin, (req, res) => {
+  app.post("/api/super-admin/profile", authenticateToken, requireSuperAdmin, async (req: any, res) => {
     try {
-      const userId = (req as any).user.id;
+      const userId = req.user.id;
       const nom = String(req.body?.nom || '').trim();
       const email = String(req.body?.email || '').trim().toLowerCase();
+      const telephone = req.body?.telephone !== undefined ? String(req.body.telephone || '').trim() : undefined;
       if (!nom || !email) {
         return res.status(400).json({ error: "Le nom et l'adresse email sont requis." });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: "Adresse email invalide." });
       }
       const existingDup = db.prepare("SELECT id FROM utilisateurs WHERE LOWER(TRIM(email)) = ? AND id != ?").get(email, userId) as any;
       if (existingDup) {
         return res.status(409).json({ error: "Cette adresse email est déjà utilisée par un autre compte." });
       }
-      db.prepare("UPDATE utilisateurs SET nom = ?, email = ? WHERE id = ?").run(nom, email, userId);
-      markSuperAdminConfigCustomized();
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('super_admin_profile_update');
-      const updatedUser = db.prepare("SELECT id, nom, email, identifiant, role FROM utilisateurs WHERE id = ?").get(userId);
+      if (telephone !== undefined) {
+        db.prepare("UPDATE utilisateurs SET nom = ?, email = ?, telephone = ? WHERE id = ?").run(nom, email, telephone || null, userId);
+      } else {
+        db.prepare("UPDATE utilisateurs SET nom = ?, email = ? WHERE id = ?").run(nom, email, userId);
+      }
+      recordSaasLog(userId, 'UPDATE_SUPER_ADMIN_PROFILE', { nom, email }, req);
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      req._checkpointSaved = true;
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('super_admin_profile_update', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+      const updatedUser = db.prepare("SELECT id, nom, email, identifiant, telephone, role FROM utilisateurs WHERE id = ?").get(userId);
       res.json({ success: true, user: updatedUser });
     } catch (err) {
       res.status(500).json({ error: "Erreur lors de la mise à jour du profil." });
     }
   });
 
-  app.post("/api/super-admin/change-password", authenticateToken, requireSuperAdmin, async (req, res) => {
+  app.post("/api/super-admin/change-password", authenticateToken, requireSuperAdmin, async (req: any, res) => {
     try {
-      const userId = (req as any).user.id;
+      const userId = req.user.id;
       const { currentPassword, newPassword } = req.body || {};
-      if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      const cleanNewPassword = String(newPassword || '').trim();
+      if (!currentPassword || cleanNewPassword.length < 6) {
         return res.status(400).json({ error: "Le mot de passe actuel et un nouveau mot de passe (min. 6 caractères) sont requis." });
       }
       const user = db.prepare("SELECT * FROM utilisateurs WHERE id = ?").get(userId) as any;
@@ -36943,11 +37422,19 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         return res.status(400).json({ error: "Le mot de passe actuel est incorrect." });
       }
 
-      const hashedNewPassword = await bcrypt.hash(String(newPassword), 10);
+      const hashedNewPassword = await bcrypt.hash(cleanNewPassword, 10);
       db.prepare("UPDATE utilisateurs SET mot_de_passe = ?, is_first_login = 0, must_change_password = 0 WHERE id = ?").run(hashedNewPassword, userId);
-      markSuperAdminConfigCustomized();
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('super_admin_password_change');
+      recordSaasLog(userId, 'CHANGE_SUPER_ADMIN_PASSWORD', {}, req);
+      bumpServerDataVersion();
+      if (!res.headersSent) {
+        res.setHeader('X-App-Data-Version', String(serverDataVersion));
+      }
+      req._checkpointSaved = true;
+      (res as any).__persistedBeforeSend = true;
+      await Promise.race([
+        saveCheckpoint('super_admin_password_change', { allowShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
 
       res.json({ success: true });
     } catch (err) {

@@ -155,21 +155,24 @@ export default function SuperAdminProduct() {
         };
       });
 
-      const [res, settingsRes] = await Promise.all([
-        apiFetch('/api/admin/product-config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            plans: syncedPlans, 
-            featureMatrix
-          }),
+      const res = await apiFetch('/api/admin/product-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          plans: syncedPlans, 
+          featureMatrix
         }),
-        apiFetch('/api/super-admin/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(settingsOverride || globalSettings),
-        })
-      ]);
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Erreur de publication de la configuration produit");
+      }
+
+      const settingsRes = await apiFetch('/api/super-admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settingsOverride || globalSettings),
+      });
 
       if (res.ok && settingsRes.ok) {
         toast.success("Configuration publiée et appliquée avec succès !");
