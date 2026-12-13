@@ -294,9 +294,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setUser(userData);
               return;
             }
+            if (retryRes.status === 503) {
+              console.warn('Auth sync temporarily pending (503) after refresh. Keeping session.');
+              return;
+            }
           }
           // Re-verify once after a short delay so transient cold-start/deploy hydration never logs out active sessions
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          await new Promise((resolve) => setTimeout(resolve, 1200));
           const latestToken = getValidToken();
           if (!latestToken) return;
           const confirmRes = await apiFetch('/api/auth/me', {
@@ -310,12 +314,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setUser(userData);
             return;
           }
+          if (confirmRes && confirmRes.status === 503) {
+            console.warn('Auth sync temporarily pending (503) on confirm. Keeping session.');
+            return;
+          }
           if (confirmRes && confirmRes.status === 401) {
             const confirmPayload = await confirmRes.clone().json().catch(() => null);
             const errText = String(confirmPayload?.error || errPayload?.error || '').toLowerCase();
             if (
               confirmPayload?.code === 'SESSION_INACTIVE' ||
               confirmPayload?.code === 'SESSION_REVOKED' ||
+              confirmPayload?.code === 'TOKEN_EXPIRED' ||
+              confirmPayload?.code === 'TOKEN_INVALID' ||
               errText.includes('session') ||
               errText.includes('compte') ||
               errText.includes('refusé')

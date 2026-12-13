@@ -128,7 +128,13 @@ export default function SuperAdminSecurity() {
               <div>
                 <p className="text-xs font-bold text-slate-400 uppercase">Base de Données Unique</p>
                 <h3 className="text-base font-black text-slate-900">
-                  {persistenceStatus?.cloudSyncAvailable ? 'PostgreSQL Cloud SQL' : 'SQLite Locale'}
+                  {persistenceStatus?.postgresConfigured && persistenceStatus?.supabaseConfigured
+                    ? 'PostgreSQL + Supabase'
+                    : persistenceStatus?.supabaseConfigured
+                    ? 'Supabase PostgreSQL'
+                    : persistenceStatus?.cloudSyncAvailable
+                    ? 'PostgreSQL Cloud SQL'
+                    : 'SQLite Locale'}
                 </h3>
                 <div className="flex items-center gap-1 mt-0.5">
                   <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />

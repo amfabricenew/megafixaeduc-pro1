@@ -125,3 +125,52 @@ export const cloudBackupSnapshots = pgTable('cloud_backup_snapshots', {
   payload: text('payload').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+// Subscription license keys generated & validated by Super Admin
+export const subscriptionLicenses = pgTable('subscription_licenses', {
+  id: integer('id').primaryKey(),
+  licenseKey: text('license_key').notNull().unique(),
+  clientEmail: text('client_email'),
+  schoolId: integer('school_id'),
+  plan: text('plan'),
+  status: text('status').default('active'),
+  expiresAt: text('expires_at'),
+  payloadJson: text('payload_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Subscription payment transactions
+export const subscriptionTransactions = pgTable('subscription_transactions', {
+  id: integer('id').primaryKey(),
+  reference: text('reference').notNull().unique(),
+  email: text('email'),
+  schoolName: text('school_name'),
+  amount: doublePrecision('amount').default(0),
+  status: text('status').default('pending'),
+  operator: text('operator'),
+  payloadJson: text('payload_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Super Admin platform notifications
+export const superAdminNotifications = pgTable('super_admin_notifications', {
+  id: integer('id').primaryKey(),
+  type: text('type'),
+  schoolCode: text('school_code'),
+  titre: text('titre').notNull(),
+  message: text('message'),
+  lu: integer('lu').default(0),
+  payloadJson: text('payload_json').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// SaaS platform audit trail
+export const saasAuditLogs = pgTable('saas_audit_logs', {
+  id: integer('id').primaryKey(),
+  userId: integer('user_id'),
+  action: text('action').notNull(),
+  details: text('details'),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+

@@ -6,12 +6,39 @@ import {
   cloudCheckpoints,
   cloudBackupSnapshots,
   deletedSchoolArchives,
+  saasAuditLogs,
   schoolRequests,
   schools,
+  subscriptionLicenses,
   subscriptionPlans,
+  subscriptionTransactions,
+  superAdminNotifications,
   superAdminSettings,
   users,
 } from './schema.ts';
+import {
+  appendJwtSecretHistoryToSupabase,
+  deleteSuperAdminSettingsFromSupabase,
+  getOrInitSupabaseJwtSecretDetailed,
+  getSupabaseCheckpointMeta,
+  getSupabaseEnvConfigReport,
+  getSupabaseMode,
+  isSupabaseConfigured,
+  listSchoolBackupsFromSupabase,
+  loadMasterCheckpointFromSupabase,
+  loadNormalizedStateFromSupabase,
+  loadSchoolBackupFromSupabase,
+  saveSchoolBackupToSupabase,
+  syncCheckpointToSupabase,
+  testSupabaseConnection,
+  upsertSuperAdminSettingsToSupabase,
+} from './supabase.ts';
+
+export { getSupabaseEnvConfigReport, getSupabaseMode, isSupabaseConfigured, testSupabaseConnection };
+
+export function isRemoteDatabaseConfigured(): boolean {
+  return isCloudSqlConfigured() || isSupabaseConfigured();
+}
 
 export interface CloudCheckpointMeta {
   id: string;
@@ -53,41 +80,61 @@ export interface SaveMasterCheckpointInput {
     requestRows: Array<Record<string, any>>;
     userRows: Array<Record<string, any>>;
     archiveRows: Array<Record<string, any>>;
+    licenseRows?: Array<Record<string, any>>;
+    transactionRows?: Array<Record<string, any>>;
+    notificationRows?: Array<Record<string, any>>;
+    auditRows?: Array<Record<string, any>>;
   };
 }
 
 export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
-  if (!isCloudSqlConfigured()) return null;
-  try {
-    const rows = await withTransientPgRecovery(() =>
-      pgDb
-        .select({
-          id: cloudCheckpoints.id,
-          version: cloudCheckpoints.version,
-          checksum: cloudCheckpoints.checksum,
-          encoding: cloudCheckpoints.encoding,
-          schoolCount: cloudCheckpoints.schoolCount,
-          nonDefaultSchoolCount: cloudCheckpoints.nonDefaultSchoolCount,
-          userCount: cloudCheckpoints.userCount,
-          nonTestUserCount: cloudCheckpoints.nonTestUserCount,
-          studentCount: cloudCheckpoints.studentCount,
-          requestCount: cloudCheckpoints.requestCount,
-          superAdminCustomized: cloudCheckpoints.superAdminCustomized,
-          superAdminConfigUpdatedAt: cloudCheckpoints.superAdminConfigUpdatedAt,
-          hasRealData: cloudCheckpoints.hasRealData,
-          buildId: cloudCheckpoints.buildId,
-          updatedAt: cloudCheckpoints.updatedAt,
-        })
-        .from(cloudCheckpoints)
-        .where(eq(cloudCheckpoints.id, 'master'))
-        .limit(1)
-    );
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return null;
 
-    return rows[0] || null;
-  } catch (error) {
-    console.warn('Failed to read Cloud SQL checkpoint metadata:', error instanceof Error ? error.message : String(error));
-    throw new Error('Cloud SQL metadata query failed.', { cause: error });
+  let pgError: unknown = null;
+  if (hasPg) {
+    try {
+      const rows = await withTransientPgRecovery(() =>
+        pgDb
+          .select({
+            id: cloudCheckpoints.id,
+            version: cloudCheckpoints.version,
+            checksum: cloudCheckpoints.checksum,
+            encoding: cloudCheckpoints.encoding,
+            schoolCount: cloudCheckpoints.schoolCount,
+            nonDefaultSchoolCount: cloudCheckpoints.nonDefaultSchoolCount,
+            userCount: cloudCheckpoints.userCount,
+            nonTestUserCount: cloudCheckpoints.nonTestUserCount,
+            studentCount: cloudCheckpoints.studentCount,
+            requestCount: cloudCheckpoints.requestCount,
+            superAdminCustomized: cloudCheckpoints.superAdminCustomized,
+            superAdminConfigUpdatedAt: cloudCheckpoints.superAdminConfigUpdatedAt,
+            hasRealData: cloudCheckpoints.hasRealData,
+            buildId: cloudCheckpoints.buildId,
+            updatedAt: cloudCheckpoints.updatedAt,
+          })
+          .from(cloudCheckpoints)
+          .where(eq(cloudCheckpoints.id, 'master'))
+          .limit(1)
+      );
+
+      if (rows[0]) return rows[0];
+    } catch (error) {
+      pgError = error;
+      console.warn('Failed to read Cloud SQL checkpoint metadata:', error instanceof Error ? error.message : String(error));
+    }
   }
+
+  if (hasSupabase) {
+    const supaMeta = await getSupabaseCheckpointMeta().catch(() => null);
+    if (supaMeta) return supaMeta;
+  }
+
+  if (pgError) {
+    throw new Error('Cloud SQL metadata query failed.', { cause: pgError });
+  }
+  return null;
 }
 
 function parseJwtSecretHistory(raw: string | null | undefined): string[] {
@@ -102,10 +149,9 @@ function parseJwtSecretHistory(raw: string | null | undefined): string[] {
       if (s.length >= 32 && s !== 'fallback_secret_for_dev_only' && !seen.has(s)) {
         seen.add(s);
         out.push(s);
-        if (out.length >= 6) break;
       }
     }
-    return out;
+    return out.slice(-8);
   } catch {
     return [];
   }
@@ -113,7 +159,8 @@ function parseJwtSecretHistory(raw: string | null | undefined): string[] {
 
 export async function getOrInitCloudJwtSecretDetailed(
   fallbackSecret: string,
-  preferredEnvSecret?: string
+  preferredEnvSecret?: string,
+  extraCandidateSecrets: string[] = []
 ): Promise<{ secret: string; historySecrets: string[]; syncedWithDb: boolean }> {
   const cleanEnv = preferredEnvSecret && preferredEnvSecret.trim().length >= 32 && preferredEnvSecret.trim() !== 'fallback_secret_for_dev_only'
     ? preferredEnvSecret.trim()
@@ -121,13 +168,26 @@ export async function getOrInitCloudJwtSecretDetailed(
   const cleanFallback = fallbackSecret && fallbackSecret.trim().length >= 32 && fallbackSecret.trim() !== 'fallback_secret_for_dev_only'
     ? fallbackSecret.trim()
     : '';
+  const cleanExtras = Array.from(
+    new Set(
+      (extraCandidateSecrets || [])
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter((s) => s.length >= 32 && s !== 'fallback_secret_for_dev_only')
+    )
+  );
 
-  if (!isCloudSqlConfigured()) {
+  if (!isCloudSqlConfigured() && !isSupabaseConfigured()) {
+    const localHistory = Array.from(
+      new Set([cleanFallback, ...cleanExtras].filter((s) => s && s !== (cleanEnv || cleanFallback)))
+    ).slice(-8);
     return {
       secret: cleanEnv || cleanFallback || fallbackSecret,
-      historySecrets: cleanEnv && cleanFallback && cleanEnv !== cleanFallback ? [cleanFallback] : [],
+      historySecrets: localHistory,
       syncedWithDb: false,
     };
+  }
+  if (!isCloudSqlConfigured() && isSupabaseConfigured()) {
+    return getOrInitSupabaseJwtSecretDetailed(fallbackSecret, preferredEnvSecret, extraCandidateSecrets);
   }
   try {
     return await withTransientPgRecovery(async () => {
@@ -172,14 +232,23 @@ export async function getOrInitCloudJwtSecretDetailed(
         }
       }
 
-      // Preserve prior DB secret in rolling history if an env secret differs (multi-env / rotation safety)
+      // Preserve any distinct env/signing secrets in rolling history so cross-instance/cold-start tokens always verify
       let historyChanged = false;
+      const candidatesToPreserve = [cleanEnv, ...cleanExtras].filter(
+        (s) => s.length >= 32 && s !== 'fallback_secret_for_dev_only' && s !== canonicalSecret
+      );
       if (cleanEnv && canonicalSecret && cleanEnv !== canonicalSecret && !historySet.has(canonicalSecret)) {
         historySet.add(canonicalSecret);
         historyChanged = true;
       }
+      for (const candidate of candidatesToPreserve) {
+        if (!historySet.has(candidate)) {
+          historySet.add(candidate);
+          historyChanged = true;
+        }
+      }
 
-      const mergedHistory = Array.from(historySet).slice(-6);
+      const mergedHistory = Array.from(historySet).slice(-8);
       if (historyChanged && mergedHistory.length > 0) {
         await pgDb
           .insert(superAdminSettings)
@@ -198,6 +267,9 @@ export async function getOrInitCloudJwtSecretDetailed(
       }
 
       if (canonicalSecret.length >= 32) {
+        if (isSupabaseConfigured()) {
+          void getOrInitSupabaseJwtSecretDetailed(canonicalSecret, canonicalSecret, [...mergedHistory, ...cleanExtras]).catch(() => {});
+        }
         return {
           secret: canonicalSecret,
           historySecrets: mergedHistory,
@@ -210,15 +282,81 @@ export async function getOrInitCloudJwtSecretDetailed(
         historySecrets: mergedHistory,
         syncedWithDb: false,
       };
-    });
+    }, 4);
   } catch (error) {
     console.warn('[Cloud SQL] JWT secret sync notice:', (error as any)?.message || String(error));
   }
+  if (isSupabaseConfigured()) {
+    const supaRes = await getOrInitSupabaseJwtSecretDetailed(fallbackSecret, preferredEnvSecret, extraCandidateSecrets).catch(() => null);
+    if (supaRes?.syncedWithDb) return supaRes;
+  }
   return {
     secret: cleanEnv || cleanFallback || fallbackSecret,
-    historySecrets: [],
+    historySecrets: cleanExtras,
     syncedWithDb: false,
   };
+}
+
+export async function appendJwtSecretHistoryToCloudSql(secrets: string[]): Promise<boolean> {
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return false;
+  const candidates = Array.from(
+    new Set(
+      (secrets || [])
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter((s) => s.length >= 32 && s !== 'fallback_secret_for_dev_only')
+    )
+  );
+  if (candidates.length === 0) return true;
+  let pgOk = false;
+  if (hasPg) {
+    try {
+      pgOk = await withTransientPgRecovery(async () => {
+        const rows = await pgDb
+          .select({ key: superAdminSettings.key, value: superAdminSettings.value })
+          .from(superAdminSettings)
+          .where(inArray(superAdminSettings.key, ['system_jwt_secret', 'system_jwt_secret_history']));
+
+        const rowMap = new Map<string, string>();
+        for (const r of rows) {
+          rowMap.set(r.key, r.value);
+        }
+
+        const canonical = rowMap.get('system_jwt_secret')?.trim() || '';
+        const historySet = new Set<string>(parseJwtSecretHistory(rowMap.get('system_jwt_secret_history')));
+        let changed = false;
+        for (const s of candidates) {
+          if (s !== canonical && !historySet.has(s)) {
+            historySet.add(s);
+            changed = true;
+          }
+        }
+        if (!changed) return true;
+
+        const mergedHistory = Array.from(historySet).slice(-8);
+        await pgDb
+          .insert(superAdminSettings)
+          .values({
+            key: 'system_jwt_secret_history',
+            value: JSON.stringify(mergedHistory),
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: superAdminSettings.key,
+            set: {
+              value: JSON.stringify(mergedHistory),
+              updatedAt: new Date(),
+            },
+          });
+        return true;
+      }, 3);
+    } catch (error) {
+      console.warn('[Cloud SQL] JWT secret history append notice:', (error as any)?.message || String(error));
+    }
+  }
+  const supaOk = hasSupabase ? await appendJwtSecretHistoryToSupabase(candidates).catch(() => false) : false;
+  return pgOk || supaOk;
 }
 
 export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<string> {
@@ -227,56 +365,67 @@ export async function getOrInitCloudJwtSecret(fallbackSecret: string): Promise<s
 }
 
 export async function loadMasterCheckpoint(): Promise<(CloudCheckpointMeta & { sqlDump: string }) | null> {
-  if (!isCloudSqlConfigured()) return null;
-  try {
-    const rows = await withTransientPgRecovery(() =>
-      pgDb
-        .select()
-        .from(cloudCheckpoints)
-        .where(eq(cloudCheckpoints.id, 'master'))
-        .limit(1)
-    );
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return null;
 
-    const row = rows[0];
-    if (!row || !row.payload) return null;
+  let pgErr: unknown = null;
+  if (hasPg) {
+    try {
+      const rows = await withTransientPgRecovery(() =>
+        pgDb
+          .select()
+          .from(cloudCheckpoints)
+          .where(eq(cloudCheckpoints.id, 'master'))
+          .limit(1)
+      );
 
-    let sqlDump = '';
-    if (row.encoding === 'gzip-base64') {
-      sqlDump = zlib.gunzipSync(Buffer.from(row.payload, 'base64')).toString('utf8');
-    } else {
-      sqlDump = row.payload;
-    }
+      const row = rows[0];
+      if (row?.payload) {
+        let sqlDump = '';
+        if (row.encoding === 'gzip-base64') {
+          sqlDump = zlib.gunzipSync(Buffer.from(row.payload, 'base64')).toString('utf8');
+        } else {
+          sqlDump = row.payload;
+        }
 
-    if (row.checksum) {
-      const actualChecksum = crypto.createHash('sha256').update(sqlDump, 'utf8').digest('hex');
-      if (actualChecksum !== row.checksum) {
+        if (!row.checksum || crypto.createHash('sha256').update(sqlDump, 'utf8').digest('hex') === row.checksum) {
+          return {
+            id: row.id,
+            version: Number(row.version || 1),
+            checksum: row.checksum,
+            encoding: row.encoding,
+            schoolCount: Number(row.schoolCount || 0),
+            nonDefaultSchoolCount: Number(row.nonDefaultSchoolCount || 0),
+            userCount: Number(row.userCount || 0),
+            nonTestUserCount: Number(row.nonTestUserCount || 0),
+            studentCount: Number(row.studentCount || 0),
+            requestCount: Number(row.requestCount || 0),
+            superAdminCustomized: Boolean(row.superAdminCustomized),
+            superAdminConfigUpdatedAt: row.superAdminConfigUpdatedAt || null,
+            hasRealData: Boolean(row.hasRealData),
+            buildId: row.buildId || null,
+            updatedAt: row.updatedAt || null,
+            sqlDump,
+          };
+        }
         console.warn('[Cloud SQL] Checksum mismatch on master checkpoint.');
-        return null;
       }
+    } catch (error) {
+      pgErr = error;
+      console.warn('Failed to load Cloud SQL master checkpoint:', error instanceof Error ? error.message : String(error));
     }
-
-    return {
-      id: row.id,
-      version: Number(row.version || 1),
-      checksum: row.checksum,
-      encoding: row.encoding,
-      schoolCount: Number(row.schoolCount || 0),
-      nonDefaultSchoolCount: Number(row.nonDefaultSchoolCount || 0),
-      userCount: Number(row.userCount || 0),
-      nonTestUserCount: Number(row.nonTestUserCount || 0),
-      studentCount: Number(row.studentCount || 0),
-      requestCount: Number(row.requestCount || 0),
-      superAdminCustomized: Boolean(row.superAdminCustomized),
-      superAdminConfigUpdatedAt: row.superAdminConfigUpdatedAt || null,
-      hasRealData: Boolean(row.hasRealData),
-      buildId: row.buildId || null,
-      updatedAt: row.updatedAt || null,
-      sqlDump,
-    };
-  } catch (error) {
-    console.warn('Failed to load Cloud SQL master checkpoint:', error instanceof Error ? error.message : String(error));
-    throw new Error('Cloud SQL checkpoint load failed.', { cause: error });
   }
+
+  if (hasSupabase) {
+    const supaCp = await loadMasterCheckpointFromSupabase().catch(() => null);
+    if (supaCp) return supaCp;
+  }
+
+  if (pgErr) {
+    throw new Error('Cloud SQL checkpoint load failed.', { cause: pgErr });
+  }
+  return null;
 }
 
 export async function loadNormalizedRelationalState(): Promise<{
@@ -286,53 +435,75 @@ export async function loadNormalizedRelationalState(): Promise<{
   requestRows: Array<Record<string, any>>;
   archiveRows: Array<Record<string, any>>;
 } | null> {
-  if (!isCloudSqlConfigured()) return null;
-  try {
-    const [settingsList, plansList, schoolsList, requestsList, archivesList] = await withTransientPgRecovery(() =>
-      Promise.all([
-        pgDb.select().from(superAdminSettings),
-        pgDb.select().from(subscriptionPlans),
-        pgDb.select().from(schools),
-        pgDb.select().from(schoolRequests),
-        pgDb.select().from(deletedSchoolArchives),
-      ])
-    );
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return null;
 
-    const parsePayload = (raw: string | null | undefined): Record<string, any> | null => {
-      if (!raw) return null;
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    };
+  let pgErr: unknown = null;
+  if (hasPg) {
+    try {
+      const [settingsList, plansList, schoolsList, requestsList, archivesList] = await withTransientPgRecovery(() =>
+        Promise.all([
+          pgDb.select().from(superAdminSettings),
+          pgDb.select().from(subscriptionPlans),
+          pgDb.select().from(schools),
+          pgDb.select().from(schoolRequests),
+          pgDb.select().from(deletedSchoolArchives),
+        ])
+      );
 
-    return {
-      settingsRows: settingsList.map((s) => ({ key: s.key, value: s.value })),
-      planRows: plansList
-        .map((p) => parsePayload(p.payloadJson))
-        .filter((x): x is Record<string, any> => Boolean(x)),
-      schoolRows: schoolsList
-        .map((s) => parsePayload(s.payloadJson))
-        .filter((x): x is Record<string, any> => Boolean(x)),
-      requestRows: requestsList
-        .map((r) => parsePayload(r.payloadJson))
-        .filter((x): x is Record<string, any> => Boolean(x)),
-      archiveRows: archivesList
-        .map((a) => parsePayload(a.snapshotJson))
-        .filter((x): x is Record<string, any> => Boolean(x)),
-    };
-  } catch (error) {
-    console.warn('Failed to read relational Cloud SQL state:', error instanceof Error ? error.message : String(error));
-    throw new Error('Cloud SQL relational read failed.', { cause: error });
+      const parsePayload = (raw: string | null | undefined): Record<string, any> | null => {
+        if (!raw) return null;
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return null;
+        }
+      };
+
+      return {
+        settingsRows: settingsList.map((s) => ({ key: s.key, value: s.value })),
+        planRows: plansList
+          .map((p) => parsePayload(p.payloadJson))
+          .filter((x): x is Record<string, any> => Boolean(x)),
+        schoolRows: schoolsList
+          .map((s) => parsePayload(s.payloadJson))
+          .filter((x): x is Record<string, any> => Boolean(x)),
+        requestRows: requestsList
+          .map((r) => parsePayload(r.payloadJson))
+          .filter((x): x is Record<string, any> => Boolean(x)),
+        archiveRows: archivesList
+          .map((a) => parsePayload(a.snapshotJson))
+          .filter((x): x is Record<string, any> => Boolean(x)),
+      };
+    } catch (error) {
+      pgErr = error;
+      console.warn('Failed to read relational Cloud SQL state:', error instanceof Error ? error.message : String(error));
+    }
   }
+
+  if (hasSupabase) {
+    const supaNorm = await loadNormalizedStateFromSupabase().catch(() => null);
+    if (supaNorm) return supaNorm;
+  }
+
+  if (pgErr) {
+    throw new Error('Cloud SQL relational read failed.', { cause: pgErr });
+  }
+  return null;
 }
 
 export async function saveMasterCheckpointToCloudSql(
   input: SaveMasterCheckpointInput
-): Promise<{ saved: boolean; version: number; skippedReason?: string }> {
-  if (!isCloudSqlConfigured()) {
+): Promise<{ saved: boolean; version: number; skippedReason?: string; supabaseSynced?: boolean }> {
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) {
     return { saved: false, version: 0, skippedReason: 'not_configured' };
+  }
+  if (!hasPg && hasSupabase) {
+    const supaOnly = await syncCheckpointToSupabase(input);
+    return { ...supaOnly, supabaseSynced: supaOnly.saved };
   }
 
   try {
@@ -629,12 +800,132 @@ export async function saveMasterCheckpointToCloudSql(
             await tx.insert(users).values(userValues);
           }
         }
+
+        // Batch sync subscription licenses
+        if (input.normalized.licenseRows) {
+          await tx.delete(subscriptionLicenses);
+          const licMap = new Map<number, any>();
+          const seenKeys = new Set<string>();
+          for (const lic of input.normalized.licenseRows) {
+            const key = String(lic?.license_key || lic?.key || '').trim();
+            if (lic?.id == null || !key || seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            const lid = Number(lic.id);
+            licMap.set(lid, {
+              id: lid,
+              licenseKey: key,
+              clientEmail: lic.client_email ? String(lic.client_email) : null,
+              schoolId: lic.school_id != null ? Number(lic.school_id) : null,
+              plan: lic.plan ? String(lic.plan) : null,
+              status: lic.status ? String(lic.status) : 'active',
+              expiresAt: lic.expires_at ? String(lic.expires_at) : null,
+              payloadJson: JSON.stringify(lic),
+              updatedAt: now,
+            });
+          }
+          const licValues = Array.from(licMap.values());
+          if (licValues.length > 0) {
+            await tx.insert(subscriptionLicenses).values(licValues);
+          }
+        }
+
+        // Batch sync subscription payment transactions
+        if (input.normalized.transactionRows) {
+          await tx.delete(subscriptionTransactions);
+          const txMap = new Map<number, any>();
+          const seenRefs = new Set<string>();
+          for (const tr of input.normalized.transactionRows) {
+            const ref = String(tr?.reference || tr?.transaction_id || (tr?.id != null ? `TX-${tr.id}` : '')).trim();
+            if (tr?.id == null || !ref || seenRefs.has(ref)) continue;
+            seenRefs.add(ref);
+            const tid = Number(tr.id);
+            txMap.set(tid, {
+              id: tid,
+              reference: ref,
+              email: tr.email || tr.demandeur_email ? String(tr.email || tr.demandeur_email) : null,
+              schoolName: tr.school_name || tr.nom_ecole ? String(tr.school_name || tr.nom_ecole) : null,
+              amount: Number(tr.amount ?? tr.montant ?? 0),
+              status: tr.status || tr.statut ? String(tr.status || tr.statut) : 'pending',
+              operator: tr.operator || tr.operateur ? String(tr.operator || tr.operateur) : null,
+              payloadJson: JSON.stringify(tr),
+              updatedAt: now,
+            });
+          }
+          const txValues = Array.from(txMap.values());
+          if (txValues.length > 0) {
+            await tx.insert(subscriptionTransactions).values(txValues);
+          }
+        }
+
+        // Batch sync Super Admin notifications
+        if (input.normalized.notificationRows) {
+          await tx.delete(superAdminNotifications);
+          const notifMap = new Map<number, any>();
+          for (const n of input.normalized.notificationRows) {
+            if (n?.id == null || !n?.titre) continue;
+            const nid = Number(n.id);
+            notifMap.set(nid, {
+              id: nid,
+              type: n.type ? String(n.type) : null,
+              schoolCode: n.school_code ? String(n.school_code) : null,
+              titre: String(n.titre),
+              message: n.message ? String(n.message) : null,
+              lu: Number(n.lu || 0),
+              payloadJson: JSON.stringify(n),
+              createdAt: n.created_at ? new Date(n.created_at) : now,
+            });
+          }
+          const notifValues = Array.from(notifMap.values());
+          if (notifValues.length > 0) {
+            await tx.insert(superAdminNotifications).values(notifValues);
+          }
+        }
+
+        // Batch sync SaaS audit logs (append/upsert without purging history)
+        if (input.normalized.auditRows && input.normalized.auditRows.length > 0) {
+          const auditMap = new Map<number, any>();
+          for (const log of input.normalized.auditRows) {
+            if (log?.id == null || !log?.action) continue;
+            const aid = Number(log.id);
+            auditMap.set(aid, {
+              id: aid,
+              userId: log.user_id != null ? Number(log.user_id) : null,
+              action: String(log.action),
+              details: log.details != null ? (typeof log.details === 'string' ? log.details : JSON.stringify(log.details)) : null,
+              ipAddress: log.ip_address ? String(log.ip_address) : null,
+              createdAt: log.created_at ? new Date(log.created_at) : now,
+            });
+          }
+          const auditValues = Array.from(auditMap.values());
+          if (auditValues.length > 0) {
+            await tx
+              .insert(saasAuditLogs)
+              .values(auditValues)
+              .onConflictDoNothing({ target: saasAuditLogs.id });
+          }
+        }
       }
     }));
 
-    return { saved: true, version: nextVersion };
+    let supabaseSynced = false;
+    if (hasSupabase) {
+      const supaSync = await syncCheckpointToSupabase(input, {
+        precomputedChecksum: checksum,
+        precomputedPayload: compressedPayload,
+        targetVersion: nextVersion,
+      }).catch(() => ({ saved: false }));
+      supabaseSynced = Boolean(supaSync?.saved);
+    }
+
+    return { saved: true, version: nextVersion, supabaseSynced };
   } catch (error) {
     console.warn('Failed to persist checkpoint to Cloud SQL:', error instanceof Error ? error.message : String(error));
+    if (hasSupabase) {
+      const supaFallback = await syncCheckpointToSupabase(input).catch(() => ({ saved: false, version: 0 }));
+      if (supaFallback.saved) {
+        return { saved: true, version: supaFallback.version, supabaseSynced: true };
+      }
+    }
     throw new Error('Cloud SQL persistence write failed.', { cause: error });
   }
 }
@@ -648,28 +939,42 @@ export async function saveSchoolBackupToCloudSql(params: {
   sizeBytes: number;
   payload: string;
 }): Promise<number | null> {
-  if (!isCloudSqlConfigured()) return null;
-  try {
-    const inserted = await withTransientPgRecovery(() =>
-      pgDb
-        .insert(cloudBackupSnapshots)
-        .values({
-          schoolId: params.schoolId,
-          label: params.label,
-          backupType: params.backupType,
-          format: params.format,
-          checksumSha256: params.checksumSha256,
-          sizeBytes: params.sizeBytes,
-          payload: params.payload,
-        })
-        .returning({ id: cloudBackupSnapshots.id })
-    );
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return null;
 
-    return inserted[0]?.id ?? null;
-  } catch (error) {
-    console.warn('Failed to save school backup snapshot to Cloud SQL:', error instanceof Error ? error.message : String(error));
-    throw new Error('Cloud SQL snapshot save failed.', { cause: error });
+  let pgId: number | null = null;
+  if (hasPg) {
+    try {
+      const inserted = await withTransientPgRecovery(() =>
+        pgDb
+          .insert(cloudBackupSnapshots)
+          .values({
+            schoolId: params.schoolId,
+            label: params.label,
+            backupType: params.backupType,
+            format: params.format,
+            checksumSha256: params.checksumSha256,
+            sizeBytes: params.sizeBytes,
+            payload: params.payload,
+          })
+          .returning({ id: cloudBackupSnapshots.id })
+      );
+      pgId = inserted[0]?.id ?? null;
+    } catch (error) {
+      console.warn('Failed to save school backup snapshot to Cloud SQL:', error instanceof Error ? error.message : String(error));
+      if (!hasSupabase) {
+        throw new Error('Cloud SQL snapshot save failed.', { cause: error });
+      }
+    }
   }
+
+  let supaId: number | null = null;
+  if (hasSupabase) {
+    supaId = await saveSchoolBackupToSupabase(params).catch(() => null);
+  }
+
+  return pgId ?? supaId;
 }
 
 export async function loadSchoolBackupFromCloudSql(
@@ -686,117 +991,153 @@ export async function loadSchoolBackupFromCloudSql(
   payload: string;
   createdAt: Date | null;
 } | null> {
-  if (!isCloudSqlConfigured()) return null;
-  try {
-    return await withTransientPgRecovery(async () => {
-      if (checksumSha256) {
-        const exact = await pgDb
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return null;
+
+  if (hasPg) {
+    try {
+      const pgSnap = await withTransientPgRecovery(async () => {
+        if (checksumSha256) {
+          const exact = await pgDb
+            .select()
+            .from(cloudBackupSnapshots)
+            .where(
+              and(
+                eq(cloudBackupSnapshots.schoolId, schoolId),
+                eq(cloudBackupSnapshots.checksumSha256, checksumSha256)
+              )
+            )
+            .orderBy(desc(cloudBackupSnapshots.createdAt))
+            .limit(1);
+          if (exact[0]?.payload) {
+            return exact[0];
+          }
+        }
+
+        const latest = await pgDb
           .select()
           .from(cloudBackupSnapshots)
-          .where(
-            and(
-              eq(cloudBackupSnapshots.schoolId, schoolId),
-              eq(cloudBackupSnapshots.checksumSha256, checksumSha256)
-            )
-          )
+          .where(eq(cloudBackupSnapshots.schoolId, schoolId))
           .orderBy(desc(cloudBackupSnapshots.createdAt))
           .limit(1);
-        if (exact[0]?.payload) {
-          return exact[0];
-        }
-      }
 
-      const latest = await pgDb
-        .select()
-        .from(cloudBackupSnapshots)
-        .where(eq(cloudBackupSnapshots.schoolId, schoolId))
-        .orderBy(desc(cloudBackupSnapshots.createdAt))
-        .limit(1);
-
-      return latest[0] || null;
-    });
-  } catch (error) {
-    console.warn('Failed to load school backup snapshot from Cloud SQL:', error instanceof Error ? error.message : String(error));
-    return null;
+        return latest[0] || null;
+      });
+      if (pgSnap) return pgSnap;
+    } catch (error) {
+      console.warn('Failed to load school backup snapshot from Cloud SQL:', error instanceof Error ? error.message : String(error));
+    }
   }
+
+  if (hasSupabase) {
+    return loadSchoolBackupFromSupabase(schoolId, checksumSha256).catch(() => null);
+  }
+  return null;
 }
 
 export async function listSchoolBackupsFromCloudSql(schoolId: number, limitCount = 20) {
-  if (!isCloudSqlConfigured()) return [];
-  try {
-    return await withTransientPgRecovery(() =>
-      pgDb
-        .select({
-          id: cloudBackupSnapshots.id,
-          schoolId: cloudBackupSnapshots.schoolId,
-          label: cloudBackupSnapshots.label,
-          backupType: cloudBackupSnapshots.backupType,
-          format: cloudBackupSnapshots.format,
-          checksumSha256: cloudBackupSnapshots.checksumSha256,
-          sizeBytes: cloudBackupSnapshots.sizeBytes,
-          createdAt: cloudBackupSnapshots.createdAt,
-        })
-        .from(cloudBackupSnapshots)
-        .where(eq(cloudBackupSnapshots.schoolId, schoolId))
-        .orderBy(desc(cloudBackupSnapshots.createdAt))
-        .limit(limitCount)
-    );
-  } catch (error) {
-    console.warn('Failed to list school backups from Cloud SQL:', error instanceof Error ? error.message : String(error));
-    return [];
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return [];
+
+  if (hasPg) {
+    try {
+      const pgList = await withTransientPgRecovery(() =>
+        pgDb
+          .select({
+            id: cloudBackupSnapshots.id,
+            schoolId: cloudBackupSnapshots.schoolId,
+            label: cloudBackupSnapshots.label,
+            backupType: cloudBackupSnapshots.backupType,
+            format: cloudBackupSnapshots.format,
+            checksumSha256: cloudBackupSnapshots.checksumSha256,
+            sizeBytes: cloudBackupSnapshots.sizeBytes,
+            createdAt: cloudBackupSnapshots.createdAt,
+          })
+          .from(cloudBackupSnapshots)
+          .where(eq(cloudBackupSnapshots.schoolId, schoolId))
+          .orderBy(desc(cloudBackupSnapshots.createdAt))
+          .limit(limitCount)
+      );
+      if (pgList.length > 0 || !hasSupabase) return pgList;
+    } catch (error) {
+      console.warn('Failed to list school backups from Cloud SQL:', error instanceof Error ? error.message : String(error));
+    }
   }
+
+  if (hasSupabase) {
+    return listSchoolBackupsFromSupabase(schoolId, limitCount).catch(() => []);
+  }
+  return [];
 }
 
 export async function upsertSuperAdminSettingsToCloudSql(
   rows: Array<{ key: string; value: string }>
 ): Promise<boolean> {
-  if (!isCloudSqlConfigured()) return false;
-  try {
-    const now = new Date();
-    const dedup = new Map<string, { key: string; value: string; updatedAt: Date }>();
-    for (const r of rows) {
-      if (!r?.key) continue;
-      const k = String(r.key);
-      dedup.set(k, {
-        key: k,
-        value: String(r.value ?? ''),
-        updatedAt: now,
-      });
-    }
-    const values = Array.from(dedup.values());
-    if (values.length === 0) return true;
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return false;
 
-    await withTransientPgRecovery(() =>
-      pgDb
-        .insert(superAdminSettings)
-        .values(values)
-        .onConflictDoUpdate({
-          target: superAdminSettings.key,
-          set: {
-            value: sql`excluded.value`,
-            updatedAt: sql`excluded.updated_at`,
-          },
-        })
-    );
-    return true;
-  } catch (error) {
-    console.warn('[Cloud SQL] Fast super_admin_settings upsert warning:', (error as any)?.message || String(error));
-    return false;
+  let pgOk = false;
+  if (hasPg) {
+    try {
+      const now = new Date();
+      const dedup = new Map<string, { key: string; value: string; updatedAt: Date }>();
+      for (const r of rows) {
+        if (!r?.key) continue;
+        const k = String(r.key);
+        dedup.set(k, {
+          key: k,
+          value: String(r.value ?? ''),
+          updatedAt: now,
+        });
+      }
+      const values = Array.from(dedup.values());
+      if (values.length === 0) return true;
+
+      await withTransientPgRecovery(() =>
+        pgDb
+          .insert(superAdminSettings)
+          .values(values)
+          .onConflictDoUpdate({
+            target: superAdminSettings.key,
+            set: {
+              value: sql`excluded.value`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          })
+      );
+      pgOk = true;
+    } catch (error) {
+      console.warn('[Cloud SQL] Fast super_admin_settings upsert warning:', (error as any)?.message || String(error));
+    }
   }
+
+  const supaOk = hasSupabase ? await upsertSuperAdminSettingsToSupabase(rows).catch(() => false) : false;
+  return pgOk || supaOk;
 }
 
 export async function deleteSuperAdminSettingsFromCloudSql(keys: string[]): Promise<boolean> {
-  if (!isCloudSqlConfigured()) return false;
+  const hasPg = isCloudSqlConfigured();
+  const hasSupabase = isSupabaseConfigured();
+  if (!hasPg && !hasSupabase) return false;
   const cleanKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim()).filter(Boolean)));
   if (cleanKeys.length === 0) return true;
-  try {
-    await withTransientPgRecovery(() =>
-      pgDb.delete(superAdminSettings).where(inArray(superAdminSettings.key, cleanKeys))
-    );
-    return true;
-  } catch (error) {
-    console.warn('[Cloud SQL] Fast super_admin_settings delete warning:', (error as any)?.message || String(error));
-    return false;
+
+  let pgOk = false;
+  if (hasPg) {
+    try {
+      await withTransientPgRecovery(() =>
+        pgDb.delete(superAdminSettings).where(inArray(superAdminSettings.key, cleanKeys))
+      );
+      pgOk = true;
+    } catch (error) {
+      console.warn('[Cloud SQL] Fast super_admin_settings delete warning:', (error as any)?.message || String(error));
+    }
   }
+
+  const supaOk = hasSupabase ? await deleteSuperAdminSettingsFromSupabase(cleanKeys).catch(() => false) : false;
+  return pgOk || supaOk;
 }
 

@@ -83,10 +83,10 @@ export function isTransientPgConnectionError(err: unknown): boolean {
 
 export async function withTransientPgRecovery<T>(
   operation: () => Promise<T>,
-  maxAttempts = 2
+  maxAttempts = 3
 ): Promise<T> {
   let lastError: unknown;
-  const attempts = Math.max(1, Math.min(3, maxAttempts));
+  const attempts = Math.max(1, Math.min(4, maxAttempts));
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       return await operation();
@@ -95,8 +95,8 @@ export async function withTransientPgRecovery<T>(
       if (attempt >= attempts || !isTransientPgConnectionError(err)) {
         throw err;
       }
-      const jitterMs = 500 + Math.floor(Math.random() * 250);
-      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+      const backoffMs = 450 * attempt + Math.floor(Math.random() * 250);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
   throw lastError;

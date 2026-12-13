@@ -317,13 +317,23 @@ export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<
       // 1. Try native backend rolling session refresh first (works for password + Google logins)
       if (currentToken) {
         try {
-          const refreshRes = await fetch('/api/auth/refresh', {
+          let refreshRes = await fetch('/api/auth/refresh', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${currentToken}`,
             },
           });
+          if (refreshRes.status === 503) {
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            refreshRes = await fetch('/api/auth/refresh', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${currentToken}`,
+              },
+            });
+          }
           if (refreshRes.ok) {
             const refreshData = await refreshRes.json().catch(() => null);
             if (refreshData?.success && typeof refreshData?.token === 'string' && refreshData.token.length > 10) {
@@ -333,9 +343,23 @@ export async function trySilentSessionRefresh(forceJwtRefresh = false): Promise<
           } else if (refreshRes.status === 429 || refreshRes.status >= 500) {
             // Transient server/proxy response: do NOT mark credentials as failed
             return null;
+          } else if (refreshRes.status === 401) {
+            const refreshErr = await refreshRes.json().catch(() => null);
+            if (refreshErr?.code === 'SESSION_INACTIVE' || refreshErr?.code === 'SESSION_REVOKED') {
+              window.dispatchEvent(
+                new CustomEvent('megafixa-force-logout', {
+                  detail: {
+                    reason: refreshErr.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked',
+                    message: refreshErr?.error,
+                  },
+                })
+              );
+              lastSessionRefreshFailedAt = Date.now();
+              return null;
+            }
           }
         } catch {
-          // Network hiccup: fall through to Firebase if available, without wiping session
+          // Network hiccup: return cleanly without marking credentials invalid
           return null;
         }
       }
@@ -444,7 +468,21 @@ const executeSingleFetch = async (
     const runNetworkFetch = async () => {
       const hasRecentDomActivity = Date.now() - getLastUserActivityAt() < 90000;
       const applyCommonHeaders = (headers: Headers) => {
-        if (!isPublicApi && token && !headers.has('Authorization') && !headers.has('authorization')) {
+        const existingAuth = (headers.get('Authorization') || headers.get('authorization') || '').trim();
+        const existingTokenPart = existingAuth.toLowerCase().startsWith('bearer ')
+          ? existingAuth.slice(7).trim()
+          : '';
+        const hasValidExistingAuth =
+          Boolean(existingTokenPart) &&
+          existingTokenPart !== 'null' &&
+          existingTokenPart !== 'undefined' &&
+          existingTokenPart.includes('.');
+
+        if (!hasValidExistingAuth && (headers.has('Authorization') || headers.has('authorization'))) {
+          headers.delete('Authorization');
+          headers.delete('authorization');
+        }
+        if (!isPublicApi && token && !hasValidExistingAuth) {
           headers.set('Authorization', `Bearer ${token}`);
         }
         if (!isPublicApi && selectedYearId && !headers.has('X-Academic-Year-ID')) {
@@ -575,10 +613,11 @@ const executeSingleFetch = async (
       const delayMs = retryCount === 0 ? 1200 : 2500;
       await new Promise(resolve => setTimeout(resolve, delayMs));
       return executeSingleFetch(input, init, retryCount + 1);
-    } else if (res.status === 503 && resContentType.includes('application/json') && retryCount < 2) {
+    } else if (res.status === 503 && resContentType.includes('application/json') && retryCount < 3) {
       const err503 = await res.clone().json().catch(() => null);
       if (err503?.code === 'JWT_SYNC_PENDING') {
-        await new Promise(resolve => setTimeout(resolve, retryCount === 0 ? 1000 : 2000));
+        const syncDelays = [800, 1500, 2500];
+        await new Promise(resolve => setTimeout(resolve, syncDelays[retryCount] ?? 2000));
         return executeSingleFetch(input, init, retryCount + 1);
       }
     } else if (!isMutation) {

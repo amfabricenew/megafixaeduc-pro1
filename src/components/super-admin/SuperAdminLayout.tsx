@@ -249,6 +249,7 @@ export default function SuperAdminLayout() {
   const markNotificationsAsRead = async (id?: number) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token || token === 'null' || token === 'undefined') return;
       await apiFetch('/api/super-admin/notifications/mark-read', {
         method: 'POST',
         headers: {
