@@ -73,6 +73,7 @@ export interface SaveMasterCheckpointInput {
   superAdminConfigUpdatedAt: string | null;
   buildId: string;
   allowShrink: boolean;
+  allowConfigShrink?: boolean;
   normalized?: {
     settingsRows: Array<{ key: string; value: string }>;
     planRows: Array<Record<string, any>>;
@@ -87,52 +88,114 @@ export interface SaveMasterCheckpointInput {
   };
 }
 
+function scoreCheckpointMeta(meta: CloudCheckpointMeta): number {
+  return (
+    (meta.hasRealData ? 100000 : 0) +
+    (meta.superAdminCustomized ? 5000 : 0) +
+    Number(meta.nonDefaultSchoolCount || 0) * 500 +
+    Number(meta.nonTestUserCount || 0) * 100 +
+    Number(meta.requestCount || 0) * 50 +
+    Number(meta.studentCount || 0) * 20 +
+    Number(meta.userCount || 0) * 5 +
+    Number(meta.schoolCount || 0) * 5
+  );
+}
+
+function pickAuthoritativeCheckpointMeta<T extends CloudCheckpointMeta>(
+  pgItem: T | null,
+  supaItem: T | null
+): { winner: T | null; source: 'pg' | 'supabase' | null } {
+  if (pgItem && !supaItem) return { winner: pgItem, source: 'pg' };
+  if (supaItem && !pgItem) return { winner: supaItem, source: 'supabase' };
+  if (!pgItem || !supaItem) return { winner: null, source: null };
+
+  if (pgItem.hasRealData !== supaItem.hasRealData) {
+    return pgItem.hasRealData
+      ? { winner: pgItem, source: 'pg' }
+      : { winner: supaItem, source: 'supabase' };
+  }
+
+  if (pgItem.version !== supaItem.version) {
+    const higher = pgItem.version > supaItem.version ? { item: pgItem, src: 'pg' as const } : { item: supaItem, src: 'supabase' as const };
+    const lower = pgItem.version > supaItem.version ? { item: supaItem, src: 'supabase' as const } : { item: pgItem, src: 'pg' as const };
+    // Guard against a fresh/uncustomized store somehow claiming a higher version over a customized richer store
+    if (lower.item.superAdminCustomized && !higher.item.superAdminCustomized) {
+      return { winner: lower.item, source: lower.src };
+    }
+    return { winner: higher.item, source: higher.src };
+  }
+
+  const pgScore = scoreCheckpointMeta(pgItem);
+  const supaScore = scoreCheckpointMeta(supaItem);
+  return supaScore > pgScore
+    ? { winner: supaItem, source: 'supabase' }
+    : { winner: pgItem, source: 'pg' };
+}
+
 export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
   const hasPg = isCloudSqlConfigured();
   const hasSupabase = isSupabaseConfigured();
   if (!hasPg && !hasSupabase) return null;
 
+  let pgMeta: CloudCheckpointMeta | null = null;
   let pgError: unknown = null;
-  if (hasPg) {
-    try {
-      const rows = await withTransientPgRecovery(() =>
-        pgDb
-          .select({
-            id: cloudCheckpoints.id,
-            version: cloudCheckpoints.version,
-            checksum: cloudCheckpoints.checksum,
-            encoding: cloudCheckpoints.encoding,
-            schoolCount: cloudCheckpoints.schoolCount,
-            nonDefaultSchoolCount: cloudCheckpoints.nonDefaultSchoolCount,
-            userCount: cloudCheckpoints.userCount,
-            nonTestUserCount: cloudCheckpoints.nonTestUserCount,
-            studentCount: cloudCheckpoints.studentCount,
-            requestCount: cloudCheckpoints.requestCount,
-            superAdminCustomized: cloudCheckpoints.superAdminCustomized,
-            superAdminConfigUpdatedAt: cloudCheckpoints.superAdminConfigUpdatedAt,
-            hasRealData: cloudCheckpoints.hasRealData,
-            buildId: cloudCheckpoints.buildId,
-            updatedAt: cloudCheckpoints.updatedAt,
-          })
-          .from(cloudCheckpoints)
-          .where(eq(cloudCheckpoints.id, 'master'))
-          .limit(1)
-      );
+  let supaMeta: CloudCheckpointMeta | null = null;
+  let supaError: unknown = null;
 
-      if (rows[0]) return rows[0];
-    } catch (error) {
-      pgError = error;
-      console.warn('Failed to read Cloud SQL checkpoint metadata:', error instanceof Error ? error.message : String(error));
-    }
+  await Promise.all([
+    hasPg
+      ? (async () => {
+          try {
+            const rows = await withTransientPgRecovery(() =>
+              pgDb
+                .select({
+                  id: cloudCheckpoints.id,
+                  version: cloudCheckpoints.version,
+                  checksum: cloudCheckpoints.checksum,
+                  encoding: cloudCheckpoints.encoding,
+                  schoolCount: cloudCheckpoints.schoolCount,
+                  nonDefaultSchoolCount: cloudCheckpoints.nonDefaultSchoolCount,
+                  userCount: cloudCheckpoints.userCount,
+                  nonTestUserCount: cloudCheckpoints.nonTestUserCount,
+                  studentCount: cloudCheckpoints.studentCount,
+                  requestCount: cloudCheckpoints.requestCount,
+                  superAdminCustomized: cloudCheckpoints.superAdminCustomized,
+                  superAdminConfigUpdatedAt: cloudCheckpoints.superAdminConfigUpdatedAt,
+                  hasRealData: cloudCheckpoints.hasRealData,
+                  buildId: cloudCheckpoints.buildId,
+                  updatedAt: cloudCheckpoints.updatedAt,
+                })
+                .from(cloudCheckpoints)
+                .where(eq(cloudCheckpoints.id, 'master'))
+                .limit(1)
+            );
+            pgMeta = rows[0] || null;
+          } catch (error) {
+            pgError = error;
+            console.warn('Failed to read Cloud SQL checkpoint metadata:', error instanceof Error ? error.message : String(error));
+          }
+        })()
+      : Promise.resolve(),
+    hasSupabase
+      ? (async () => {
+          try {
+            supaMeta = await getSupabaseCheckpointMeta();
+          } catch (error) {
+            supaError = error;
+            console.warn('Failed to read Supabase checkpoint metadata:', error instanceof Error ? error.message : String(error));
+          }
+        })()
+      : Promise.resolve(),
+  ]);
+
+  const { winner } = pickAuthoritativeCheckpointMeta(pgMeta, supaMeta);
+  if (winner) return winner;
+
+  if ((hasPg && pgError) && (!hasSupabase || supaError)) {
+    throw new Error('Remote checkpoint metadata query failed.', { cause: pgError || supaError });
   }
-
-  if (hasSupabase) {
-    const supaMeta = await getSupabaseCheckpointMeta().catch(() => null);
-    if (supaMeta) return supaMeta;
-  }
-
-  if (pgError) {
-    throw new Error('Cloud SQL metadata query failed.', { cause: pgError });
+  if (!hasPg && hasSupabase && supaError) {
+    throw new Error('Supabase checkpoint metadata query failed.', { cause: supaError });
   }
   return null;
 }
@@ -369,58 +432,67 @@ export async function loadMasterCheckpoint(): Promise<(CloudCheckpointMeta & { s
   const hasSupabase = isSupabaseConfigured();
   if (!hasPg && !hasSupabase) return null;
 
+  let pgCp: (CloudCheckpointMeta & { sqlDump: string }) | null = null;
+  let supaCp: (CloudCheckpointMeta & { sqlDump: string }) | null = null;
   let pgErr: unknown = null;
-  if (hasPg) {
-    try {
-      const rows = await withTransientPgRecovery(() =>
-        pgDb
-          .select()
-          .from(cloudCheckpoints)
-          .where(eq(cloudCheckpoints.id, 'master'))
-          .limit(1)
-      );
 
-      const row = rows[0];
-      if (row?.payload) {
-        let sqlDump = '';
-        if (row.encoding === 'gzip-base64') {
-          sqlDump = zlib.gunzipSync(Buffer.from(row.payload, 'base64')).toString('utf8');
-        } else {
-          sqlDump = row.payload;
-        }
+  await Promise.all([
+    hasPg
+      ? (async () => {
+          try {
+            const rows = await withTransientPgRecovery(() =>
+              pgDb
+                .select()
+                .from(cloudCheckpoints)
+                .where(eq(cloudCheckpoints.id, 'master'))
+                .limit(1)
+            );
 
-        if (!row.checksum || crypto.createHash('sha256').update(sqlDump, 'utf8').digest('hex') === row.checksum) {
-          return {
-            id: row.id,
-            version: Number(row.version || 1),
-            checksum: row.checksum,
-            encoding: row.encoding,
-            schoolCount: Number(row.schoolCount || 0),
-            nonDefaultSchoolCount: Number(row.nonDefaultSchoolCount || 0),
-            userCount: Number(row.userCount || 0),
-            nonTestUserCount: Number(row.nonTestUserCount || 0),
-            studentCount: Number(row.studentCount || 0),
-            requestCount: Number(row.requestCount || 0),
-            superAdminCustomized: Boolean(row.superAdminCustomized),
-            superAdminConfigUpdatedAt: row.superAdminConfigUpdatedAt || null,
-            hasRealData: Boolean(row.hasRealData),
-            buildId: row.buildId || null,
-            updatedAt: row.updatedAt || null,
-            sqlDump,
-          };
-        }
-        console.warn('[Cloud SQL] Checksum mismatch on master checkpoint.');
-      }
-    } catch (error) {
-      pgErr = error;
-      console.warn('Failed to load Cloud SQL master checkpoint:', error instanceof Error ? error.message : String(error));
-    }
-  }
+            const row = rows[0];
+            if (row?.payload) {
+              const sqlDump =
+                row.encoding === 'gzip-base64'
+                  ? zlib.gunzipSync(Buffer.from(row.payload, 'base64')).toString('utf8')
+                  : row.payload;
 
-  if (hasSupabase) {
-    const supaCp = await loadMasterCheckpointFromSupabase().catch(() => null);
-    if (supaCp) return supaCp;
-  }
+              if (!row.checksum || crypto.createHash('sha256').update(sqlDump, 'utf8').digest('hex') === row.checksum) {
+                pgCp = {
+                  id: row.id,
+                  version: Number(row.version || 1),
+                  checksum: row.checksum,
+                  encoding: row.encoding,
+                  schoolCount: Number(row.schoolCount || 0),
+                  nonDefaultSchoolCount: Number(row.nonDefaultSchoolCount || 0),
+                  userCount: Number(row.userCount || 0),
+                  nonTestUserCount: Number(row.nonTestUserCount || 0),
+                  studentCount: Number(row.studentCount || 0),
+                  requestCount: Number(row.requestCount || 0),
+                  superAdminCustomized: Boolean(row.superAdminCustomized),
+                  superAdminConfigUpdatedAt: row.superAdminConfigUpdatedAt || null,
+                  hasRealData: Boolean(row.hasRealData),
+                  buildId: row.buildId || null,
+                  updatedAt: row.updatedAt || null,
+                  sqlDump,
+                };
+              } else {
+                console.warn('[Cloud SQL] Checksum mismatch on master checkpoint.');
+              }
+            }
+          } catch (error) {
+            pgErr = error;
+            console.warn('Failed to load Cloud SQL master checkpoint:', error instanceof Error ? error.message : String(error));
+          }
+        })()
+      : Promise.resolve(),
+    hasSupabase
+      ? (async () => {
+          supaCp = await loadMasterCheckpointFromSupabase().catch(() => null);
+        })()
+      : Promise.resolve(),
+  ]);
+
+  const { winner } = pickAuthoritativeCheckpointMeta(pgCp, supaCp);
+  if (winner) return winner;
 
   if (pgErr) {
     throw new Error('Cloud SQL checkpoint load failed.', { cause: pgErr });
@@ -439,53 +511,89 @@ export async function loadNormalizedRelationalState(): Promise<{
   const hasSupabase = isSupabaseConfigured();
   if (!hasPg && !hasSupabase) return null;
 
+  type NormState = {
+    settingsRows: Array<{ key: string; value: string }>;
+    planRows: Array<Record<string, any>>;
+    schoolRows: Array<Record<string, any>>;
+    requestRows: Array<Record<string, any>>;
+    archiveRows: Array<Record<string, any>>;
+  };
+
+  let pgNorm: NormState | null = null;
+  let supaNorm: NormState | null = null;
   let pgErr: unknown = null;
-  if (hasPg) {
-    try {
-      const [settingsList, plansList, schoolsList, requestsList, archivesList] = await withTransientPgRecovery(() =>
-        Promise.all([
-          pgDb.select().from(superAdminSettings),
-          pgDb.select().from(subscriptionPlans),
-          pgDb.select().from(schools),
-          pgDb.select().from(schoolRequests),
-          pgDb.select().from(deletedSchoolArchives),
-        ])
-      );
 
-      const parsePayload = (raw: string | null | undefined): Record<string, any> | null => {
-        if (!raw) return null;
-        try {
-          return JSON.parse(raw);
-        } catch {
-          return null;
-        }
-      };
+  await Promise.all([
+    hasPg
+      ? (async () => {
+          try {
+            const [settingsList, plansList, schoolsList, requestsList, archivesList] = await withTransientPgRecovery(() =>
+              Promise.all([
+                pgDb.select().from(superAdminSettings),
+                pgDb.select().from(subscriptionPlans),
+                pgDb.select().from(schools),
+                pgDb.select().from(schoolRequests),
+                pgDb.select().from(deletedSchoolArchives),
+              ])
+            );
 
-      return {
-        settingsRows: settingsList.map((s) => ({ key: s.key, value: s.value })),
-        planRows: plansList
-          .map((p) => parsePayload(p.payloadJson))
-          .filter((x): x is Record<string, any> => Boolean(x)),
-        schoolRows: schoolsList
-          .map((s) => parsePayload(s.payloadJson))
-          .filter((x): x is Record<string, any> => Boolean(x)),
-        requestRows: requestsList
-          .map((r) => parsePayload(r.payloadJson))
-          .filter((x): x is Record<string, any> => Boolean(x)),
-        archiveRows: archivesList
-          .map((a) => parsePayload(a.snapshotJson))
-          .filter((x): x is Record<string, any> => Boolean(x)),
-      };
-    } catch (error) {
-      pgErr = error;
-      console.warn('Failed to read relational Cloud SQL state:', error instanceof Error ? error.message : String(error));
-    }
+            const parsePayload = (raw: string | null | undefined): Record<string, any> | null => {
+              if (!raw) return null;
+              try {
+                return JSON.parse(raw);
+              } catch {
+                return null;
+              }
+            };
+
+            pgNorm = {
+              settingsRows: settingsList.map((s) => ({ key: s.key, value: s.value })),
+              planRows: plansList
+                .map((p) => parsePayload(p.payloadJson))
+                .filter((x): x is Record<string, any> => Boolean(x)),
+              schoolRows: schoolsList
+                .map((s) => parsePayload(s.payloadJson))
+                .filter((x): x is Record<string, any> => Boolean(x)),
+              requestRows: requestsList
+                .map((r) => parsePayload(r.payloadJson))
+                .filter((x): x is Record<string, any> => Boolean(x)),
+              archiveRows: archivesList
+                .map((a) => parsePayload(a.snapshotJson))
+                .filter((x): x is Record<string, any> => Boolean(x)),
+            };
+          } catch (error) {
+            pgErr = error;
+            console.warn('Failed to read relational Cloud SQL state:', error instanceof Error ? error.message : String(error));
+          }
+        })()
+      : Promise.resolve(),
+    hasSupabase
+      ? (async () => {
+          supaNorm = await loadNormalizedStateFromSupabase().catch(() => null);
+        })()
+      : Promise.resolve(),
+  ]);
+
+  const scoreNorm = (n: NormState | null): number => {
+    if (!n) return -1;
+    const isCustomized = n.settingsRows.some(
+      (s) => s.key === 'super_admin_config_customized' && String(s.value).toLowerCase() === 'true'
+    );
+    return (
+      (isCustomized ? 500 : 0) +
+      n.schoolRows.length * 100 +
+      n.requestRows.length * 25 +
+      n.planRows.length * 10 +
+      n.settingsRows.length +
+      n.archiveRows.length * 10
+    );
+  };
+
+  if (pgNorm && supaNorm) {
+    return scoreNorm(supaNorm) > scoreNorm(pgNorm) ? supaNorm : pgNorm;
   }
-
-  if (hasSupabase) {
-    const supaNorm = await loadNormalizedStateFromSupabase().catch(() => null);
-    if (supaNorm) return supaNorm;
-  }
+  if (pgNorm) return pgNorm;
+  if (supaNorm) return supaNorm;
 
   if (pgErr) {
     throw new Error('Cloud SQL relational read failed.', { cause: pgErr });
@@ -507,28 +615,78 @@ export async function saveMasterCheckpointToCloudSql(
   }
 
   try {
-    const existingMeta = await getMasterCheckpointMeta();
-    if (existingMeta && !input.allowShrink) {
-      const wouldShrink =
-        (!input.stats.hasRealData && existingMeta.hasRealData) ||
-        existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
-        existingMeta.schoolCount > input.stats.schoolCount ||
-        existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
-        existingMeta.requestCount > input.stats.requestCount ||
-        (existingMeta.studentCount > input.stats.studentCount && input.stats.studentCount === 0);
+    let pgExistingMeta: CloudCheckpointMeta | null = null;
+    let supaExistingMeta: CloudCheckpointMeta | null = null;
+    await Promise.all([
+      (async () => {
+        try {
+          const rows = await withTransientPgRecovery(() =>
+            pgDb
+              .select({
+                id: cloudCheckpoints.id,
+                version: cloudCheckpoints.version,
+                checksum: cloudCheckpoints.checksum,
+                encoding: cloudCheckpoints.encoding,
+                schoolCount: cloudCheckpoints.schoolCount,
+                nonDefaultSchoolCount: cloudCheckpoints.nonDefaultSchoolCount,
+                userCount: cloudCheckpoints.userCount,
+                nonTestUserCount: cloudCheckpoints.nonTestUserCount,
+                studentCount: cloudCheckpoints.studentCount,
+                requestCount: cloudCheckpoints.requestCount,
+                superAdminCustomized: cloudCheckpoints.superAdminCustomized,
+                superAdminConfigUpdatedAt: cloudCheckpoints.superAdminConfigUpdatedAt,
+                hasRealData: cloudCheckpoints.hasRealData,
+                buildId: cloudCheckpoints.buildId,
+                updatedAt: cloudCheckpoints.updatedAt,
+              })
+              .from(cloudCheckpoints)
+              .where(eq(cloudCheckpoints.id, 'master'))
+              .limit(1)
+          );
+          pgExistingMeta = rows[0] || null;
+        } catch {}
+      })(),
+      hasSupabase
+        ? (async () => {
+            supaExistingMeta = await getSupabaseCheckpointMeta().catch(() => null);
+          })()
+        : Promise.resolve(),
+    ]);
 
-      if (wouldShrink) {
-        return {
-          saved: false,
-          version: existingMeta.version,
-          skippedReason: 'anti_shrink_protection',
-        };
+    const { winner: existingMeta } = pickAuthoritativeCheckpointMeta(pgExistingMeta, supaExistingMeta);
+    const guardMetas = [pgExistingMeta, supaExistingMeta].filter((m): m is CloudCheckpointMeta => Boolean(m));
+    if (guardMetas.length > 0 && !input.allowShrink) {
+      for (const meta of guardMetas) {
+        if (meta.superAdminCustomized && !input.superAdminCustomized) {
+          return {
+            saved: false,
+            version: existingMeta?.version || meta.version,
+            skippedReason: 'anti_super_admin_reset_protection',
+          };
+        }
+        const wouldShrink =
+          (!input.stats.hasRealData && meta.hasRealData) ||
+          meta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
+          meta.schoolCount > input.stats.schoolCount ||
+          meta.nonTestUserCount > input.stats.nonTestUserCount ||
+          meta.userCount > input.stats.userCount ||
+          meta.requestCount > input.stats.requestCount ||
+          meta.studentCount > input.stats.studentCount;
+
+        if (wouldShrink) {
+          return {
+            saved: false,
+            version: existingMeta?.version || meta.version,
+            skippedReason: 'anti_shrink_protection',
+          };
+        }
       }
     }
 
     const checksum = crypto.createHash('sha256').update(input.sqlDump, 'utf8').digest('hex');
     const compressedPayload = zlib.gzipSync(Buffer.from(input.sqlDump, 'utf8')).toString('base64');
-    const nextVersion = existingMeta ? Number(existingMeta.version || 0) + 1 : 1;
+    const maxVersion = Math.max(pgExistingMeta?.version || 0, supaExistingMeta?.version || 0);
+    const nextVersion = maxVersion > 0 ? maxVersion + 1 : 1;
     const now = new Date();
 
     const statsShrank = Boolean(
@@ -536,13 +694,14 @@ export async function saveMasterCheckpointToCloudSql(
         (existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
           existingMeta.schoolCount > input.stats.schoolCount ||
           existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
+          existingMeta.userCount > input.stats.userCount ||
           existingMeta.requestCount > input.stats.requestCount ||
           existingMeta.studentCount > input.stats.studentCount)
     );
 
     await withTransientPgRecovery(() => pgDb.transaction(async (tx) => {
       // Preserve a rolling previous checkpoint whenever data shrinks or during explicit replacement
-      if (existingMeta && (input.allowShrink || statsShrank)) {
+      if (pgExistingMeta && (input.allowShrink || statsShrank)) {
         const prevRows = await tx
           .select()
           .from(cloudCheckpoints)
@@ -621,7 +780,7 @@ export async function saveMasterCheckpointToCloudSql(
         });
 
       if (input.normalized) {
-        // Batch sync Super Admin settings key-value table (never overwrite authoritative JWT secret/history from checkpoints)
+        // Batch sync Super Admin settings key-value table (never delete keys during normal saves)
         if (input.normalized.settingsRows.length > 0) {
           const settingsMap = new Map<string, { key: string; value: string; updatedAt: Date }>();
           for (const s of input.normalized.settingsRows) {
@@ -636,9 +795,9 @@ export async function saveMasterCheckpointToCloudSql(
           }
           const settingsValues = Array.from(settingsMap.values());
           if (settingsValues.length > 0) {
-            if (input.allowShrink || input.superAdminCustomized) {
+            if (input.allowShrink) {
               const keepKeys = Array.from(
-                new Set([...settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history'])
+                new Set([...settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history', 'anti_reset_protection_enabled', 'anti_reset_protection_activated_at'])
               );
               await tx.delete(superAdminSettings).where(notInArray(superAdminSettings.key, keepKeys));
             }
@@ -656,7 +815,7 @@ export async function saveMasterCheckpointToCloudSql(
         }
 
         // Batch sync subscription plans
-        if (input.normalized.planRows.length > 0 || input.allowShrink) {
+        if (input.normalized.planRows.length > 0 || input.allowShrink || input.allowConfigShrink) {
           await tx.delete(subscriptionPlans);
           const planMap = new Map<number, any>();
           for (const p of input.normalized.planRows) {
@@ -802,7 +961,7 @@ export async function saveMasterCheckpointToCloudSql(
         }
 
         // Batch sync subscription licenses
-        if (input.normalized.licenseRows) {
+        if (input.normalized.licenseRows && (input.normalized.licenseRows.length > 0 || input.allowShrink)) {
           await tx.delete(subscriptionLicenses);
           const licMap = new Map<number, any>();
           const seenKeys = new Set<string>();
@@ -830,7 +989,7 @@ export async function saveMasterCheckpointToCloudSql(
         }
 
         // Batch sync subscription payment transactions
-        if (input.normalized.transactionRows) {
+        if (input.normalized.transactionRows && (input.normalized.transactionRows.length > 0 || input.allowShrink)) {
           await tx.delete(subscriptionTransactions);
           const txMap = new Map<number, any>();
           const seenRefs = new Set<string>();
@@ -858,7 +1017,7 @@ export async function saveMasterCheckpointToCloudSql(
         }
 
         // Batch sync Super Admin notifications
-        if (input.normalized.notificationRows) {
+        if (input.normalized.notificationRows && (input.normalized.notificationRows.length > 0 || input.allowShrink)) {
           await tx.delete(superAdminNotifications);
           const notifMap = new Map<number, any>();
           for (const n of input.normalized.notificationRows) {

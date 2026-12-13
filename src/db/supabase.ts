@@ -635,6 +635,8 @@ function buildNormalizedRowsForWrite(
 export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
   if (!isSupabaseConfigured()) return null;
 
+  let queryError: unknown = null;
+
   if (isSupabasePgConfigured()) {
     try {
       await ensureSupabasePgSchema();
@@ -666,6 +668,7 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
         if (rows[0]) return rows[0];
       }
     } catch (err) {
+      queryError = err;
       console.warn('[Supabase PG] Metadata read notice:', (err as any)?.message || String(err));
     }
   }
@@ -681,30 +684,37 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
         .eq('id', 'master')
         .maybeSingle();
       if (error) {
+        queryError = error;
         console.warn('[Supabase REST] Metadata read notice:', error.message);
+      } else if (data) {
+        return {
+          id: data.id,
+          version: Number(data.version || 1),
+          checksum: data.checksum,
+          encoding: data.encoding,
+          schoolCount: Number(data.school_count || 0),
+          nonDefaultSchoolCount: Number(data.non_default_school_count || 0),
+          userCount: Number(data.user_count || 0),
+          nonTestUserCount: Number(data.non_test_user_count || 0),
+          studentCount: Number(data.student_count || 0),
+          requestCount: Number(data.request_count || 0),
+          superAdminCustomized: Boolean(data.super_admin_customized),
+          superAdminConfigUpdatedAt: data.super_admin_config_updated_at || null,
+          hasRealData: Boolean(data.has_real_data),
+          buildId: data.build_id || null,
+          updatedAt: data.updated_at ? new Date(data.updated_at) : null,
+        };
+      } else {
         return null;
       }
-      if (!data) return null;
-      return {
-        id: data.id,
-        version: Number(data.version || 1),
-        checksum: data.checksum,
-        encoding: data.encoding,
-        schoolCount: Number(data.school_count || 0),
-        nonDefaultSchoolCount: Number(data.non_default_school_count || 0),
-        userCount: Number(data.user_count || 0),
-        nonTestUserCount: Number(data.non_test_user_count || 0),
-        studentCount: Number(data.student_count || 0),
-        requestCount: Number(data.request_count || 0),
-        superAdminCustomized: Boolean(data.super_admin_customized),
-        superAdminConfigUpdatedAt: data.super_admin_config_updated_at || null,
-        hasRealData: Boolean(data.has_real_data),
-        buildId: data.build_id || null,
-        updatedAt: data.updated_at ? new Date(data.updated_at) : null,
-      };
     } catch (err) {
+      queryError = err;
       console.warn('[Supabase REST] Metadata error:', (err as any)?.message || String(err));
     }
+  }
+
+  if (queryError) {
+    throw new Error('Supabase metadata query failed.', { cause: queryError });
   }
   return null;
 }
@@ -886,15 +896,30 @@ export async function syncCheckpointToSupabase(
     return { saved: false, version: 0, skippedReason: 'supabase_not_configured' };
   }
 
-  const existingMeta = await getSupabaseCheckpointMeta();
+  let existingMeta: CloudCheckpointMeta | null = null;
+  try {
+    existingMeta = await getSupabaseCheckpointMeta();
+  } catch (metaErr: any) {
+    console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', metaErr?.message || metaErr);
+    return { saved: false, version: 0, skippedReason: 'supabase_meta_unreadable' };
+  }
+
   if (existingMeta && !input.allowShrink) {
+    if (existingMeta.superAdminCustomized && !input.superAdminCustomized) {
+      return {
+        saved: false,
+        version: existingMeta.version,
+        skippedReason: 'anti_super_admin_reset_protection',
+      };
+    }
     const wouldShrink =
       (!input.stats.hasRealData && existingMeta.hasRealData) ||
       existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
       existingMeta.schoolCount > input.stats.schoolCount ||
       existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
+      existingMeta.userCount > input.stats.userCount ||
       existingMeta.requestCount > input.stats.requestCount ||
-      (existingMeta.studentCount > input.stats.studentCount && input.stats.studentCount === 0);
+      existingMeta.studentCount > input.stats.studentCount;
     if (wouldShrink) {
       return {
         saved: false,
@@ -913,6 +938,15 @@ export async function syncCheckpointToSupabase(
   const now = new Date();
   const nowIso = now.toISOString();
   const normalizedData = input.normalized ? buildNormalizedRowsForWrite(input.normalized, now) : null;
+  const statsShrank = Boolean(
+    existingMeta &&
+      (existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
+        existingMeta.schoolCount > input.stats.schoolCount ||
+        existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
+        existingMeta.userCount > input.stats.userCount ||
+        existingMeta.requestCount > input.stats.requestCount ||
+        existingMeta.studentCount > input.stats.studentCount)
+  );
 
   let savedPg = false;
   let savedRest = false;
@@ -924,6 +958,43 @@ export async function syncCheckpointToSupabase(
       if (sdb) {
         await withTransientPgRecovery(() =>
           sdb.transaction(async (tx) => {
+            if (existingMeta && (input.allowShrink || statsShrank)) {
+              const prevRows = await tx
+                .select()
+                .from(schema.cloudCheckpoints)
+                .where(eq(schema.cloudCheckpoints.id, 'master'))
+                .limit(1);
+              if (prevRows[0]) {
+                await tx
+                  .insert(schema.cloudCheckpoints)
+                  .values({
+                    ...prevRows[0],
+                    id: 'previous',
+                    updatedAt: now,
+                  })
+                  .onConflictDoUpdate({
+                    target: schema.cloudCheckpoints.id,
+                    set: {
+                      version: prevRows[0].version,
+                      encoding: prevRows[0].encoding,
+                      checksum: prevRows[0].checksum,
+                      payload: prevRows[0].payload,
+                      schoolCount: prevRows[0].schoolCount,
+                      nonDefaultSchoolCount: prevRows[0].nonDefaultSchoolCount,
+                      userCount: prevRows[0].userCount,
+                      nonTestUserCount: prevRows[0].nonTestUserCount,
+                      studentCount: prevRows[0].studentCount,
+                      requestCount: prevRows[0].requestCount,
+                      superAdminCustomized: prevRows[0].superAdminCustomized,
+                      superAdminConfigUpdatedAt: prevRows[0].superAdminConfigUpdatedAt,
+                      hasRealData: prevRows[0].hasRealData,
+                      buildId: prevRows[0].buildId,
+                      updatedAt: now,
+                    },
+                  });
+              }
+            }
+
             await tx
               .insert(schema.cloudCheckpoints)
               .values({
@@ -967,9 +1038,9 @@ export async function syncCheckpointToSupabase(
 
             if (normalizedData) {
               if (normalizedData.settingsValues.length > 0) {
-                if (input.allowShrink || input.superAdminCustomized) {
+                if (input.allowShrink) {
                   const keepKeys = Array.from(
-                    new Set([...normalizedData.settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history'])
+                    new Set([...normalizedData.settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history', 'anti_reset_protection_enabled', 'anti_reset_protection_activated_at'])
                   );
                   await tx.delete(schema.superAdminSettings).where(notInArray(schema.superAdminSettings.key, keepKeys));
                 }
@@ -982,7 +1053,7 @@ export async function syncCheckpointToSupabase(
                   });
               }
 
-              if (normalizedData.planValues.length > 0 || input.allowShrink) {
+              if (normalizedData.planValues.length > 0 || input.allowShrink || input.allowConfigShrink) {
                 await tx.delete(schema.subscriptionPlans);
                 if (normalizedData.planValues.length > 0) {
                   await tx.insert(schema.subscriptionPlans).values(normalizedData.planValues);

@@ -2497,6 +2497,18 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
       if (remoteMeta) {
         const remoteVersion = Number(remoteMeta.version || 0);
         const currentStatsBefore = getDatabaseStats();
+        const localCfgBefore = getLocalSuperAdminConfigMeta();
+        const localHasMoreRealEntitiesBefore =
+          currentStatsBefore.nonDefaultSchoolCount > Number(remoteMeta.nonDefaultSchoolCount || 0) ||
+          currentStatsBefore.nonTestUserCount > Number(remoteMeta.nonTestUserCount || 0) ||
+          currentStatsBefore.userCount > Number(remoteMeta.userCount || 0) ||
+          currentStatsBefore.requestCount > Number(remoteMeta.requestCount || 0) ||
+          currentStatsBefore.studentCount > Number(remoteMeta.studentCount || 0);
+        const localHasNewerSuperAdminConfigBefore =
+          localCfgBefore.customized &&
+          (!remoteMeta.superAdminCustomized ||
+            (localCfgBefore.updatedAtMs > 0 && localCfgBefore.updatedAtMs > parseIsoMs(remoteMeta.superAdminConfigUpdatedAt)));
+
         const remoteIsNewerVersion = remoteVersion > lastSyncedPgVersion;
         const needsHydrate =
           (!hasCompletedInitialPgHydration &&
@@ -2513,47 +2525,99 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
             // Preserve local JWT secret + history in memory before restore replaces super_admin_settings
             syncRuntimeJwtSecretWithDb(false);
             const currentStats = getDatabaseStats();
-            const avoidOverwritingNewerLocalRealData = !remoteMeta.hasRealData && currentStats.hasRealData && !WAS_LOCAL_CACHE_MISSING_ON_BOOT;
+            const localCfg = getLocalSuperAdminConfigMeta();
+            const localHasMoreRealEntities =
+              currentStats.nonDefaultSchoolCount > Number(remoteCp.nonDefaultSchoolCount || 0) ||
+              currentStats.nonTestUserCount > Number(remoteCp.nonTestUserCount || 0) ||
+              currentStats.userCount > Number(remoteCp.userCount || 0) ||
+              currentStats.requestCount > Number(remoteCp.requestCount || 0) ||
+              currentStats.studentCount > Number(remoteCp.studentCount || 0);
+            const localHasNewerSuperAdminConfig =
+              localCfg.customized &&
+              (!remoteCp.superAdminCustomized ||
+                (localCfg.updatedAtMs > 0 && localCfg.updatedAtMs > parseIsoMs(remoteCp.superAdminConfigUpdatedAt)));
+
+            const avoidOverwritingNewerLocalRealData =
+              !remoteMeta.hasRealData && currentStats.hasRealData && !WAS_LOCAL_CACHE_MISSING_ON_BOOT;
+
+            // Only replace all tables on cold boot when local disk cache was missing/empty and does not hold newer local accounts/settings
             const forceReplaceAll =
               !avoidOverwritingNewerLocalRealData &&
-              (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !currentStats.hasRealData || remoteIsNewerVersion);
+              !localHasMoreRealEntities &&
+              !localHasNewerSuperAdminConfig &&
+              !hasCompletedInitialPgHydration &&
+              (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !currentStats.hasRealData);
 
             const res = executeResilientSqlRestore(remoteCp.sqlDump, {
               forceReplaceAll,
               mergeOnly: !forceReplaceAll,
-              updateExisting: !forceReplaceAll && !avoidOverwritingNewerLocalRealData,
-              replaceConfigTables: Boolean(remoteCp.superAdminCustomized) || forceReplaceAll,
+              updateExisting: !forceReplaceAll && !avoidOverwritingNewerLocalRealData && !localHasMoreRealEntities,
+              replaceConfigTables:
+                (Boolean(remoteCp.superAdminCustomized) && !localHasNewerSuperAdminConfig) || forceReplaceAll,
             });
             console.log(
-              `[Cloud SQL] Hydrated from PostgreSQL v${remoteCp.version} (mode=${forceReplaceAll ? 'authoritative_replace' : 'merge'}, applied=${res.applied}, adapted=${res.adapted}).`
+              `[Cloud SQL] Hydrated from PostgreSQL/Supabase v${remoteCp.version} (mode=${forceReplaceAll ? 'authoritative_replace' : 'lossless_merge'}, applied=${res.applied}, adapted=${res.adapted}).`
             );
 
             // Re-capture any secrets from the restored dump into knownJwtSecrets before canonical sync
             syncRuntimeJwtSecretWithDb(false);
 
-            if (remoteNorm) {
+            if (remoteNorm && !localHasNewerSuperAdminConfig) {
               applyNormalizedStateFromPg(remoteNorm);
             }
-          } else if (remoteNorm) {
+          } else if (remoteNorm && !localHasNewerSuperAdminConfigBefore) {
             applyNormalizedStateFromPg(remoteNorm);
           }
 
           ensureApprovedRequestsHaveSchools();
+          try {
+            db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+            db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+          } catch {}
           await ensureCanonicalJwtSecretReady(true).catch(() => {});
           lastSyncedPgVersion = remoteVersion;
           writeLocalPgSyncVersion(remoteVersion);
-          saveLocalCheckpointSync({ allowShrink: true });
+          saveLocalCheckpointSync({ allowShrink: false });
           bumpServerDataVersion();
+
+          // If local held newer real accounts or customized settings that were merged with remote, push unified state back safely
+          if (localHasMoreRealEntitiesBefore || localHasNewerSuperAdminConfigBefore) {
+            try {
+              const mergedStats = getDatabaseStats();
+              const mergedCfg = getLocalSuperAdminConfigMeta();
+              const resync = await saveMasterCheckpointToCloudSql({
+                sqlDump: generateFullSqlDump(),
+                stats: mergedStats,
+                superAdminCustomized: mergedCfg.customized,
+                superAdminConfigUpdatedAt: mergedCfg.updatedAtIso,
+                buildId: APP_BUILD_ID,
+                allowShrink: false,
+                normalized: buildNormalizedPgPayload(),
+              });
+              if (resync.saved) {
+                lastSyncedPgVersion = resync.version;
+                writeLocalPgSyncVersion(resync.version);
+              }
+            } catch {}
+          }
         } else if (!hasCompletedInitialPgHydration) {
           // Local disk cache already matched remote PG version; keep version marker & JWT secret in sync
+          try {
+            db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+            db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+          } catch {}
           await ensureCanonicalJwtSecretReady(true).catch(() => {});
           lastSyncedPgVersion = Math.max(lastSyncedPgVersion, remoteVersion);
           writeLocalPgSyncVersion(lastSyncedPgVersion);
         }
       } else if (!hasCompletedInitialPgHydration) {
-        // First initialization of Cloud SQL: seed PostgreSQL from current database state
+        // First initialization of Cloud SQL / Supabase: seed safely with allowShrink=false so existing remote data can never be overwritten
         await ensureCanonicalJwtSecretReady().catch(() => {});
         syncRuntimeJwtSecretWithDb(true);
+        try {
+          db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+          db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+        } catch {}
         const sqlDump = generateFullSqlDump();
         const stats = getDatabaseStats();
         const cfgMeta = getLocalSuperAdminConfigMeta();
@@ -2563,13 +2627,13 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
           superAdminCustomized: cfgMeta.customized,
           superAdminConfigUpdatedAt: cfgMeta.updatedAtIso,
           buildId: APP_BUILD_ID,
-          allowShrink: true,
+          allowShrink: false,
           normalized: buildNormalizedPgPayload(),
         });
         if (pgSave.saved) {
           lastSyncedPgVersion = pgSave.version;
           writeLocalPgSyncVersion(pgSave.version);
-          console.log(`[Cloud SQL] Initial PostgreSQL state seeded (v${pgSave.version}, schools=${stats.schoolCount}, users=${stats.userCount}).`);
+          console.log(`[Cloud SQL] Initial remote state seeded (v${pgSave.version}, schools=${stats.schoolCount}, users=${stats.userCount}).`);
         }
       }
 
@@ -2680,15 +2744,26 @@ async function restoreFromCheckpoint() {
 
 function wouldShrinkExistingStats(
   current: DatabaseStats,
-  existing: { schoolCount: number; nonDefaultSchoolCount: number; nonTestUserCount: number; studentCount?: number; requestCount?: number; hasRealData: boolean }
+  existing: {
+    schoolCount: number;
+    nonDefaultSchoolCount: number;
+    userCount?: number;
+    nonTestUserCount: number;
+    studentCount?: number;
+    requestCount?: number;
+    superAdminCustomized?: boolean;
+    hasRealData: boolean;
+  }
 ): boolean {
   if (isWithinExplicitDeletionWindow()) return false;
   if (!current.hasRealData && existing.hasRealData) return true;
+  if (existing.superAdminCustomized && !current.superAdminCustomized) return true;
   if (existing.nonDefaultSchoolCount > current.nonDefaultSchoolCount) return true;
   if (existing.schoolCount > current.schoolCount) return true;
   if (existing.nonTestUserCount > current.nonTestUserCount) return true;
+  if (typeof existing.userCount === 'number' && existing.userCount > current.userCount) return true;
   if (typeof existing.requestCount === 'number' && existing.requestCount > current.requestCount) return true;
-  if (typeof existing.studentCount === 'number' && existing.studentCount > current.studentCount && current.studentCount === 0) return true;
+  if (typeof existing.studentCount === 'number' && existing.studentCount > current.studentCount) return true;
   return false;
 }
 
@@ -2719,12 +2794,14 @@ function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boole
       try {
         const prevVault = JSON.parse(fs.readFileSync(SCHOOL_VAULT_PATH, 'utf8')) as SchoolAccountsVault;
         const prevReqCount = prevVault.request_count ?? (Array.isArray(prevVault.tables?.school_creation_requests) ? prevVault.tables.school_creation_requests.length : 0);
+        const prevMeta = extractVaultSuperAdminConfigMeta(prevVault);
         if (wouldShrinkExistingStats(stats, {
           schoolCount: prevVault.school_count || 0,
           nonDefaultSchoolCount: prevVault.non_default_school_count || 0,
           nonTestUserCount: prevVault.non_test_user_count || 0,
           requestCount: prevReqCount,
-          hasRealData: (prevVault.non_default_school_count || 0) > 0 || (prevVault.non_test_user_count || 0) > 0 || prevReqCount > 0
+          superAdminCustomized: prevMeta.customized,
+          hasRealData: (prevVault.non_default_school_count || 0) > 0 || (prevVault.non_test_user_count || 0) > 0 || prevReqCount > 0 || prevMeta.customized
         })) {
           writeVault = false;
         }
@@ -2746,23 +2823,22 @@ function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boole
 let activeCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointAllowShrink = false;
+let queuedCheckpointAllowConfigShrink = false;
 let queuedCheckpointReason = 'coalesced';
 let lastSavedCheckpointDataVersion = -1;
 
 async function saveCheckpoint(
   reason = 'manual',
-  options: { allowShrink?: boolean } = {}
+  options: { allowShrink?: boolean; allowConfigShrink?: boolean } = {}
 ): Promise<boolean> {
-  const isPostHydrationMutation =
-    hasCompletedInitialPgHydration &&
-    !reason.startsWith('startup') &&
-    reason !== 'periodic' &&
-    !reason.startsWith('shutdown:');
+  // Never disable anti-shrink automatically on generic mutations; only explicit deletion routes/windows may shrink entity counts.
   const effectiveAllowShrink =
-    Boolean(options.allowShrink) || isWithinExplicitDeletionWindow() || isPostHydrationMutation;
+    Boolean(options.allowShrink) || isWithinExplicitDeletionWindow();
+  const effectiveAllowConfigShrink = Boolean(options.allowConfigShrink) || effectiveAllowShrink;
 
   if (activeCheckpointPromise) {
     queuedCheckpointAllowShrink = queuedCheckpointAllowShrink || effectiveAllowShrink;
+    queuedCheckpointAllowConfigShrink = queuedCheckpointAllowConfigShrink || effectiveAllowConfigShrink;
     queuedCheckpointReason = reason;
     if (!queuedCheckpointPromise) {
       queuedCheckpointPromise = (async () => {
@@ -2771,9 +2847,14 @@ async function saveCheckpoint(
         } catch {}
         const nextReason = queuedCheckpointReason;
         const nextAllowShrink = queuedCheckpointAllowShrink;
+        const nextAllowConfigShrink = queuedCheckpointAllowConfigShrink;
         queuedCheckpointAllowShrink = false;
+        queuedCheckpointAllowConfigShrink = false;
         queuedCheckpointPromise = null;
-        return saveCheckpoint(nextReason, { allowShrink: nextAllowShrink });
+        return saveCheckpoint(nextReason, {
+          allowShrink: nextAllowShrink,
+          allowConfigShrink: nextAllowConfigShrink,
+        });
       })();
     }
     return queuedCheckpointPromise;
@@ -2833,6 +2914,7 @@ async function saveCheckpoint(
           superAdminConfigUpdatedAt: cfgMeta.updatedAtIso,
           buildId: APP_BUILD_ID,
           allowShrink: effectiveAllowShrink,
+          allowConfigShrink: effectiveAllowConfigShrink,
           normalized: buildNormalizedPgPayload(),
         });
         sqlDump = null;
@@ -2868,7 +2950,7 @@ function scheduleCheckpoint(reason = 'mutation', delayMs = 300) {
   if (checkpointTimer) clearTimeout(checkpointTimer);
   checkpointTimer = setTimeout(() => {
     checkpointTimer = null;
-    saveCheckpoint(reason, { allowShrink: true }).catch(() => {});
+    saveCheckpoint(reason, { allowShrink: false }).catch(() => {});
   }, delayMs);
 }
 
@@ -5376,8 +5458,17 @@ try {
   fs.writeFileSync(LAST_BUILD_FILE, APP_BUILD_ID, 'utf8');
 } catch (e) {}
 
-// Reset database if requested (only when RESET_DB=true explicitly in env; always takes a pre_reset backup first)
-const RESET_DB = process.env.RESET_DB === 'true';
+// Block destructive RESET_DB whenever remote databases (PostgreSQL / Supabase) or real user/school data exist,
+// unless an explicit dual confirmation env var is intentionally set.
+const RESET_DB_REQUESTED = process.env.RESET_DB === 'true';
+const ALLOW_DESTRUCTIVE_RESET = process.env.ALLOW_DESTRUCTIVE_RESET === 'I_UNDERSTAND_THIS_WIPES_ALL_DATA';
+const RESET_DB =
+  RESET_DB_REQUESTED &&
+  ALLOW_DESTRUCTIVE_RESET &&
+  !isRemoteDatabaseConfigured();
+if (RESET_DB_REQUESTED && !RESET_DB) {
+  console.warn('[Anti-Reset] RESET_DB=true ignoré : les données enregistrées et comptes existants sont protégés contre la remise à zéro.');
+}
 if (RESET_DB) {
   createSafetyBackup('pre_reset');
   markExplicitDeletion();
@@ -5655,35 +5746,44 @@ try {
   console.error("Seed test accounts error:", e);
 }
 
-// Seed default super_admin_settings ONLY after restoreFromCheckpoint() using INSERT OR IGNORE
+// Seed default super_admin_settings ONLY once on fresh uninitialized setup (never re-insert cleared keys or overwrite customized settings)
 try {
-  const seedSettings = [
-    { key: 'app_name', value: 'MégafixaEduc Pro' },
-    { key: 'default_currency', value: 'FCFA' },
-    { key: 'stripe_enabled', value: 'false' },
-    { key: 'paypal_enabled', value: 'false' },
-    { key: 'fedapay_enabled', value: 'false' },
-    { key: 'mobile_money_enabled', value: 'false' },
-    { key: 'mm_phone', value: '+228 90 00 00 00' },
-    { key: 'mm_name', value: 'MEGAPFIXA SARL' },
-    { key: 'mm_instructions', value: 'Veuillez effectuer le transfert sur le numéro ci-dessous et envoyer la preuve par WhatsApp.' },
-    { key: 'default_country', value: 'Bénin' },
-    { key: 'support_email', value: 'contact@megafixa.com' },
-    { key: 'support_phone', value: '(+229) 0161107918' },
-    { key: 'support_whatsapp', value: '+2290161107918' },
-    { key: 'support_delai_validation', value: '24H' },
-    { key: 'smtp_host', value: 'smtp-relay.brevo.com' },
-    { key: 'smtp_port', value: '587' },
-    { key: 'smtp_secure', value: 'false' },
-    { key: 'smtp_user', value: process.env.SMTP_USER || '' },
-    { key: 'smtp_pass', value: process.env.SMTP_PASS || '' },
-    { key: 'email_from', value: process.env.EMAIL_FROM || '' },
-    { key: 'email_provider', value: process.env.BREVO_API_KEY ? 'brevo_api' : 'smtp' }
-  ];
-  const insertIgnoreSetting = db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES (?, ?)");
-  for (const s of seedSettings) {
-    try { insertIgnoreSetting.run(s.key, s.value); } catch {}
+  const settingsSeededFlag = (db.prepare("SELECT value FROM super_admin_settings WHERE key = 'saas_settings_initial_seeded'").get() as any)?.value
+    || (db.prepare("SELECT value FROM saas_settings WHERE key = 'saas_settings_initial_seeded'").get() as any)?.value;
+  const superCustFlag = (db.prepare("SELECT value FROM super_admin_settings WHERE key = 'super_admin_config_customized'").get() as any)?.value;
+  if (settingsSeededFlag !== 'true' && superCustFlag !== 'true') {
+    const seedSettings = [
+      { key: 'app_name', value: 'MégafixaEduc Pro' },
+      { key: 'default_currency', value: 'FCFA' },
+      { key: 'stripe_enabled', value: 'false' },
+      { key: 'paypal_enabled', value: 'false' },
+      { key: 'fedapay_enabled', value: 'false' },
+      { key: 'mobile_money_enabled', value: 'false' },
+      { key: 'mm_phone', value: '+228 90 00 00 00' },
+      { key: 'mm_name', value: 'MEGAPFIXA SARL' },
+      { key: 'mm_instructions', value: 'Veuillez effectuer le transfert sur le numéro ci-dessous et envoyer la preuve par WhatsApp.' },
+      { key: 'default_country', value: 'Bénin' },
+      { key: 'support_email', value: 'contact@megafixa.com' },
+      { key: 'support_phone', value: '(+229) 0161107918' },
+      { key: 'support_whatsapp', value: '+2290161107918' },
+      { key: 'support_delai_validation', value: '24H' },
+      { key: 'smtp_host', value: 'smtp-relay.brevo.com' },
+      { key: 'smtp_port', value: '587' },
+      { key: 'smtp_secure', value: 'false' },
+      { key: 'smtp_user', value: process.env.SMTP_USER || '' },
+      { key: 'smtp_pass', value: process.env.SMTP_PASS || '' },
+      { key: 'email_from', value: process.env.EMAIL_FROM || '' },
+      { key: 'email_provider', value: process.env.BREVO_API_KEY ? 'brevo_api' : 'smtp' }
+    ];
+    const insertIgnoreSetting = db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES (?, ?)");
+    for (const s of seedSettings) {
+      try { insertIgnoreSetting.run(s.key, s.value); } catch {}
+    }
   }
+  try {
+    db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+    db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
+  } catch {}
 } catch (e) {
   console.warn("Post-restore seedSettings notice:", e);
 }
@@ -5745,8 +5845,11 @@ try {
 // One-time idempotent migration: transition untouched legacy default brand colors (#10b981 / #059669)
 // to the official app logo initial color (#013efb), without ever overwriting customized school themes.
 try {
-  const migratedLogoColors = db.prepare("SELECT value FROM saas_settings WHERE key = 'logo_colors_v1_migrated'").get() as any;
-  if (!migratedLogoColors) {
+  const migratedLogoColors =
+    (db.prepare("SELECT value FROM saas_settings WHERE key = 'logo_colors_v1_migrated'").get() as any)?.value ||
+    (db.prepare("SELECT value FROM super_admin_settings WHERE key = 'logo_colors_v1_migrated'").get() as any)?.value;
+  const isCustomConfig = (db.prepare("SELECT value FROM super_admin_settings WHERE key = 'super_admin_config_customized'").get() as any)?.value === 'true';
+  if (!migratedLogoColors && !isCustomConfig) {
     db.prepare(`
       UPDATE school_info
       SET couleur_primaire = '#013efb'
@@ -5772,6 +5875,7 @@ try {
     `).run();
 
     db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('logo_colors_v1_migrated', 'true')").run();
+    db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('logo_colors_v1_migrated', 'true')").run();
     console.log("Migrated untouched default brand colors to official logo color (#013efb).");
   }
 } catch (e) {
@@ -6853,6 +6957,7 @@ interface SendEmailResult {
   isCustom?: boolean;
   providerUsed?: string;
   fromUsed?: string;
+  messageId?: string;
   error?: string;
 }
 
@@ -7305,6 +7410,110 @@ function formatBrevoApiError(
   return rawMsg || `Erreur API Brevo ${channel.toUpperCase()} (HTTP ${status})`;
 }
 
+async function getBrevoIpv4Json(
+  endpointPath: string,
+  apiKey: string,
+  timeoutMs = 8000
+): Promise<{ ok: boolean; status: number; data: any }> {
+  return await new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: 'api.brevo.com',
+        port: 443,
+        path: endpointPath,
+        method: 'GET',
+        family: 4,
+        headers: {
+          'api-key': apiKey,
+          'Accept': 'application/json',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { raw += chunk; });
+        res.on('end', () => {
+          let data: any = {};
+          try {
+            data = raw ? JSON.parse(raw) : {};
+          } catch {
+            data = { message: raw };
+          }
+          const status = res.statusCode || 500;
+          resolve({ ok: status >= 200 && status < 300, status, data });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error(`Délai d'attente dépassé (${timeoutMs} ms)`));
+    });
+    req.on('error', (err) => reject(err));
+    req.end();
+  });
+}
+
+const brevoSendersCache = new Map<
+  string,
+  { fetchedAt: number; activeSenders: Array<{ email: string; name: string }>; verifiedDomains: string[] }
+>();
+
+async function resolveBrevoValidatedSenders(
+  apiKey: string,
+  options: { skipCache?: boolean } = {}
+): Promise<{
+  checked: boolean;
+  activeSenders: Array<{ email: string; name: string }>;
+  verifiedDomains: string[];
+}> {
+  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+  const cached = brevoSendersCache.get(keyHash);
+  if (!options.skipCache && cached && Date.now() - cached.fetchedAt < 30000) {
+    return { checked: true, activeSenders: cached.activeSenders, verifiedDomains: cached.verifiedDomains };
+  }
+  try {
+    const [sendersRes, domainsRes] = await Promise.all([
+      getBrevoIpv4Json('/v3/senders', apiKey, 6000),
+      getBrevoIpv4Json('/v3/senders/domains', apiKey, 6000).catch(() => ({ ok: false, status: 500, data: {} })),
+    ]);
+    if (!sendersRes.ok) {
+      return { checked: false, activeSenders: [], verifiedDomains: [] };
+    }
+    const rawSenders = Array.isArray(sendersRes.data?.senders) ? sendersRes.data.senders : [];
+    const activeSenders = rawSenders
+      .filter((s: any) => s && s.active !== false && typeof s.email === 'string' && s.email.includes('@'))
+      .map((s: any) => ({
+        email: String(s.email).trim(),
+        name: String(s.name || 'MégafixaEduc Pro').trim(),
+      }));
+    const rawDomains = Array.isArray(domainsRes.data?.domains) ? domainsRes.data.domains : [];
+    const verifiedDomains = rawDomains
+      .filter((d: any) => d && (d.verified === true || d.authenticated === true) && typeof d.domain_name === 'string')
+      .map((d: any) => String(d.domain_name).trim().toLowerCase());
+
+    brevoSendersCache.set(keyHash, {
+      fetchedAt: Date.now(),
+      activeSenders,
+      verifiedDomains,
+    });
+    return { checked: true, activeSenders, verifiedDomains };
+  } catch {
+    return { checked: false, activeSenders: [], verifiedDomains: [] };
+  }
+}
+
+function isBrevoSenderAuthorized(
+  senderEmail: string,
+  activeSenders: Array<{ email: string; name: string }>,
+  verifiedDomains: string[]
+): boolean {
+  const clean = (senderEmail || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@')) return false;
+  if (activeSenders.some((s) => s.email.toLowerCase() === clean)) return true;
+  const domain = clean.split('@')[1] || '';
+  return Boolean(domain && verifiedDomains.includes(domain));
+}
+
 async function sendViaBrevoHttpApi(
   cfg: Awaited<ReturnType<typeof getSmtpConfig>>,
   recipientArray: string[],
@@ -7312,13 +7521,57 @@ async function sendViaBrevoHttpApi(
   subject: string,
   text: string,
   formattedHtml: string,
-  attachments?: SendEmailOptions['attachments']
+  attachments?: SendEmailOptions['attachments'],
+  isExplicitTestMode = false
 ): Promise<SendEmailResult> {
   if (!cfg.brevoApiKey) {
     return { success: false, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', error: "Clé API Brevo manquante (ex: xkeysib-...)." };
   }
 
-  const senderObj = parseEmailSender(cfg.from, cfg.user);
+  let senderObj = parseEmailSender(cfg.from, cfg.user);
+  let replyToObj: { name: string; email: string } | undefined;
+
+  const senderCheck = await resolveBrevoValidatedSenders(cfg.brevoApiKey, { skipCache: isExplicitTestMode });
+  if (senderCheck.checked) {
+    const authorized = isBrevoSenderAuthorized(
+      senderObj.email,
+      senderCheck.activeSenders,
+      senderCheck.verifiedDomains
+    );
+    if (!authorized) {
+      if (isExplicitTestMode) {
+        const validatedList = senderCheck.activeSenders.map((s) => s.email).join(', ');
+        const suggestion = senderCheck.activeSenders[0]?.email
+          ? ` Adresse(s) validée(s) sur votre compte Brevo : ${validatedList}. Utilisez "${senderCheck.activeSenders[0].email}" comme Email d'expédition (From), ou validez "${senderObj.email}" dans Brevo → Expéditeurs & IP.`
+          : ` Validez "${senderObj.email}" dans Brevo → Expéditeurs & IP avant d'envoyer.`;
+        const errMsg = `Expéditeur "${senderObj.email}" non validé dans Brevo : Brevo accepte la requête puis bloque la livraison.${suggestion}`;
+        console.warn(`[BREVO SENDER REJECTED IN PREFLIGHT] ${errMsg}`);
+        return {
+          success: false,
+          simulated: false,
+          isCustom: cfg.isCustom,
+          providerUsed: 'brevo_api',
+          fromUsed: senderObj.email,
+          error: errMsg,
+        };
+      }
+      if (senderCheck.activeSenders.length > 0) {
+        const originalEmail = senderObj.email;
+        const fallbackSender = senderCheck.activeSenders[0];
+        if (originalEmail && originalEmail.includes('@') && !originalEmail.endsWith('@megafixaeduc.com')) {
+          replyToObj = { name: senderObj.name || 'Support', email: originalEmail };
+        }
+        senderObj = {
+          name: senderObj.name || fallbackSender.name || 'MégafixaEduc Pro',
+          email: fallbackSender.email,
+        };
+        console.warn(
+          `[BREVO SENDER AUTO-ALIGN] "${originalEmail}" non validé dans Brevo -> utilisation de l'expéditeur validé "${fallbackSender.email}".`
+        );
+      }
+    }
+  }
+
   const brevoPayload: any = {
     sender: senderObj,
     to: recipientArray.map(email => ({ email })),
@@ -7326,6 +7579,9 @@ async function sendViaBrevoHttpApi(
     htmlContent: formattedHtml,
     textContent: text
   };
+  if (replyToObj) {
+    brevoPayload.replyTo = replyToObj;
+  }
 
   if (attachments && attachments.length > 0) {
     brevoPayload.attachment = attachments.map(att => ({
@@ -7340,8 +7596,38 @@ async function sendViaBrevoHttpApi(
     const brevoRes = await postBrevoJsonIpv4('/v3/smtp/email', cfg.brevoApiKey, brevoPayload, 15000);
 
     if (brevoRes.ok) {
-      console.log(`[BREVO EMAIL SUCCESS] Sent to ${recipientStr} (MessageId: ${brevoRes.data?.messageId || 'ok'}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
-      return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email };
+      const messageId = brevoRes.data?.messageId ? String(brevoRes.data.messageId) : '';
+      // In explicit test mode, inspect Brevo async delivery events briefly to catch immediate sender/domain/bounce rejections
+      if (isExplicitTestMode && messageId) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const evRes = await getBrevoIpv4Json(
+            `/v3/smtp/statistics/events?messageId=${encodeURIComponent(messageId)}&limit=10`,
+            cfg.brevoApiKey,
+            6000
+          );
+          const events = evRes.ok && Array.isArray(evRes.data?.events) ? evRes.data.events : [];
+          const failureEvent = events.find((e: any) =>
+            ['error', 'blocked', 'hard_bounce', 'soft_bounce', 'invalid_email'].includes(String(e?.event || '').toLowerCase())
+          );
+          if (failureEvent) {
+            const errMsg = `Brevo a accepté puis rejeté l'envoi (${failureEvent.event}) : ${failureEvent.reason || 'Vérifiez l’expéditeur et le destinataire dans Brevo.'}`;
+            console.warn(`[BREVO TEST ASYNC REJECT] ${errMsg}`);
+            return {
+              success: false,
+              simulated: false,
+              isCustom: cfg.isCustom,
+              providerUsed: 'brevo_api',
+              fromUsed: senderObj.email,
+              messageId,
+              error: errMsg,
+            };
+          }
+        } catch {}
+      }
+
+      console.log(`[BREVO EMAIL SUCCESS] Sent to ${recipientStr} (MessageId: ${messageId || 'ok'}, From: ${senderObj.email}) [Mode: ${cfg.isCustom ? 'Custom' : 'Platform'}]`);
+      return { success: true, simulated: false, isCustom: cfg.isCustom, providerUsed: 'brevo_api', fromUsed: senderObj.email, messageId: messageId || undefined };
     } else {
       const errMsg = formatBrevoApiError(brevoRes.status, brevoRes.data, cfg.brevoApiKey, 'email', senderObj.email);
       console.warn(`[BREVO EMAIL] ${errMsg}`);
@@ -7471,7 +7757,7 @@ async function sendMailWithFallback(options: SendEmailOptions): Promise<SendEmai
 
     // Option A2: Brevo Transactional Email HTTP API v3 (HTTPS port 443)
     if (cfg.provider === 'brevo_api' || cfg.host === 'api.brevo.com') {
-      const brevoRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments);
+      const brevoRes = await sendViaBrevoHttpApi(cfg, recipientArray, recipientStr, subject, text, formattedHtml, attachments, isExplicitTestMode);
       if (brevoRes.success || isExplicitTestMode) return brevoRes;
       if (cfg.resendApiKey) {
         console.log(`[BREVO->RESEND API FALLBACK] Retrying email delivery via Resend HTTP API (HTTPS 443)...`);
@@ -7958,13 +8244,15 @@ async function startServer() {
         !skipPaths.some((p) => (p === '/api/auth/google' ? isExactGoogleAuth : url.startsWith(p)));
 
       if (shouldAutoPersist) {
+        const pathOnly = urlLower.split('?')[0];
         const isDeletionRoute =
           req.method === 'DELETE' ||
-          urlLower.includes('/delete') ||
-          urlLower.includes('/reject') ||
-          urlLower.includes('/archive') ||
-          urlLower.includes('/purge') ||
-          urlLower.includes('/reset');
+          pathOnly.includes('/bulk-delete') ||
+          pathOnly.endsWith('/delete') ||
+          pathOnly.includes('/delete/') ||
+          pathOnly.endsWith('/reject') ||
+          pathOnly.includes('/purge') ||
+          pathOnly.endsWith('/reset-db');
 
         if (isDeletionRoute) {
           markExplicitDeletion();
@@ -7987,10 +8275,10 @@ async function startServer() {
           if (isDeletionRoute) {
             markExplicitDeletion();
           }
-          const bgCheckpoint = saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: true }).catch(() => false);
+          const bgCheckpoint = saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: isDeletionRoute }).catch(() => false);
           await Promise.race([
             bgCheckpoint,
-            new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+            new Promise<void>((resolve) => setTimeout(resolve, 8000)),
           ]);
         };
 
@@ -8028,7 +8316,7 @@ async function startServer() {
         res.on('finish', () => {
           if (res.statusCode >= 200 && res.statusCode < 400 && !req._checkpointSaved && !res.__persistedBeforeSend) {
             bumpServerDataVersion();
-            saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: true }).catch(() => {});
+            saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: isDeletionRoute }).catch(() => {});
           }
         });
       }
@@ -8487,6 +8775,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           : "SQLite locale",
       cloudSqlVersion: lastSyncedPgVersion,
       hydrated: hasCompletedInitialPgHydration,
+      antiResetProtectionActive: true,
       maintenance_mode: isMaintenanceModeActive(),
       buildId: APP_BUILD_ID,
       dataVersion: String(serverDataVersion),
@@ -23996,8 +24285,8 @@ function executeYearTransition(
         });
         if (userRowModified) {
           await Promise.race([
-            saveCheckpoint('auth:google_link_login', { allowShrink: true }).catch(() => false),
-            new Promise((resolve) => setTimeout(resolve, 4000)),
+            saveCheckpoint('auth:google_link_login', { allowShrink: false }).catch(() => false),
+            new Promise((resolve) => setTimeout(resolve, 5000)),
           ]);
         }
       }
@@ -24290,8 +24579,8 @@ function executeYearTransition(
       if (!user.google_id || user.approuve === 0) {
         db.prepare("UPDATE utilisateurs SET google_id = COALESCE(google_id, ?), approuve = 1 WHERE id = ?").run(profile.sub, user.id);
         await Promise.race([
-          saveCheckpoint('auth:google_callback_link', { allowShrink: true }).catch(() => false),
-          new Promise((resolve) => setTimeout(resolve, 4000)),
+          saveCheckpoint('auth:google_callback_link', { allowShrink: false }).catch(() => false),
+          new Promise((resolve) => setTimeout(resolve, 5000)),
         ]);
       }
       logActivity(user.id, 'LOGIN_GOOGLE', 'USER', user.id, { email: user.email }, user.school_id);
@@ -24558,8 +24847,8 @@ function executeYearTransition(
 
     if (loginUserMutated) {
       await Promise.race([
-        saveCheckpoint('auth:login_user_update', { allowShrink: true }).catch(() => false),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
+        saveCheckpoint('auth:login_user_update', { allowShrink: false }).catch(() => false),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
       ]);
     }
     
@@ -26992,8 +27281,8 @@ Cette clé servira lors du premier accès de votre établissement au système po
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('product_config_update', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('product_config_update', { allowShrink: false, allowConfigShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
       res.json({ success: true, message: "Configuration produit publiée avec succès" });
     } catch (err: any) {
@@ -33688,12 +33977,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('plan_create', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('plan_create', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
       const createdPlan = getConfiguredPlansFromDb(false).find((p: any) => Number(p.id) === newPlanId) || null;
       res.json({ success: true, id: newPlanId, plan: createdPlan });
@@ -33802,12 +34091,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('plan_update', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('plan_update', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
       const updatedPlan = getConfiguredPlansFromDb(false).find((p: any) => Number(p.id) === targetId) || null;
       res.json({ success: true, id: targetId, plan: updatedPlan });
@@ -33832,19 +34121,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
         db.prepare("INSERT OR REPLACE INTO saas_settings (key, value) VALUES ('plans_initial_seeded', 'true')").run();
         markSuperAdminConfigCustomized();
-        markExplicitDeletion();
       })();
 
       bumpServerDataVersion();
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('plan_delete', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('plan_delete', { allowShrink: false, allowConfigShrink: true }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
       res.json({ success: true });
     } catch (err: any) {
@@ -35153,12 +35441,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('create_school_request', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('create_school_request', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       // Send acknowledgment email via Brevo / SMTP without ever stalling the HTTP response
@@ -35280,12 +35568,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('confirm_payment_school_request', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('confirm_payment_school_request', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       // Notify both school email & promoter personal email of payment confirmation reception
@@ -35710,12 +35998,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (!res.headersSent) {
         res.setHeader('X-App-Data-Version', String(serverDataVersion));
       }
-      saveLocalCheckpointSync({ allowShrink: true });
+      saveLocalCheckpointSync({ allowShrink: false });
       (req as any)._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('complaint_school_request', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('complaint_school_request', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       res.json({ success: true, message: "Votre réclamation a été enregistrée. Le Super Admin en a été notifié." });
@@ -36428,6 +36716,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         primaryDatabase: primaryDb,
         database: dbDescription,
         cloudSqlVersion: lastSyncedPgVersion,
+        antiResetProtectionActive: true,
         localBackupExists,
         vaultExists,
         lastLocalBackupAt,
@@ -36555,7 +36844,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         upsertSuperAdminSettingsToCloudSql([{ key: 'system_backoffice_api_key', value: key }]).catch(() => false),
         new Promise<void>((resolve) => setTimeout(resolve, 2500)),
       ]);
-      saveCheckpoint('init_system_api_key', { allowShrink: true }).catch(() => false);
+      saveCheckpoint('init_system_api_key', { allowShrink: false }).catch(() => false);
     }
     return key;
   };
@@ -36597,7 +36886,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.post("/api/super-admin/settings", authenticateToken, requireSuperAdmin, async (req: any, res: any) => {
     try {
-      const updates = req.body && typeof req.body === 'object' ? req.body : {};
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: "Corps de requête invalide." });
+      }
+      const updates = req.body;
       const clearSecretsInput: string[] = Array.isArray(updates.clear_secrets)
         ? updates.clear_secrets.map((k: any) => String(k || '').trim()).filter((k: string) => SUPER_ADMIN_SECRET_KEY_SET.has(k) && k !== 'system_backoffice_api_key')
         : [];
@@ -36643,6 +36935,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           stmtSuper.run(key, valStr);
           persistedRows.push({ key, value: valStr });
         }
+        stmtSaas.run('anti_reset_protection_enabled', 'true');
+        stmtSuper.run('anti_reset_protection_enabled', 'true');
+        persistedRows.push({ key: 'anti_reset_protection_enabled', value: 'true' });
+
         const updatedIso = markSuperAdminConfigCustomized();
         persistedRows.push({ key: 'super_admin_config_customized', value: 'true' });
         persistedRows.push({ key: 'super_admin_config_updated_at', value: updatedIso });
@@ -36672,7 +36968,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         if (pgSyncOps.length > 0) {
           await Promise.race([
             Promise.all(pgSyncOps),
-            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
           ]);
         }
       }
@@ -36680,8 +36976,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       req._checkpointSaved = true;
       res.__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('super_admin_settings', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('super_admin_settings', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       res.json({ success: true, settings: buildSafeSuperAdminSettingsMap() });
@@ -36758,8 +37054,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       req._checkpointSaved = true;
       res.__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('rotate_api_key', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('rotate_api_key', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       return res.json({
@@ -37330,8 +37626,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('school_messaging_config', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('school_messaging_config', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       res.json({ success: true, message: "Configuration des passerelles enregistrée avec succès." });
@@ -37632,8 +37928,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('super_admin_profile_update', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('super_admin_profile_update', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
       const updatedUser = db.prepare("SELECT id, nom, email, identifiant, telephone, role FROM utilisateurs WHERE id = ?").get(userId);
       res.json({ success: true, user: updatedUser });
@@ -37670,8 +37966,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       req._checkpointSaved = true;
       (res as any).__persistedBeforeSend = true;
       await Promise.race([
-        saveCheckpoint('super_admin_password_change', { allowShrink: true }).catch(() => false),
-        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+        saveCheckpoint('super_admin_password_change', { allowShrink: false }).catch(() => false),
+        new Promise<void>((resolve) => setTimeout(resolve, 8000)),
       ]);
 
       res.json({ success: true });
