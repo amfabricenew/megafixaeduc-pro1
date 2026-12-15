@@ -88,41 +88,17 @@ export function detectTimetableConflicts(slots: TimeSlot[]): {
 }
 
 /**
- * Generates an initial non-colliding default slot for a newly added class
+ * Creates a blank timetable slot without pre-filled default day or hours
  */
-function getSmartInitialSlot(cls: { id: number; nom: string }, existingSlots: TimeSlot[]): TimeSlot {
-  const defaultHours = [
-    { start: '08:00', end: '10:00' },
-    { start: '10:00', end: '12:00' },
-    { start: '15:00', end: '17:00' },
-    { start: '17:00', end: '19:00' }
-  ];
-
-  for (const jour of JOURS_SEMAINE) {
-    for (const h of defaultHours) {
-      const hasConflict = existingSlots.some(s => 
-        s.jour === jour && s.heure_debut < h.end && s.heure_fin > h.start
-      );
-      if (!hasConflict) {
-        return {
-          id: Math.random().toString(36).substring(2, 9),
-          classe_id: cls.id,
-          classe_nom: cls.nom,
-          jour,
-          heure_debut: h.start,
-          heure_fin: h.end
-        };
-      }
-    }
-  }
-
+function createEmptySlot(cls: { id: number; nom: string }): TimeSlot {
   return {
     id: Math.random().toString(36).substring(2, 9),
     classe_id: cls.id,
     classe_nom: cls.nom,
-    jour: 'Lundi',
-    heure_debut: '08:00',
-    heure_fin: '10:00'
+    jour: '',
+    heure_debut: '',
+    heure_fin: '',
+    salle: ''
   };
 }
 
@@ -150,9 +126,22 @@ export default function PublicTeacherForm() {
   // Form data - Step 2: Timetable slots
   const [timetableSlots, setTimetableSlots] = useState<TimeSlot[]>([]);
 
-  // Submission state
+  // Submission & duplicate/resume state
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCheckingDuplicate, setIsCheckingDuplicate] = useState(false);
   const [submissionSuccess, setSubmissionSuccess] = useState<any>(null);
+  const [existingSubmission, setExistingSubmission] = useState<any>(null);
+  const [activeAccessToken, setActiveAccessToken] = useState<string | null>(null);
+  const [confirmedContinueToken, setConfirmedContinueToken] = useState<string | null>(null);
+  const [continuePromptModal, setContinuePromptModal] = useState<{
+    submission: any;
+    source: 'load' | 'step1';
+    exactMatch?: boolean;
+  } | null>(null);
+  const [overwriteConfirmModal, setOverwriteConfirmModal] = useState<{
+    existing: any;
+    exactDuplicate: boolean;
+  } | null>(null);
 
   // Real-time conflict detection across all classes
   const { conflicts, conflictingSlotIds } = useMemo(() => {
@@ -162,6 +151,53 @@ export default function PublicTeacherForm() {
   const isMountedRef = useRef(true);
   const [reloadNonce, setReloadNonce] = useState(0);
 
+  const getCleanToken = useCallback(() => {
+    try {
+      return decodeURIComponent(String(token || '')).trim();
+    } catch {
+      return String(token || '').trim();
+    }
+  }, [token]);
+
+  const hydrateFromSubmission = useCallback((sub: any, availableClassesList: any[] = []) => {
+    if (!sub) return;
+    setNom(String(sub.nom || ''));
+    setPrenom(String(sub.prenom || ''));
+    setEmail(String(sub.email || ''));
+    setTelephone(String(sub.telephone || ''));
+    setMatierePrincipale(String(sub.matiere_principale || ''));
+    setMatiereSecondaire(String(sub.matiere_secondaire || ''));
+
+    const rawClasses = Array.isArray(sub.classes_tenues) ? sub.classes_tenues : [];
+    const hydratedClasses = rawClasses
+      .map((c: any) => {
+        const cid = Number(c?.id ?? c?.classe_id);
+        const matched = availableClassesList.find((ac: any) => Number(ac.id) === cid);
+        if (matched) return matched;
+        if (!Number.isFinite(cid)) return null;
+        return {
+          id: cid,
+          nom: String(c?.nom || c?.classe_nom || `Classe #${cid}`),
+          niveau: c?.niveau ? String(c.niveau) : 'Secondaire'
+        };
+      })
+      .filter(Boolean) as { id: number; nom: string; niveau?: string }[];
+
+    setSelectedClasses(hydratedClasses);
+
+    const rawSlots = Array.isArray(sub.emploi_du_temps) ? sub.emploi_du_temps : [];
+    const hydratedSlots: TimeSlot[] = rawSlots.map((s: any, idx: number) => ({
+      id: String(s?.id || `slot-${idx}-${Math.random().toString(36).substring(2, 7)}`),
+      classe_id: Number(s?.classe_id || 0),
+      classe_nom: String(s?.classe_nom || hydratedClasses.find(c => c.id === Number(s?.classe_id))?.nom || 'Classe'),
+      jour: String(s?.jour || ''),
+      heure_debut: String(s?.heure_debut || ''),
+      heure_fin: String(s?.heure_fin || ''),
+      salle: s?.salle ? String(s.salle) : ''
+    }));
+    setTimetableSlots(hydratedSlots);
+  }, []);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -170,12 +206,7 @@ export default function PublicTeacherForm() {
   }, []);
 
   const loadForm = useCallback(async (signal?: AbortSignal) => {
-    let cleanToken = '';
-    try {
-      cleanToken = decodeURIComponent(String(token || '')).trim();
-    } catch {
-      cleanToken = String(token || '').trim();
-    }
+    const cleanToken = getCleanToken();
 
     if (!cleanToken) {
       if (isMountedRef.current) {
@@ -277,6 +308,54 @@ export default function PublicTeacherForm() {
           });
           setLoading(false);
         }
+
+        // Check if this browser previously submitted this form
+        try {
+          const savedRaw = window.localStorage?.getItem(`collecte_submitted_${cleanToken}`);
+          if (savedRaw && !signal?.aborted) {
+            const saved = JSON.parse(savedRaw);
+            if (saved && (saved.access_token || saved.email)) {
+              const verifyRes = await apiFetch(`/api/public/collecte-enseignant/${encodeURIComponent(cleanToken)}/verifier-soumission`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal,
+                body: JSON.stringify({
+                  previous_access_token: saved.access_token || undefined,
+                  email: saved.email || undefined,
+                  nom: saved.nom || undefined,
+                  prenom: saved.prenom || undefined,
+                  telephone: saved.telephone || undefined,
+                })
+              });
+              const verifyData = await verifyRes.json().catch(() => ({}));
+              if (!signal?.aborted && isMountedRef.current) {
+                if (verifyData?.isBlocked) {
+                  try {
+                    window.localStorage?.setItem(`blocked_collecte_${cleanToken}`, 'true');
+                    window.localStorage?.setItem('megafixa_blocked_respondent', 'true');
+                  } catch {}
+                  setIsBlocked(true);
+                  return;
+                }
+                if (verifyRes.ok && verifyData?.exists && verifyData?.submission) {
+                  setExistingSubmission(verifyData.submission);
+                  setContinuePromptModal({
+                    submission: verifyData.submission,
+                    source: 'load',
+                    exactMatch: Boolean(verifyData.exact_match)
+                  });
+                } else if (verifyRes.ok && verifyData?.exists === false) {
+                  try {
+                    window.localStorage?.removeItem(`collecte_submitted_${cleanToken}`);
+                  } catch {}
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore localStorage or background check errors
+        }
+
         return;
       } catch (err: any) {
         if (err?.name === 'AbortError' || signal?.aborted) return;
@@ -292,7 +371,7 @@ export default function PublicTeacherForm() {
         return;
       }
     }
-  }, [token]);
+  }, [getCleanToken]);
 
   // Fetch form data & verify blocking status
   useEffect(() => {
@@ -303,7 +382,7 @@ export default function PublicTeacherForm() {
     };
   }, [loadForm, reloadNonce]);
 
-  // Toggle class selection with non-conflicting default slot allocation
+  // Toggle class selection without pre-filling default timetable slots
   const toggleClassSelection = (cls: { id: number; nom: string; niveau?: string }) => {
     const exists = selectedClasses.some(c => c.id === cls.id);
     if (exists) {
@@ -311,27 +390,14 @@ export default function PublicTeacherForm() {
       setTimetableSlots(prev => prev.filter(slot => slot.classe_id !== cls.id));
     } else {
       setSelectedClasses(prev => [...prev, cls]);
-      setTimetableSlots(prev => {
-        const smartSlot = getSmartInitialSlot(cls, prev);
-        return [...prev, smartSlot];
-      });
     }
   };
 
-  // Select all available classes
+  // Select all available classes without creating default timetable slots
   const selectAllClasses = (classList: any[]) => {
     setSelectedClasses(classList);
-    let slots: TimeSlot[] = [];
-    for (const cls of classList) {
-      const existing = timetableSlots.filter(s => s.classe_id === cls.id);
-      if (existing.length > 0) {
-        slots.push(...existing);
-      } else {
-        const smart = getSmartInitialSlot(cls, slots);
-        slots.push(smart);
-      }
-    }
-    setTimetableSlots(slots);
+    const validIds = new Set(classList.map((c: any) => Number(c.id)));
+    setTimetableSlots(prev => prev.filter(s => validIds.has(Number(s.classe_id))));
   };
 
   // Deselect all classes
@@ -340,12 +406,9 @@ export default function PublicTeacherForm() {
     setTimetableSlots([]);
   };
 
-  // Add slot for a specific class with smart non-colliding default
+  // Add blank slot for a specific class (teacher fills day and hours manually)
   const addSlotForClass = (cls: { id: number; nom: string }) => {
-    setTimetableSlots(prev => {
-      const smartSlot = getSmartInitialSlot(cls, prev);
-      return [...prev, smartSlot];
-    });
+    setTimetableSlots(prev => [...prev, createEmptySlot(cls)]);
   };
 
   const removeSlot = (slotId: string) => {
@@ -391,6 +454,10 @@ export default function PublicTeacherForm() {
         return false;
       }
       for (const slot of slots) {
+        if (!slot.jour) {
+          toast.error(`Veuillez choisir un jour pour la classe ${cls.nom}.`);
+          return false;
+        }
         if (!slot.heure_debut || !slot.heure_fin) {
           toast.error(`Horaires incomplets pour la classe ${cls.nom}.`);
           return false;
@@ -416,25 +483,127 @@ export default function PublicTeacherForm() {
     return true;
   };
 
-  const handleNext = () => {
+  const checkExistingSubmissionOnServer = useCallback(async (includeFullPayload: boolean) => {
+    const cleanToken = getCleanToken();
+    const res = await apiFetch(`/api/public/collecte-enseignant/${encodeURIComponent(cleanToken)}/verifier-soumission`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        previous_access_token: activeAccessToken || undefined,
+        nom: nom.trim(),
+        prenom: prenom.trim(),
+        email: email.trim(),
+        telephone: telephone.trim(),
+        ...(includeFullPayload ? {
+          matiere_principale: matierePrincipale.trim(),
+          matiere_secondaire: matiereSecondaire.trim() || null,
+          classes_tenues: selectedClasses,
+          emploi_du_temps: timetableSlots
+        } : {})
+      })
+    });
+    const rawText = await res.text();
+    let data: any = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = {};
+    }
+    if (!res.ok) {
+      if (data?.isBlocked) {
+        try {
+          window.localStorage?.setItem(`blocked_collecte_${cleanToken}`, 'true');
+          window.localStorage?.setItem('megafixa_blocked_respondent', 'true');
+        } catch {}
+        setIsBlocked(true);
+      }
+      throw new Error(data?.error || "Impossible de vérifier votre soumission existante.");
+    }
+    return data;
+  }, [activeAccessToken, email, getCleanToken, matierePrincipale, matiereSecondaire, nom, prenom, selectedClasses, telephone, timetableSlots]);
+
+  const handleNext = async () => {
     if (currentStep === 1) {
-      if (validateStep1()) setCurrentStep(2);
+      if (!validateStep1()) return;
+      setIsCheckingDuplicate(true);
+      try {
+        const check = await checkExistingSubmissionOnServer(false);
+        if (check?.exists && check?.submission) {
+          setExistingSubmission(check.submission);
+          if (confirmedContinueToken !== check.submission.access_token) {
+            setContinuePromptModal({
+              submission: check.submission,
+              source: 'step1',
+              exactMatch: Boolean(check.exact_match)
+            });
+            return;
+          }
+        }
+      } catch (err: any) {
+        if (isBlocked) return;
+        console.warn('[PublicTeacherForm] Duplicate check warning:', err?.message || err);
+      } finally {
+        setIsCheckingDuplicate(false);
+      }
+      setCurrentStep(2);
     } else if (currentStep === 2) {
       if (validateStep2()) setCurrentStep(3);
     }
   };
 
-  const handleSubmit = async () => {
+  const handleConfirmContinueModal = () => {
+    if (!continuePromptModal) return;
+    const { submission, source } = continuePromptModal;
+    const availableClassesList: any[] = formConfig?.available_classes || [];
+
+    setExistingSubmission(submission);
+    setActiveAccessToken(submission.access_token || null);
+    setConfirmedContinueToken(submission.access_token || 'confirmed');
+
+    if (source === 'load') {
+      hydrateFromSubmission(submission, availableClassesList);
+      setCurrentStep(1);
+    } else if (source === 'step1') {
+      // Merge previously saved timetable slots if user hasn't customized slots yet
+      const savedSlots = Array.isArray(submission.emploi_du_temps) ? submission.emploi_du_temps : [];
+      if (savedSlots.length > 0) {
+        const selectedIds = new Set(selectedClasses.map(c => Number(c.id)));
+        const matchingSavedSlots = savedSlots
+          .filter((s: any) => selectedIds.has(Number(s?.classe_id)))
+          .map((s: any, idx: number) => ({
+            id: String(s?.id || `slot-${idx}-${Math.random().toString(36).substring(2, 7)}`),
+            classe_id: Number(s?.classe_id || 0),
+            classe_nom: String(s?.classe_nom || selectedClasses.find(c => Number(c.id) === Number(s?.classe_id))?.nom || 'Classe'),
+            jour: String(s?.jour || ''),
+            heure_debut: String(s?.heure_debut || ''),
+            heure_fin: String(s?.heure_fin || ''),
+            salle: s?.salle ? String(s.salle) : ''
+          }));
+        if (matchingSavedSlots.length > 0) {
+          setTimetableSlots(prev => {
+            const extraClassesSlots = prev.filter(
+              p => !matchingSavedSlots.some((m: TimeSlot) => m.classe_id === p.classe_id)
+            );
+            return [...matchingSavedSlots, ...extraClassesSlots];
+          });
+        }
+      }
+      setCurrentStep(2);
+    }
+
+    setContinuePromptModal(null);
+  };
+
+  const handleCancelContinueModal = () => {
+    setContinuePromptModal(null);
+  };
+
+  const executeSubmit = async (confirmOverwrite = false, overrideAccessToken?: string | null) => {
     if (!validateStep1() || !validateStep2()) return;
 
     setIsSubmitting(true);
     try {
-      let cleanToken = '';
-      try {
-        cleanToken = decodeURIComponent(String(token || '')).trim();
-      } catch {
-        cleanToken = String(token || '').trim();
-      }
+      const cleanToken = getCleanToken();
       const res = await apiFetch(`/api/public/collecte-enseignant/${encodeURIComponent(cleanToken)}/soumettre`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -446,7 +615,9 @@ export default function PublicTeacherForm() {
           matiere_principale: matierePrincipale.trim(),
           matiere_secondaire: matiereSecondaire.trim() || null,
           classes_tenues: selectedClasses,
-          emploi_du_temps: timetableSlots
+          emploi_du_temps: timetableSlots,
+          confirm_overwrite: confirmOverwrite,
+          previous_access_token: overrideAccessToken || activeAccessToken || undefined
         })
       });
 
@@ -456,6 +627,15 @@ export default function PublicTeacherForm() {
         data = rawText ? JSON.parse(rawText) : {};
       } catch {
         throw new Error("Réponse invalide du serveur lors de l'envoi. Veuillez réessayer.");
+      }
+
+      if (res.status === 409 && data?.requires_overwrite_confirmation) {
+        setExistingSubmission(data.existing_submission || null);
+        setOverwriteConfirmModal({
+          existing: data.existing_submission || { code_suivi: 'EXISTANTE' },
+          exactDuplicate: Boolean(data.exact_duplicate)
+        });
+        return;
       }
 
       if (!res.ok) {
@@ -470,14 +650,63 @@ export default function PublicTeacherForm() {
         throw new Error(data.error || "Une erreur est survenue lors de l'envoi.");
       }
 
+      const savedRecord = {
+        code_suivi: data.code_suivi,
+        access_token: data.access_token || activeAccessToken || '',
+        nom: nom.trim(),
+        prenom: prenom.trim(),
+        email: email.trim().toLowerCase(),
+        telephone: telephone.trim(),
+        matiere_principale: matierePrincipale.trim(),
+        matiere_secondaire: matiereSecondaire.trim() || '',
+        classes_tenues: selectedClasses,
+        emploi_du_temps: timetableSlots,
+        submitted_at: new Date().toISOString()
+      };
+      try {
+        window.localStorage?.setItem(`collecte_submitted_${cleanToken}`, JSON.stringify(savedRecord));
+      } catch {}
+
+      setOverwriteConfirmModal(null);
+      setActiveAccessToken(savedRecord.access_token || null);
+      setExistingSubmission(savedRecord);
       setSubmissionSuccess(data);
-      toast.success("Fiche d'informations transmise avec succès !");
+      toast.success(
+        data?.overwritten
+          ? "Nouvelle soumission enregistrée : l'ancienne fiche a été remplacée."
+          : "Fiche d'informations transmise avec succès !"
+      );
     } catch (err: any) {
       console.error(err);
       toast.error(err.message || "Erreur de transmission");
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    if (!validateStep1() || !validateStep2()) return;
+
+    setIsCheckingDuplicate(true);
+    try {
+      const check = await checkExistingSubmissionOnServer(true);
+      if (check?.exists && check?.submission) {
+        setExistingSubmission(check.submission);
+        setOverwriteConfirmModal({
+          existing: check.submission,
+          exactDuplicate: Boolean(check.exact_match)
+        });
+        return;
+      }
+    } catch (err: any) {
+      if (isBlocked) return;
+      // Fallback to direct submit where server also enforces 409 check
+      console.warn('[PublicTeacherForm] Pre-submit check warning:', err?.message || err);
+    } finally {
+      setIsCheckingDuplicate(false);
+    }
+
+    await executeSubmit(false);
   };
 
   // PDF Download helper
@@ -648,13 +877,16 @@ export default function PublicTeacherForm() {
 
           <div className="space-y-2">
             <span className="px-3 py-1 bg-emerald-50 text-emerald-700 text-xs font-bold rounded-full border border-emerald-200 uppercase tracking-wider">
-              Transmission Effectuée
+              {submissionSuccess.overwritten ? "Mise à jour effectuée • Ancienne fiche remplacée" : "Transmission Effectuée"}
             </span>
             <h1 className="text-2xl font-black text-slate-900">
               Merci, {prenom} {nom} !
             </h1>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Votre fiche d'informations et vos propositions d'emploi du temps ont été transmises à l'administration de <strong>{formConfig.school_nom}</strong>.
+              {submissionSuccess.overwritten
+                ? <>Votre nouvelle fiche a écrasé et remplacé la précédente auprès de <strong>{formConfig.school_nom}</strong>.</>
+                : <>Votre fiche d'informations et vos propositions d'emploi du temps ont été transmises à l'administration de <strong>{formConfig.school_nom}</strong>.</>
+              }
             </p>
           </div>
 
@@ -693,6 +925,19 @@ export default function PublicTeacherForm() {
             >
               <Printer size={18} />
               Imprimer
+            </button>
+          </div>
+
+          <div className="pt-1 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                setSubmissionSuccess(null);
+                setCurrentStep(1);
+              }}
+              className="text-xs font-bold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+            >
+              Continuer là avec mon formulaire pour modifier ma fiche
             </button>
           </div>
         </div>
@@ -1077,10 +1322,20 @@ export default function PublicTeacherForm() {
               <button
                 type="button"
                 onClick={handleNext}
-                className="inline-flex items-center gap-2 px-7 py-3 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-extrabold rounded-2xl shadow-md shadow-teal-600/25 text-sm transition-all cursor-pointer"
+                disabled={isCheckingDuplicate}
+                className="inline-flex items-center gap-2 px-7 py-3 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-extrabold rounded-2xl shadow-md shadow-teal-600/25 text-sm transition-all cursor-pointer disabled:opacity-60"
               >
-                <span>{`Étape Suivante : Emploi du Temps (${selectedClasses.length} ${selectedClasses.length > 1 ? 'classes' : 'classe'})`}</span>
-                <ArrowRight size={16} />
+                {isCheckingDuplicate ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Vérification...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{`Étape Suivante : Emploi du Temps (${selectedClasses.length} ${selectedClasses.length > 1 ? 'classes' : 'classe'})`}</span>
+                    <ArrowRight size={16} />
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1225,6 +1480,7 @@ export default function PublicTeacherForm() {
                                         onChange={e => updateSlot(slot.id, 'jour', e.target.value)}
                                         className="w-full px-3 py-1.5 bg-slate-50 rounded-lg border border-slate-200 text-xs font-semibold focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-teal-500"
                                       >
+                                        <option value="">-- Choisir un jour --</option>
                                         {JOURS_SEMAINE.map(j => (
                                           <option key={j} value={j}>{j}</option>
                                         ))}
@@ -1277,36 +1533,14 @@ export default function PublicTeacherForm() {
                                   </button>
                                 </div>
 
-                                {/* Quick slot presets & warning message */}
-                                <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Créneaux types :</span>
-                                    {[
-                                      { l: '08h - 10h', d: '08:00', f: '10:00' },
-                                      { l: '10h - 12h', d: '10:00', f: '12:00' },
-                                      { l: '15h - 17h', d: '15:00', f: '17:00' },
-                                      { l: '17h - 19h', d: '17:00', f: '19:00' }
-                                    ].map((preset, pIdx) => (
-                                      <button
-                                        key={pIdx}
-                                        type="button"
-                                        onClick={() => {
-                                          updateSlot(slot.id, 'heure_debut', preset.d);
-                                          updateSlot(slot.id, 'heure_fin', preset.f);
-                                        }}
-                                        className="px-2 py-0.5 text-[10px] font-bold bg-slate-100 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-300 rounded-md border border-slate-200 text-slate-600 transition-colors cursor-pointer"
-                                      >
-                                        {preset.l}
-                                      </button>
-                                    ))}
-                                  </div>
-
-                                  {isConflicting && (
+                                {/* Conflict warning message */}
+                                {isConflicting && (
+                                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-end">
                                     <span className="text-[11px] font-black text-rose-700 flex items-center gap-1">
-                                      <AlertTriangle size={12} /> Heure en conflit le {slot.jour}
+                                      <AlertTriangle size={12} /> Heure en conflit {slot.jour ? `le ${slot.jour}` : ''}
                                     </span>
-                                  )}
-                                </div>
+                                  </div>
+                                )}
                               </div>
                             );
                           })
@@ -1490,13 +1724,13 @@ export default function PublicTeacherForm() {
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={isSubmitting || conflicts.length > 0}
+                disabled={isSubmitting || isCheckingDuplicate || conflicts.length > 0}
                 className="inline-flex items-center gap-2 px-7 py-3.5 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-extrabold rounded-2xl shadow-lg shadow-teal-600/30 text-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isSubmitting ? (
+                {(isSubmitting || isCheckingDuplicate) ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Envoi en cours...</span>
+                    <span>{isCheckingDuplicate ? "Vérification..." : "Envoi en cours..."}</span>
                   </>
                 ) : (
                   <>
@@ -1509,6 +1743,117 @@ export default function PublicTeacherForm() {
           </div>
         )}
       </main>
+
+      {/* Modal: "Continuer là avec mon formulaire ?" */}
+      {continuePromptModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white max-w-md w-full rounded-3xl border border-slate-200 shadow-2xl p-6 sm:p-7 space-y-5 animate-in fade-in">
+            <div className="flex items-start gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center shrink-0">
+                <AlertTriangle size={24} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-black text-slate-900">
+                  Continuer là avec mon formulaire ?
+                </h3>
+                <p className="text-xs font-bold text-teal-700">
+                  Fiche existante : {continuePromptModal.submission?.code_suivi}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 text-xs text-slate-700 space-y-2 leading-relaxed">
+              <p>
+                Vous avez déjà soumis ce formulaire pour <strong>{continuePromptModal.submission?.nom} {continuePromptModal.submission?.prenom}</strong> ({continuePromptModal.submission?.email}).
+              </p>
+              <p className="font-semibold text-amber-900">
+                Un même enseignant ne peut envoyer ce formulaire qu'une seule fois. Si vous choisissez « Oui », vous continuerez sur ce dossier et toute nouvelle validation remplacera l'ancienne soumission.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleCancelContinueModal}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-sm transition-all cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmContinueModal}
+                className="px-6 py-2.5 bg-teal-600 hover:bg-teal-700 active:scale-95 text-white font-extrabold rounded-xl shadow-md shadow-teal-600/20 text-sm transition-all cursor-pointer"
+              >
+                Oui
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Pre-validation overwrite warning before validating duplicate/same-teacher submission */}
+      {overwriteConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white max-w-lg w-full rounded-3xl border border-amber-200 shadow-2xl p-6 sm:p-7 space-y-5 animate-in fade-in">
+            <div className="flex items-start gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0">
+                <AlertTriangle size={24} />
+              </div>
+              <div className="space-y-1">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-200">
+                  Avertissement avant validation
+                </span>
+                <h3 className="text-lg font-black text-slate-900">
+                  {overwriteConfirmModal.exactDuplicate
+                    ? "Continuer là avec mon formulaire ? (Données identiques)"
+                    : "Continuer là avec mon formulaire ?"}
+                </h3>
+              </div>
+            </div>
+
+            <div className="bg-amber-50/80 rounded-2xl p-4 border border-amber-200 text-xs text-amber-950 space-y-2 leading-relaxed">
+              {overwriteConfirmModal.exactDuplicate ? (
+                <p>
+                  <strong>Attention :</strong> votre soumission porte <strong>exactement les mêmes informations</strong> qu'une fiche déjà envoyée (Réf. <span className="font-mono font-black">{overwriteConfirmModal.existing?.code_suivi}</span>).
+                </p>
+              ) : (
+                <p>
+                  <strong>Attention :</strong> vous avez déjà soumis ce formulaire (Réf. <span className="font-mono font-black">{overwriteConfirmModal.existing?.code_suivi}</span>). Un même enseignant ne peut pas enregistrer plusieurs soumissions distinctes.
+                </p>
+              )}
+              <p className="font-bold text-rose-800">
+                Si vous cliquez sur « Oui », le nouveau formulaire envoyé va écraser et remplacer l'ancien définitivement.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => setOverwriteConfirmModal(null)}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-sm transition-all cursor-pointer disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => executeSubmit(true, overwriteConfirmModal.existing?.access_token)}
+                className="inline-flex items-center gap-2 px-6 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-extrabold rounded-xl shadow-md shadow-rose-600/20 text-sm transition-all cursor-pointer disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Remplacement...</span>
+                  </>
+                ) : (
+                  <span>Oui</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <footer className="border-t border-slate-200 py-6 text-center text-xs text-slate-400 bg-white">

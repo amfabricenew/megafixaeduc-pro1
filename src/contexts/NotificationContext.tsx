@@ -205,7 +205,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       fetchNotifications();
-    }, 90000);
+    }, 120000);
 
     const handleRefresh = () => {
       if (isRateLimited()) return;

@@ -10,8 +10,6 @@ import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { QRCodeSVG } from 'qrcode.react';
 import { useConfirm } from '../contexts/ConfirmContext';
-import { jsPDF } from '../utils/compressedPdf';
-import autoTable from 'jspdf-autotable';
 
 interface CollectionForm {
   id: number;
@@ -363,8 +361,12 @@ export default function TeacherCollectionManagement() {
   };
 
   // Generate Official PDF dossier
-  const handleExportPDF = (r: TeacherResponse) => {
+  const handleExportPDF = async (r: TeacherResponse) => {
     try {
+      const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+        import('../utils/compressedPdf'),
+        import('jspdf-autotable')
+      ]);
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
       // Header

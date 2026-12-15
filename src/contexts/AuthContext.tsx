@@ -540,7 +540,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const elapsed = now - getLastUserActivityAt();
       if (elapsed >= INACTIVITY_TIMEOUT_MS) return;
       if (pingInFlight) return;
-      if (!forcePing && now - lastServerPingAtRef.current < 45000) return;
+      if (!forcePing && now - lastServerPingAtRef.current < 120000) return;
 
       const activeToken = getValidToken();
       if (!activeToken) return;
@@ -575,11 +575,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let lastLocalThrottleAt = 0;
     const onHumanActivity = () => {
       const now = Date.now();
-      if (now - lastLocalThrottleAt < 1500) return;
+      if (now - lastLocalThrottleAt < 2500) return;
       lastLocalThrottleAt = now;
       markUserActivity(true);
       setInactivityWarningSeconds(prev => (prev !== null ? null : prev));
-      if (now - lastServerPingAtRef.current >= 45000) {
+      if (now - lastServerPingAtRef.current >= 120000) {
         syncActivityToServer();
       }
     };
@@ -605,8 +605,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout('inactivity');
         return;
       }
-      if (lastAct > lastServerPingAtRef.current || now - lastServerPingAtRef.current >= 45000) {
-        syncActivityToServer(now - lastServerPingAtRef.current >= 30000);
+      if (lastAct > lastServerPingAtRef.current && now - lastServerPingAtRef.current >= 60000) {
+        syncActivityToServer(true);
       }
     };
 
@@ -663,7 +663,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Sync recent human activity whenever activity happened after the last server ping
       if (
         lastAct > lastServerPingAtRef.current &&
-        now - lastServerPingAtRef.current >= 45000
+        now - lastServerPingAtRef.current >= 120000
       ) {
         syncActivityToServer();
       }
@@ -707,7 +707,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshPlan();
         fetchYears();
       }
-    }, 180000);
+    }, 300000);
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'school_permissions_version' || e.key === 'user') {

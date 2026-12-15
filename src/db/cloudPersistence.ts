@@ -1,6 +1,9 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
+import { promisify } from 'util';
 import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+
+const gzipAsync = promisify(zlib.gzip);
 import { pgDb, isCloudSqlConfigured, withTransientPgRecovery } from './index.ts';
 import {
   cloudCheckpoints,
@@ -73,7 +76,10 @@ export interface SaveMasterCheckpointInput {
   superAdminConfigUpdatedAt: string | null;
   buildId: string;
   allowShrink: boolean;
+  allowAccountShrink?: boolean;
+  allowRequestShrink?: boolean;
   allowConfigShrink?: boolean;
+  minKnownVersion?: number;
   normalized?: {
     settingsRows: Array<{ key: string; value: string }>;
     planRows: Array<Record<string, any>>;
@@ -132,15 +138,26 @@ function pickAuthoritativeCheckpointMeta<T extends CloudCheckpointMeta>(
     : { winner: pgItem, source: 'pg' };
 }
 
-export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
+export async function getMasterCheckpointMetaDetailed(): Promise<{
+  winner: CloudCheckpointMeta | null;
+  source: 'pg' | 'supabase' | null;
+  pgMeta: CloudCheckpointMeta | null;
+  supaMeta: CloudCheckpointMeta | null;
+  pgReadOk: boolean;
+  supaReadOk: boolean;
+}> {
   const hasPg = isCloudSqlConfigured();
   const hasSupabase = isSupabaseConfigured();
-  if (!hasPg && !hasSupabase) return null;
+  if (!hasPg && !hasSupabase) {
+    return { winner: null, source: null, pgMeta: null, supaMeta: null, pgReadOk: true, supaReadOk: true };
+  }
 
   let pgMeta: CloudCheckpointMeta | null = null;
   let pgError: unknown = null;
+  let pgReadOk = !hasPg;
   let supaMeta: CloudCheckpointMeta | null = null;
   let supaError: unknown = null;
+  let supaReadOk = !hasSupabase;
 
   await Promise.all([
     hasPg
@@ -170,6 +187,7 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
                 .limit(1)
             );
             pgMeta = rows[0] || null;
+            pgReadOk = true;
           } catch (error) {
             pgError = error;
             console.warn('Failed to read Cloud SQL checkpoint metadata:', error instanceof Error ? error.message : String(error));
@@ -180,6 +198,7 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
       ? (async () => {
           try {
             supaMeta = await getSupabaseCheckpointMeta();
+            supaReadOk = true;
           } catch (error) {
             supaError = error;
             console.warn('Failed to read Supabase checkpoint metadata:', error instanceof Error ? error.message : String(error));
@@ -188,8 +207,10 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
       : Promise.resolve(),
   ]);
 
-  const { winner } = pickAuthoritativeCheckpointMeta(pgMeta, supaMeta);
-  if (winner) return winner;
+  const { winner, source } = pickAuthoritativeCheckpointMeta(pgMeta, supaMeta);
+  if (winner) {
+    return { winner, source, pgMeta, supaMeta, pgReadOk, supaReadOk };
+  }
 
   if ((hasPg && pgError) && (!hasSupabase || supaError)) {
     throw new Error('Remote checkpoint metadata query failed.', { cause: pgError || supaError });
@@ -197,7 +218,12 @@ export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | n
   if (!hasPg && hasSupabase && supaError) {
     throw new Error('Supabase checkpoint metadata query failed.', { cause: supaError });
   }
-  return null;
+  return { winner: null, source: null, pgMeta, supaMeta, pgReadOk, supaReadOk };
+}
+
+export async function getMasterCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
+  const res = await getMasterCheckpointMetaDetailed();
+  return res.winner;
 }
 
 function parseJwtSecretHistory(raw: string | null | undefined): string[] {
@@ -617,6 +643,8 @@ export async function saveMasterCheckpointToCloudSql(
   try {
     let pgExistingMeta: CloudCheckpointMeta | null = null;
     let supaExistingMeta: CloudCheckpointMeta | null = null;
+    let pgMetaReadOk = false;
+    let supaMetaReadOk = !hasSupabase;
     await Promise.all([
       (async () => {
         try {
@@ -644,36 +672,67 @@ export async function saveMasterCheckpointToCloudSql(
               .limit(1)
           );
           pgExistingMeta = rows[0] || null;
-        } catch {}
+          pgMetaReadOk = true;
+        } catch (err) {
+          console.warn('[Cloud SQL] Failed to verify existing checkpoint metadata before write:', err instanceof Error ? err.message : String(err));
+        }
       })(),
       hasSupabase
         ? (async () => {
-            supaExistingMeta = await getSupabaseCheckpointMeta().catch(() => null);
+            try {
+              supaExistingMeta = await getSupabaseCheckpointMeta();
+              supaMetaReadOk = true;
+            } catch (err) {
+              console.warn('[Supabase] Metadata pre-check warning before PG write:', err instanceof Error ? err.message : String(err));
+            }
           })()
         : Promise.resolve(),
     ]);
 
+    // Refuse overwriting remote checkpoint when all configured remote metadata checks failed transiently
+    if (!pgMetaReadOk && (!hasSupabase || !supaMetaReadOk)) {
+      return {
+        saved: false,
+        version: Number(input.minKnownVersion || 0),
+        skippedReason: 'remote_meta_unreadable',
+      };
+    }
+
     const { winner: existingMeta } = pickAuthoritativeCheckpointMeta(pgExistingMeta, supaExistingMeta);
     const guardMetas = [pgExistingMeta, supaExistingMeta].filter((m): m is CloudCheckpointMeta => Boolean(m));
-    if (guardMetas.length > 0 && !input.allowShrink) {
+    const allowAccountShrink = Boolean(input.allowAccountShrink);
+    const allowRequestShrink = Boolean(input.allowRequestShrink) || allowAccountShrink;
+    const allowConfigShrink = Boolean(input.allowConfigShrink) || allowAccountShrink;
+
+    if (guardMetas.length > 0) {
       for (const meta of guardMetas) {
-        if (meta.superAdminCustomized && !input.superAdminCustomized) {
+        if (meta.superAdminCustomized && !input.superAdminCustomized && !allowConfigShrink) {
           return {
             saved: false,
             version: existingMeta?.version || meta.version,
             skippedReason: 'anti_super_admin_reset_protection',
           };
         }
-        const wouldShrink =
-          (!input.stats.hasRealData && meta.hasRealData) ||
-          meta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
-          meta.schoolCount > input.stats.schoolCount ||
-          meta.nonTestUserCount > input.stats.nonTestUserCount ||
-          meta.userCount > input.stats.userCount ||
-          meta.requestCount > input.stats.requestCount ||
-          meta.studentCount > input.stats.studentCount;
 
-        if (wouldShrink) {
+        if (!allowAccountShrink) {
+          const wouldShrinkAccountsOrSchools =
+            (!input.stats.hasRealData && meta.hasRealData) ||
+            meta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
+            meta.schoolCount > input.stats.schoolCount ||
+            meta.nonTestUserCount > input.stats.nonTestUserCount ||
+            meta.userCount > input.stats.userCount ||
+            (!allowRequestShrink && meta.requestCount > input.stats.requestCount);
+
+          if (wouldShrinkAccountsOrSchools) {
+            return {
+              saved: false,
+              version: existingMeta?.version || meta.version,
+              skippedReason: 'anti_account_shrink_protection',
+            };
+          }
+        }
+
+        if (!input.allowShrink && meta.studentCount > input.stats.studentCount) {
           return {
             saved: false,
             version: existingMeta?.version || meta.version,
@@ -684,8 +743,12 @@ export async function saveMasterCheckpointToCloudSql(
     }
 
     const checksum = crypto.createHash('sha256').update(input.sqlDump, 'utf8').digest('hex');
-    const compressedPayload = zlib.gzipSync(Buffer.from(input.sqlDump, 'utf8')).toString('base64');
-    const maxVersion = Math.max(pgExistingMeta?.version || 0, supaExistingMeta?.version || 0);
+    const compressedPayload = (await gzipAsync(Buffer.from(input.sqlDump, 'utf8'))).toString('base64');
+    const maxVersion = Math.max(
+      pgExistingMeta?.version || 0,
+      supaExistingMeta?.version || 0,
+      Number(input.minKnownVersion || 0)
+    );
     const nextVersion = maxVersion > 0 ? maxVersion + 1 : 1;
     const now = new Date();
 
@@ -701,7 +764,7 @@ export async function saveMasterCheckpointToCloudSql(
 
     await withTransientPgRecovery(() => pgDb.transaction(async (tx) => {
       // Preserve a rolling previous checkpoint whenever data shrinks or during explicit replacement
-      if (pgExistingMeta && (input.allowShrink || statsShrank)) {
+      if (pgExistingMeta && (input.allowShrink || allowAccountShrink || statsShrank)) {
         const prevRows = await tx
           .select()
           .from(cloudCheckpoints)
@@ -795,7 +858,7 @@ export async function saveMasterCheckpointToCloudSql(
           }
           const settingsValues = Array.from(settingsMap.values());
           if (settingsValues.length > 0) {
-            if (input.allowShrink) {
+            if (allowConfigShrink) {
               const keepKeys = Array.from(
                 new Set([...settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history', 'anti_reset_protection_enabled', 'anti_reset_protection_activated_at'])
               );
@@ -815,7 +878,7 @@ export async function saveMasterCheckpointToCloudSql(
         }
 
         // Batch sync subscription plans
-        if (input.normalized.planRows.length > 0 || input.allowShrink || input.allowConfigShrink) {
+        if (input.normalized.planRows.length > 0 || allowConfigShrink) {
           await tx.delete(subscriptionPlans);
           const planMap = new Map<number, any>();
           for (const p of input.normalized.planRows) {
@@ -842,9 +905,8 @@ export async function saveMasterCheckpointToCloudSql(
           }
         }
 
-        // Batch sync schools registry
-        if (input.normalized.schoolRows.length > 0 || input.allowShrink) {
-          await tx.delete(schools);
+        // Batch sync schools registry (never clear table unless rows exist or explicit school shrink allowed)
+        if (input.normalized.schoolRows.length > 0 || allowAccountShrink) {
           const schoolMap = new Map<number, any>();
           for (const sc of input.normalized.schoolRows) {
             if (sc.id == null || !sc.nom) continue;
@@ -867,13 +929,16 @@ export async function saveMasterCheckpointToCloudSql(
             });
           }
           const schoolValues = Array.from(schoolMap.values());
-          if (schoolValues.length > 0) {
-            await tx.insert(schools).values(schoolValues);
+          if (schoolValues.length > 0 || allowAccountShrink) {
+            await tx.delete(schools);
+            if (schoolValues.length > 0) {
+              await tx.insert(schools).values(schoolValues);
+            }
           }
         }
 
         // Batch sync school creation requests
-        if (input.normalized.requestRows.length > 0 || input.allowShrink) {
+        if (input.normalized.requestRows.length > 0 || allowRequestShrink) {
           await tx.delete(schoolRequests);
           const reqMap = new Map<number, any>();
           for (const r of input.normalized.requestRows) {
@@ -932,9 +997,8 @@ export async function saveMasterCheckpointToCloudSql(
           }
         }
 
-        // Batch reconcile user directory into PostgreSQL users table
-        if (input.normalized.userRows.length > 0 || input.allowShrink) {
-          await tx.delete(users);
+        // Batch reconcile user directory into PostgreSQL users table (never wipe with empty array)
+        if (input.normalized.userRows.length > 0) {
           const seenUids = new Set<string>();
           const userValues: any[] = [];
           for (const u of input.normalized.userRows) {
@@ -956,6 +1020,7 @@ export async function saveMasterCheckpointToCloudSql(
             });
           }
           if (userValues.length > 0) {
+            await tx.delete(users);
             await tx.insert(users).values(userValues);
           }
         }
@@ -1072,6 +1137,7 @@ export async function saveMasterCheckpointToCloudSql(
         precomputedChecksum: checksum,
         precomputedPayload: compressedPayload,
         targetVersion: nextVersion,
+        ...(supaExistingMeta ? { knownExistingMeta: supaExistingMeta } : {}),
       }).catch(() => ({ saved: false }));
       supabaseSynced = Boolean(supaSync?.saved);
     }
@@ -1080,7 +1146,10 @@ export async function saveMasterCheckpointToCloudSql(
   } catch (error) {
     console.warn('Failed to persist checkpoint to Cloud SQL:', error instanceof Error ? error.message : String(error));
     if (hasSupabase) {
-      const supaFallback = await syncCheckpointToSupabase(input).catch(() => ({ saved: false, version: 0 }));
+      const fallbackVersion = Number(input.minKnownVersion || 0) > 0 ? Number(input.minKnownVersion) + 1 : 1;
+      const supaFallback = await syncCheckpointToSupabase(input, {
+        targetVersion: fallbackVersion,
+      }).catch(() => ({ saved: false, version: 0 }));
       if (supaFallback.saved) {
         return { saved: true, version: supaFallback.version, supabaseSynced: true };
       }

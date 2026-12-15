@@ -77,9 +77,23 @@ export function markRateLimited(ms = 4000): void {
 // Global Request Queue + Concurrency Cap + In-flight GET Deduplication
 // Paces concurrent GET requests without blocking user mutations or retrying 429s
 // ============================================================================
-const MAX_CONCURRENT_API_REQUESTS = 6;
-const MIN_DISPATCH_GAP_MS = 10;
-const GET_MICRO_CACHE_TTL_MS = 1500;
+const MAX_CONCURRENT_API_REQUESTS = 8;
+const MIN_DISPATCH_GAP_MS = 0;
+const GET_MICRO_CACHE_TTL_MS = 4000;
+const REFERENCE_GET_CACHE_TTL_MS = 20000;
+
+function getMicroCacheTtlForUrl(url: string): number {
+  if (
+    url.includes('/api/school-info') ||
+    url.includes('/api/annees') ||
+    url.includes('/api/school-subscription') ||
+    url.includes('/api/classes') ||
+    url.includes('/api/matieres')
+  ) {
+    return REFERENCE_GET_CACHE_TTL_MS;
+  }
+  return GET_MICRO_CACHE_TTL_MS;
+}
 
 interface QueuedTask {
   priority: 'high' | 'normal';
@@ -90,6 +104,7 @@ interface QueuedTask {
 let activeApiCount = 0;
 let lastDispatchAt = 0;
 let queueDrainTimer: ReturnType<typeof setTimeout> | null = null;
+let lastObservedServerDataVersion: string | null = null;
 const requestQueue: QueuedTask[] = [];
 
 const inFlightGetRequests = new Map<string, Promise<Response>>();
@@ -629,8 +644,16 @@ const executeSingleFetch = async (
       }
     }
 
+    const responseDataVersion = res.headers.get('X-App-Data-Version');
+    if (responseDataVersion) {
+      if (lastObservedServerDataVersion && lastObservedServerDataVersion !== responseDataVersion) {
+        clearGetMicroCache();
+      }
+      lastObservedServerDataVersion = responseDataVersion;
+    }
+
     if (res.ok && isMutation) {
-      markLocalDataVersionSeen(res.headers.get('X-App-Data-Version'));
+      markLocalDataVersionSeen(responseDataVersion);
     }
 
     observeServerHeaders(res.headers);
@@ -722,7 +745,8 @@ export const apiFetch = async (input: RequestInfo | URL, init?: RequestInit, ret
     const cacheKey = `${url}::${token.slice(-16)}::${yearId}`;
 
     const cached = recentGetCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < GET_MICRO_CACHE_TTL_MS) {
+    const cacheTtl = getMicroCacheTtlForUrl(url);
+    if (cached && Date.now() - cached.timestamp < cacheTtl) {
       return wrapSafeResponse(cached.response.clone());
     }
 

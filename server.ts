@@ -17,6 +17,7 @@ import crypto from "crypto";
 import dns from "dns";
 import https from "https";
 import zlib from "zlib";
+import { AsyncLocalStorage } from "async_hooks";
 import { fileURLToPath } from "url";
 
 // Force IPv4 resolution first to avoid ENETUNREACH on IPv6-disabled containers (Cloud Run / Render / Docker)
@@ -34,6 +35,7 @@ import {
   appendJwtSecretHistoryToCloudSql,
   deleteSuperAdminSettingsFromCloudSql,
   getMasterCheckpointMeta,
+  getMasterCheckpointMetaDetailed,
   getOrInitCloudJwtSecret,
   getOrInitCloudJwtSecretDetailed,
   getSupabaseEnvConfigReport,
@@ -839,10 +841,18 @@ const flushAndCloseDb = () => {
       try {
         db.pragma('wal_checkpoint(TRUNCATE)');
       } catch {}
-      try {
-        saveLocalCheckpointSync();
-      } catch (cpErr) {
-        console.warn('[Persistence] Shutdown local checkpoint notice:', cpErr);
+      const skipUnhydratedColdLocalSave =
+        WAS_LOCAL_CACHE_MISSING_ON_BOOT &&
+        isRemoteDatabaseConfigured() &&
+        !OFFLINE_MODE &&
+        !hasCompletedInitialPgHydration &&
+        !getDatabaseStats().hasRealData;
+      if (!skipUnhydratedColdLocalSave) {
+        try {
+          saveLocalCheckpointSync({ allowShrink: false });
+        } catch (cpErr) {
+          console.warn('[Persistence] Shutdown local checkpoint notice:', cpErr);
+        }
       }
       try {
         db.pragma('wal_checkpoint(TRUNCATE)');
@@ -864,9 +874,11 @@ const gracefulShutdown = async (signal: string) => {
       clearTimeout(checkpointTimer);
       checkpointTimer = null;
     }
-    if (db && db.open && typeof saveCheckpoint === 'function') {
+    const canSaveRemoteOnShutdown =
+      hasCompletedInitialPgHydration || !isRemoteDatabaseConfigured() || OFFLINE_MODE;
+    if (db && db.open && typeof saveCheckpoint === 'function' && canSaveRemoteOnShutdown) {
       await Promise.race([
-        saveCheckpoint(`shutdown:${signal}`).catch(() => false),
+        saveCheckpoint(`shutdown:${signal}`, { allowShrink: false }).catch(() => false),
         new Promise((resolve) => setTimeout(resolve, 1800)),
       ]);
     }
@@ -915,6 +927,8 @@ let checkpointTimer: NodeJS.Timeout | null = null;
 let isSavingCheckpoint = false;
 let pendingCheckpointAfterCurrent = false;
 let lastExplicitDeletionAt = 0;
+let lastExplicitAccountDeletionAt = 0;
+let lastExplicitRequestDeletionAt = 0;
 
 function markExplicitDeletion(): void {
   lastExplicitDeletionAt = Date.now();
@@ -922,6 +936,24 @@ function markExplicitDeletion(): void {
 
 function isWithinExplicitDeletionWindow(): boolean {
   return lastExplicitDeletionAt > 0 && (Date.now() - lastExplicitDeletionAt) < EXPLICIT_DELETION_WINDOW_MS;
+}
+
+function markExplicitAccountDeletion(): void {
+  lastExplicitDeletionAt = Date.now();
+  lastExplicitAccountDeletionAt = Date.now();
+}
+
+function isWithinExplicitAccountDeletionWindow(): boolean {
+  return lastExplicitAccountDeletionAt > 0 && (Date.now() - lastExplicitAccountDeletionAt) < EXPLICIT_DELETION_WINDOW_MS;
+}
+
+function markExplicitRequestDeletion(): void {
+  lastExplicitDeletionAt = Date.now();
+  lastExplicitRequestDeletionAt = Date.now();
+}
+
+function isWithinExplicitRequestDeletionWindow(): boolean {
+  return lastExplicitRequestDeletionAt > 0 && (Date.now() - lastExplicitRequestDeletionAt) < EXPLICIT_DELETION_WINDOW_MS;
 }
 
 function archiveSchoolRequestRecord(
@@ -2475,7 +2507,7 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
   if (!isRemoteDatabaseConfigured() || OFFLINE_MODE) return;
 
   const now = Date.now();
-  if (hasCompletedInitialPgHydration && !options.forceMetaCheck && now - lastPgCheckAt < 1500) {
+  if (hasCompletedInitialPgHydration && !options.forceMetaCheck && now - lastPgCheckAt < 25000) {
     return;
   }
 
@@ -2485,26 +2517,32 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
 
   pgHydrationPromise = (async () => {
     try {
-      let remoteMeta: Awaited<ReturnType<typeof getMasterCheckpointMeta>> = null;
+      let metaDetails: Awaited<ReturnType<typeof getMasterCheckpointMetaDetailed>> | null = null;
       try {
-        remoteMeta = await getMasterCheckpointMeta();
+        metaDetails = await getMasterCheckpointMetaDetailed();
       } catch (firstErr) {
         await new Promise((r) => setTimeout(r, 500));
-        remoteMeta = await getMasterCheckpointMeta();
+        metaDetails = await getMasterCheckpointMetaDetailed();
       }
       lastPgCheckAt = Date.now();
+
+      const remoteMeta = metaDetails?.winner || null;
 
       if (remoteMeta) {
         const remoteVersion = Number(remoteMeta.version || 0);
         const currentStatsBefore = getDatabaseStats();
         const localCfgBefore = getLocalSuperAdminConfigMeta();
+        // On a cold boot with no real local data, seeded demo rows (users/students) must never outrank remote state.
+        const isUnhydratedDemoBootBefore = WAS_LOCAL_CACHE_MISSING_ON_BOOT && !currentStatsBefore.hasRealData;
         const localHasMoreRealEntitiesBefore =
-          currentStatsBefore.nonDefaultSchoolCount > Number(remoteMeta.nonDefaultSchoolCount || 0) ||
-          currentStatsBefore.nonTestUserCount > Number(remoteMeta.nonTestUserCount || 0) ||
-          currentStatsBefore.userCount > Number(remoteMeta.userCount || 0) ||
-          currentStatsBefore.requestCount > Number(remoteMeta.requestCount || 0) ||
-          currentStatsBefore.studentCount > Number(remoteMeta.studentCount || 0);
+          !isUnhydratedDemoBootBefore &&
+          (currentStatsBefore.nonDefaultSchoolCount > Number(remoteMeta.nonDefaultSchoolCount || 0) ||
+            currentStatsBefore.nonTestUserCount > Number(remoteMeta.nonTestUserCount || 0) ||
+            currentStatsBefore.requestCount > Number(remoteMeta.requestCount || 0) ||
+            (currentStatsBefore.hasRealData &&
+              currentStatsBefore.studentCount > Number(remoteMeta.studentCount || 0)));
         const localHasNewerSuperAdminConfigBefore =
+          !isUnhydratedDemoBootBefore &&
           localCfgBefore.customized &&
           (!remoteMeta.superAdminCustomized ||
             (localCfgBefore.updatedAtMs > 0 && localCfgBefore.updatedAtMs > parseIsoMs(remoteMeta.superAdminConfigUpdatedAt)));
@@ -2526,13 +2564,16 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
             syncRuntimeJwtSecretWithDb(false);
             const currentStats = getDatabaseStats();
             const localCfg = getLocalSuperAdminConfigMeta();
+            const isUnhydratedDemoBoot = WAS_LOCAL_CACHE_MISSING_ON_BOOT && !currentStats.hasRealData;
             const localHasMoreRealEntities =
-              currentStats.nonDefaultSchoolCount > Number(remoteCp.nonDefaultSchoolCount || 0) ||
-              currentStats.nonTestUserCount > Number(remoteCp.nonTestUserCount || 0) ||
-              currentStats.userCount > Number(remoteCp.userCount || 0) ||
-              currentStats.requestCount > Number(remoteCp.requestCount || 0) ||
-              currentStats.studentCount > Number(remoteCp.studentCount || 0);
+              !isUnhydratedDemoBoot &&
+              (currentStats.nonDefaultSchoolCount > Number(remoteCp.nonDefaultSchoolCount || 0) ||
+                currentStats.nonTestUserCount > Number(remoteCp.nonTestUserCount || 0) ||
+                currentStats.requestCount > Number(remoteCp.requestCount || 0) ||
+                (currentStats.hasRealData &&
+                  currentStats.studentCount > Number(remoteCp.studentCount || 0)));
             const localHasNewerSuperAdminConfig =
+              !isUnhydratedDemoBoot &&
               localCfg.customized &&
               (!remoteCp.superAdminCustomized ||
                 (localCfg.updatedAtMs > 0 && localCfg.updatedAtMs > parseIsoMs(remoteCp.superAdminConfigUpdatedAt)));
@@ -2575,13 +2616,22 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
             db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
           } catch {}
           await ensureCanonicalJwtSecretReady(true).catch(() => {});
-          lastSyncedPgVersion = remoteVersion;
-          writeLocalPgSyncVersion(remoteVersion);
-          saveLocalCheckpointSync({ allowShrink: false });
+          lastSyncedPgVersion = Math.max(lastSyncedPgVersion, remoteVersion);
+          writeLocalPgSyncVersion(lastSyncedPgVersion);
+          saveLocalCheckpointSync({ allowShrink: false, allowAccountShrink: false, allowRequestShrink: false });
           bumpServerDataVersion();
 
-          // If local held newer real accounts or customized settings that were merged with remote, push unified state back safely
-          if (localHasMoreRealEntitiesBefore || localHasNewerSuperAdminConfigBefore) {
+          // Detect if either PG or Supabase is lagging behind the authoritative winner, or if local merged newer real entities
+          const pgNeedsCatchup =
+            isCloudSqlConfigured() &&
+            metaDetails?.pgReadOk &&
+            (!metaDetails.pgMeta || Number(metaDetails.pgMeta.version || 0) < remoteVersion);
+          const supaNeedsCatchup =
+            isSupabaseConfigured() &&
+            metaDetails?.supaReadOk &&
+            (!metaDetails.supaMeta || Number(metaDetails.supaMeta.version || 0) < remoteVersion);
+
+          if (localHasMoreRealEntitiesBefore || localHasNewerSuperAdminConfigBefore || pgNeedsCatchup || supaNeedsCatchup) {
             try {
               const mergedStats = getDatabaseStats();
               const mergedCfg = getLocalSuperAdminConfigMeta();
@@ -2592,11 +2642,14 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
                 superAdminConfigUpdatedAt: mergedCfg.updatedAtIso,
                 buildId: APP_BUILD_ID,
                 allowShrink: false,
+                allowAccountShrink: false,
+                allowRequestShrink: false,
+                minKnownVersion: remoteVersion,
                 normalized: buildNormalizedPgPayload(),
               });
               if (resync.saved) {
-                lastSyncedPgVersion = resync.version;
-                writeLocalPgSyncVersion(resync.version);
+                lastSyncedPgVersion = Math.max(lastSyncedPgVersion, resync.version);
+                writeLocalPgSyncVersion(lastSyncedPgVersion);
               }
             } catch {}
           }
@@ -2610,7 +2663,14 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
           lastSyncedPgVersion = Math.max(lastSyncedPgVersion, remoteVersion);
           writeLocalPgSyncVersion(lastSyncedPgVersion);
         }
+        hasCompletedInitialPgHydration = true;
       } else if (!hasCompletedInitialPgHydration) {
+        // Only treat remote as genuinely empty if every configured remote store responded cleanly
+        const allRemoteReadsClean = Boolean(metaDetails?.pgReadOk) && Boolean(metaDetails?.supaReadOk);
+        if (!allRemoteReadsClean) {
+          console.warn('[Cloud SQL] Partial remote metadata failure with no winner; deferring initial hydration completion.');
+          return;
+        }
         // First initialization of Cloud SQL / Supabase: seed safely with allowShrink=false so existing remote data can never be overwritten
         await ensureCanonicalJwtSecretReady().catch(() => {});
         syncRuntimeJwtSecretWithDb(true);
@@ -2628,16 +2688,20 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
           superAdminConfigUpdatedAt: cfgMeta.updatedAtIso,
           buildId: APP_BUILD_ID,
           allowShrink: false,
+          allowAccountShrink: false,
+          allowRequestShrink: false,
+          minKnownVersion: lastSyncedPgVersion,
           normalized: buildNormalizedPgPayload(),
         });
         if (pgSave.saved) {
-          lastSyncedPgVersion = pgSave.version;
-          writeLocalPgSyncVersion(pgSave.version);
+          lastSyncedPgVersion = Math.max(lastSyncedPgVersion, pgSave.version);
+          writeLocalPgSyncVersion(lastSyncedPgVersion);
           console.log(`[Cloud SQL] Initial remote state seeded (v${pgSave.version}, schools=${stats.schoolCount}, users=${stats.userCount}).`);
         }
+        hasCompletedInitialPgHydration = true;
+      } else {
+        hasCompletedInitialPgHydration = true;
       }
-
-      hasCompletedInitialPgHydration = true;
     } catch (err: any) {
       console.warn('[Cloud SQL] Hydration notice:', err?.message || err);
     } finally {
@@ -2742,6 +2806,13 @@ async function restoreFromCheckpoint() {
   }
 }
 
+type CheckpointShrinkOptions = {
+  allowShrink?: boolean;
+  allowAccountShrink?: boolean;
+  allowRequestShrink?: boolean;
+  allowConfigShrink?: boolean;
+};
+
 function wouldShrinkExistingStats(
   current: DatabaseStats,
   existing: {
@@ -2753,31 +2824,64 @@ function wouldShrinkExistingStats(
     requestCount?: number;
     superAdminCustomized?: boolean;
     hasRealData: boolean;
-  }
+  },
+  options: CheckpointShrinkOptions = {}
 ): boolean {
-  if (isWithinExplicitDeletionWindow()) return false;
-  if (!current.hasRealData && existing.hasRealData) return true;
-  if (existing.superAdminCustomized && !current.superAdminCustomized) return true;
-  if (existing.nonDefaultSchoolCount > current.nonDefaultSchoolCount) return true;
-  if (existing.schoolCount > current.schoolCount) return true;
-  if (existing.nonTestUserCount > current.nonTestUserCount) return true;
-  if (typeof existing.userCount === 'number' && existing.userCount > current.userCount) return true;
-  if (typeof existing.requestCount === 'number' && existing.requestCount > current.requestCount) return true;
-  if (typeof existing.studentCount === 'number' && existing.studentCount > current.studentCount) return true;
+  const canShrinkAccounts =
+    Boolean(options.allowAccountShrink) || isWithinExplicitAccountDeletionWindow();
+  const canShrinkRequests =
+    Boolean(options.allowRequestShrink) || isWithinExplicitRequestDeletionWindow() || canShrinkAccounts;
+  const canShrinkConfig = Boolean(options.allowConfigShrink) || canShrinkAccounts;
+  const canShrinkGeneral =
+    Boolean(options.allowShrink) || isWithinExplicitDeletionWindow() || canShrinkAccounts;
+
+  if (!canShrinkAccounts) {
+    if (!current.hasRealData && existing.hasRealData) return true;
+    if (existing.nonDefaultSchoolCount > current.nonDefaultSchoolCount) return true;
+    if (existing.schoolCount > current.schoolCount) return true;
+    if (existing.nonTestUserCount > current.nonTestUserCount) return true;
+    if (typeof existing.userCount === 'number' && existing.userCount > current.userCount) return true;
+  }
+  if (!canShrinkRequests) {
+    if (typeof existing.requestCount === 'number' && existing.requestCount > current.requestCount) return true;
+  }
+  if (!canShrinkConfig) {
+    if (existing.superAdminCustomized && !current.superAdminCustomized) return true;
+  }
+  if (!canShrinkGeneral) {
+    if (typeof existing.studentCount === 'number' && existing.studentCount > current.studentCount) return true;
+  }
   return false;
 }
 
-function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boolean {
+function saveLocalCheckpointSync(options: CheckpointShrinkOptions = {}): boolean {
   try {
     if (!db || !db.open || !tableExists('school_info')) return false;
     try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
     const stats = getDatabaseStats();
-    const allowShrink = Boolean(options.allowShrink) || isWithinExplicitDeletionWindow();
-    if (!allowShrink && fs.existsSync(AUTO_BACKUP_PATH)) {
+    const effectiveOpts: CheckpointShrinkOptions = {
+      allowAccountShrink: Boolean(options.allowAccountShrink) || isWithinExplicitAccountDeletionWindow(),
+      allowRequestShrink:
+        Boolean(options.allowRequestShrink) ||
+        isWithinExplicitRequestDeletionWindow() ||
+        Boolean(options.allowAccountShrink) ||
+        isWithinExplicitAccountDeletionWindow(),
+      allowConfigShrink:
+        Boolean(options.allowConfigShrink) ||
+        Boolean(options.allowAccountShrink) ||
+        isWithinExplicitAccountDeletionWindow(),
+      allowShrink:
+        Boolean(options.allowShrink) ||
+        isWithinExplicitDeletionWindow() ||
+        Boolean(options.allowAccountShrink) ||
+        isWithinExplicitAccountDeletionWindow(),
+    };
+
+    if (fs.existsSync(AUTO_BACKUP_PATH)) {
       try {
         const existingSql = fs.readFileSync(AUTO_BACKUP_PATH, 'utf8');
         const existingStats = inspectSqlDumpStats(existingSql);
-        if (wouldShrinkExistingStats(stats, existingStats)) {
+        if (wouldShrinkExistingStats(stats, existingStats, effectiveOpts)) {
           console.warn(`[Persistence] Refusing to shrink local checkpoint.`);
           return false;
         }
@@ -2790,7 +2894,7 @@ function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boole
 
     const vault = buildSchoolAccountsVault();
     let writeVault = true;
-    if (!allowShrink && fs.existsSync(SCHOOL_VAULT_PATH)) {
+    if (fs.existsSync(SCHOOL_VAULT_PATH)) {
       try {
         const prevVault = JSON.parse(fs.readFileSync(SCHOOL_VAULT_PATH, 'utf8')) as SchoolAccountsVault;
         const prevReqCount = prevVault.request_count ?? (Array.isArray(prevVault.tables?.school_creation_requests) ? prevVault.tables.school_creation_requests.length : 0);
@@ -2802,7 +2906,7 @@ function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boole
           requestCount: prevReqCount,
           superAdminCustomized: prevMeta.customized,
           hasRealData: (prevVault.non_default_school_count || 0) > 0 || (prevVault.non_test_user_count || 0) > 0 || prevReqCount > 0 || prevMeta.customized
-        })) {
+        }, effectiveOpts)) {
           writeVault = false;
         }
       } catch {}
@@ -2823,21 +2927,40 @@ function saveLocalCheckpointSync(options: { allowShrink?: boolean } = {}): boole
 let activeCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointPromise: Promise<boolean> | null = null;
 let queuedCheckpointAllowShrink = false;
+let queuedCheckpointAllowAccountShrink = false;
+let queuedCheckpointAllowRequestShrink = false;
 let queuedCheckpointAllowConfigShrink = false;
 let queuedCheckpointReason = 'coalesced';
 let lastSavedCheckpointDataVersion = -1;
+const checkpointReqContext = new AsyncLocalStorage<{ saved: boolean }>();
 
 async function saveCheckpoint(
   reason = 'manual',
-  options: { allowShrink?: boolean; allowConfigShrink?: boolean } = {}
+  options: CheckpointShrinkOptions = {}
 ): Promise<boolean> {
   // Never disable anti-shrink automatically on generic mutations; only explicit deletion routes/windows may shrink entity counts.
+  const effectiveAllowAccountShrink =
+    Boolean(options.allowAccountShrink) || isWithinExplicitAccountDeletionWindow();
+  const effectiveAllowRequestShrink =
+    Boolean(options.allowRequestShrink) ||
+    isWithinExplicitRequestDeletionWindow() ||
+    effectiveAllowAccountShrink;
   const effectiveAllowShrink =
-    Boolean(options.allowShrink) || isWithinExplicitDeletionWindow();
-  const effectiveAllowConfigShrink = Boolean(options.allowConfigShrink) || effectiveAllowShrink;
+    Boolean(options.allowShrink) ||
+    isWithinExplicitDeletionWindow() ||
+    effectiveAllowAccountShrink;
+  const effectiveAllowConfigShrink =
+    Boolean(options.allowConfigShrink) || effectiveAllowAccountShrink;
+
+  const reqCtx = checkpointReqContext.getStore();
+  if (reqCtx) {
+    reqCtx.saved = true;
+  }
 
   if (activeCheckpointPromise) {
     queuedCheckpointAllowShrink = queuedCheckpointAllowShrink || effectiveAllowShrink;
+    queuedCheckpointAllowAccountShrink = queuedCheckpointAllowAccountShrink || effectiveAllowAccountShrink;
+    queuedCheckpointAllowRequestShrink = queuedCheckpointAllowRequestShrink || effectiveAllowRequestShrink;
     queuedCheckpointAllowConfigShrink = queuedCheckpointAllowConfigShrink || effectiveAllowConfigShrink;
     queuedCheckpointReason = reason;
     if (!queuedCheckpointPromise) {
@@ -2847,12 +2970,18 @@ async function saveCheckpoint(
         } catch {}
         const nextReason = queuedCheckpointReason;
         const nextAllowShrink = queuedCheckpointAllowShrink;
+        const nextAllowAccountShrink = queuedCheckpointAllowAccountShrink;
+        const nextAllowRequestShrink = queuedCheckpointAllowRequestShrink;
         const nextAllowConfigShrink = queuedCheckpointAllowConfigShrink;
         queuedCheckpointAllowShrink = false;
+        queuedCheckpointAllowAccountShrink = false;
+        queuedCheckpointAllowRequestShrink = false;
         queuedCheckpointAllowConfigShrink = false;
         queuedCheckpointPromise = null;
         return saveCheckpoint(nextReason, {
           allowShrink: nextAllowShrink,
+          allowAccountShrink: nextAllowAccountShrink,
+          allowRequestShrink: nextAllowRequestShrink,
           allowConfigShrink: nextAllowConfigShrink,
         });
       })();
@@ -2860,7 +2989,20 @@ async function saveCheckpoint(
     return queuedCheckpointPromise;
   }
 
+  // Skip redundant remote writes when no data changed since last saved checkpoint
+  if (
+    !effectiveAllowShrink &&
+    !effectiveAllowAccountShrink &&
+    !effectiveAllowRequestShrink &&
+    hasCompletedInitialPgHydration &&
+    lastSavedCheckpointDataVersion === serverDataVersion &&
+    lastSyncedPgVersion > 0
+  ) {
+    return true;
+  }
+
   isSavingCheckpoint = true;
+  const targetDataVersion = serverDataVersion;
   const runPromise = (async () => {
     try {
       if (!db || !db.open || !tableExists('school_info')) return false;
@@ -2874,11 +3016,16 @@ async function saveCheckpoint(
       syncRuntimeJwtSecretWithDb(true);
       const stats = getDatabaseStats();
 
-      if (!effectiveAllowShrink && fs.existsSync(AUTO_BACKUP_PATH)) {
+      if (fs.existsSync(AUTO_BACKUP_PATH)) {
         try {
-          const existingLocalSql = fs.readFileSync(AUTO_BACKUP_PATH, 'utf8');
+          const existingLocalSql = await fs.promises.readFile(AUTO_BACKUP_PATH, 'utf8');
           const existingLocalStats = inspectSqlDumpStats(existingLocalSql);
-          if (wouldShrinkExistingStats(stats, existingLocalStats)) {
+          if (wouldShrinkExistingStats(stats, existingLocalStats, {
+            allowShrink: effectiveAllowShrink,
+            allowAccountShrink: effectiveAllowAccountShrink,
+            allowRequestShrink: effectiveAllowRequestShrink,
+            allowConfigShrink: effectiveAllowConfigShrink,
+          })) {
             console.warn(`[Persistence] (${reason}) Blocked downward local checkpoint overwrite.`);
             return false;
           }
@@ -2887,16 +3034,16 @@ async function saveCheckpoint(
 
       let sqlDump: string | null = generateFullSqlDump();
 
-      // 1. Atomic local runtime mirror
+      // 1. Atomic non-blocking local runtime mirror
       const tmpPath = `${AUTO_BACKUP_PATH}.tmp`;
-      fs.writeFileSync(tmpPath, sqlDump, 'utf8');
-      fs.renameSync(tmpPath, AUTO_BACKUP_PATH);
+      await fs.promises.writeFile(tmpPath, sqlDump, 'utf8');
+      await fs.promises.rename(tmpPath, AUTO_BACKUP_PATH);
 
       {
         const vault = buildSchoolAccountsVault();
         const vaultTmp = `${SCHOOL_VAULT_PATH}.tmp`;
-        fs.writeFileSync(vaultTmp, JSON.stringify(vault), 'utf8');
-        fs.renameSync(vaultTmp, SCHOOL_VAULT_PATH);
+        await fs.promises.writeFile(vaultTmp, JSON.stringify(vault), 'utf8');
+        await fs.promises.rename(vaultTmp, SCHOOL_VAULT_PATH);
       }
 
       // 2. Authoritative PostgreSQL + Supabase Persistence
@@ -2914,15 +3061,18 @@ async function saveCheckpoint(
           superAdminConfigUpdatedAt: cfgMeta.updatedAtIso,
           buildId: APP_BUILD_ID,
           allowShrink: effectiveAllowShrink,
+          allowAccountShrink: effectiveAllowAccountShrink,
+          allowRequestShrink: effectiveAllowRequestShrink,
           allowConfigShrink: effectiveAllowConfigShrink,
+          minKnownVersion: lastSyncedPgVersion,
           normalized: buildNormalizedPgPayload(),
         });
         sqlDump = null;
         if (pgResult.saved) {
-          lastSyncedPgVersion = pgResult.version;
-          writeLocalPgSyncVersion(pgResult.version);
+          lastSyncedPgVersion = Math.max(lastSyncedPgVersion, pgResult.version);
+          writeLocalPgSyncVersion(lastSyncedPgVersion);
           lastPgCheckAt = Date.now();
-          lastSavedCheckpointDataVersion = serverDataVersion;
+          lastSavedCheckpointDataVersion = targetDataVersion;
           hasCompletedInitialPgHydration = true;
           console.log(`[Cloud SQL] Checkpoint saved (${reason}, v${pgResult.version}, schools=${stats.schoolCount}, users=${stats.userCount}, students=${stats.studentCount}).`);
           return true;
@@ -2932,7 +3082,7 @@ async function saveCheckpoint(
         }
       }
       sqlDump = null;
-      lastSavedCheckpointDataVersion = serverDataVersion;
+      lastSavedCheckpointDataVersion = targetDataVersion;
       return true;
     } catch (err: any) {
       console.warn("[Persistence] Notice saving checkpoint:", err?.message || err);
@@ -2946,12 +3096,37 @@ async function saveCheckpoint(
   return runPromise;
 }
 
-function scheduleCheckpoint(reason = 'mutation', delayMs = 300) {
+function scheduleCheckpoint(
+  reason = 'mutation',
+  delayMs = 300,
+  options: CheckpointShrinkOptions = {}
+) {
   if (checkpointTimer) clearTimeout(checkpointTimer);
   checkpointTimer = setTimeout(() => {
     checkpointTimer = null;
-    saveCheckpoint(reason, { allowShrink: false }).catch(() => {});
+    saveCheckpoint(reason, {
+      allowShrink: Boolean(options.allowShrink),
+      allowAccountShrink: Boolean(options.allowAccountShrink),
+      allowRequestShrink: Boolean(options.allowRequestShrink),
+      allowConfigShrink: Boolean(options.allowConfigShrink),
+    }).catch(() => {});
   }, delayMs);
+}
+
+async function persistAccountChangeImmediately(
+  req: any,
+  reason: string,
+  options: CheckpointShrinkOptions & { timeoutMs?: number } = {}
+): Promise<boolean> {
+  if (req) req._checkpointSaved = true;
+  const reqCtx = checkpointReqContext.getStore();
+  if (reqCtx) reqCtx.saved = true;
+  bumpServerDataVersion();
+  saveLocalCheckpointSync(options);
+  return Promise.race([
+    saveCheckpoint(reason, options).catch(() => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), options.timeoutMs ?? 4500)),
+  ]);
 }
 
 // Auto-reject school requests older than 24h with no action
@@ -6296,7 +6471,11 @@ try {
     "CREATE INDEX IF NOT EXISTS idx_deleted_schools_archive_orig ON deleted_schools_archive(original_school_id)",
     "CREATE INDEX IF NOT EXISTS idx_school_requests_archive_type ON school_requests_archive(archive_type, archived_at)",
     "CREATE INDEX IF NOT EXISTS idx_school_requests_archive_ref ON school_requests_archive(reference)",
-    "CREATE INDEX IF NOT EXISTS idx_school_onboarding_prefs_lookup ON school_onboarding_preferences(school_id, user_id, step_key)"
+    "CREATE INDEX IF NOT EXISTS idx_school_onboarding_prefs_lookup ON school_onboarding_preferences(school_id, user_id, step_key)",
+    "CREATE INDEX IF NOT EXISTS idx_collecte_ens_forms_token ON collecte_enseignants_formulaires(TRIM(token))",
+    "CREATE INDEX IF NOT EXISTS idx_collecte_ens_reponses_email ON collecte_enseignants_reponses(formulaire_id, LOWER(TRIM(email)))",
+    "CREATE INDEX IF NOT EXISTS idx_collecte_ens_reponses_name ON collecte_enseignants_reponses(formulaire_id, LOWER(TRIM(nom)), LOWER(TRIM(prenom)))",
+    "CREATE INDEX IF NOT EXISTS idx_collecte_ens_bloques_lookup ON collecte_enseignants_bloques(school_id, LOWER(email))"
   ];
   for (const sql of indexStatements) {
     try {
@@ -8174,12 +8353,12 @@ async function startServer() {
   app.use(cors({
     exposedHeaders: ['X-App-Build-Version', 'X-App-Data-Version']
   }));
-  app.use(compression());
+  app.use(compression({ threshold: 512, level: 6 }));
   
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-  // Lazy Cloud SQL hydration + auto-persist mutations + propagate build/data version headers
+  // Lazy Cloud SQL hydration + coalesced background mutation persistence + ETag/304 & version headers
   app.use('/api', async (req: any, res: any, next: any) => {
     capturePublicOriginFromReq(req);
     const reqPath = req.path || '';
@@ -8188,37 +8367,52 @@ async function startServer() {
         await waitForCanonicalJwtSecretSync(false, 6500);
       }
       if (!hasCompletedInitialPgHydration) {
+        const waitMs = (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !getDatabaseStats().hasRealData) ? 25000 : 10000;
         await Promise.race([
           ensureCloudSqlHydrated().catch(() => {}),
           initialHydrationPromise,
-          new Promise((resolve) => setTimeout(resolve, 10000)),
+          new Promise((resolve) => setTimeout(resolve, waitMs)),
         ]);
+        if (
+          !hasCompletedInitialPgHydration &&
+          !OFFLINE_MODE &&
+          isRemoteDatabaseConfigured() &&
+          (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !getDatabaseStats().hasRealData)
+        ) {
+          return res.status(503).json({
+            error: "Initialisation de la base de données distante en cours. Veuillez réessayer dans quelques secondes.",
+            code: "HYDRATION_PENDING",
+          });
+        }
       } else {
         const isMutationReq = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
         const isLightAuthCheck = reqPath === '/auth/logout' || reqPath === '/auth/ping' || reqPath === '/auth/refresh';
-        if (isMutationReq && !isLightAuthCheck && Date.now() - lastPgCheckAt >= 1500) {
+        if (isMutationReq && !isLightAuthCheck && Date.now() - lastPgCheckAt >= 25000) {
           await Promise.race([
             ensureCloudSqlHydrated().catch(() => {}),
-            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+            new Promise<void>((resolve) => setTimeout(resolve, 750)),
           ]);
         } else if (
           req.method === 'GET' &&
           req.headers['x-background-poll'] !== '1' &&
           reqPath !== '/notifications' &&
           reqPath !== '/super-admin/notifications' &&
-          Date.now() - lastPgCheckAt >= 2000
+          Date.now() - lastPgCheckAt >= 25000
         ) {
-          await Promise.race([
-            ensureCloudSqlHydrated().catch(() => {}),
-            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
-          ]);
+          // Run periodic remote version check asynchronously in background so GET responses stay instant
+          void ensureCloudSqlHydrated().catch(() => {});
         }
       }
       req._pgHydrationChecked = true;
     }
     res.setHeader('X-App-Build-Version', APP_BUILD_ID);
     res.setHeader('X-App-Data-Version', String(serverDataVersion));
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (req.method === 'GET') {
+      // Allow ETag + 304 Not Modified while always revalidating before reuse
+      res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
 
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       const url = req.originalUrl || '';
@@ -8245,6 +8439,12 @@ async function startServer() {
 
       if (shouldAutoPersist) {
         const pathOnly = urlLower.split('?')[0];
+        const isAccountDeletionRoute =
+          (req.method === 'DELETE' &&
+            (/^\/api\/users\/\d+$/.test(pathOnly) || /^\/api\/super-admin\/schools\/\d+$/.test(pathOnly))) ||
+          pathOnly.endsWith('/reset-db');
+        const isRequestDeletionRoute =
+          req.method === 'DELETE' && /^\/api\/super-admin\/school-requests\/\d+$/.test(pathOnly);
         const isDeletionRoute =
           req.method === 'DELETE' ||
           pathOnly.includes('/bulk-delete') ||
@@ -8254,71 +8454,61 @@ async function startServer() {
           pathOnly.includes('/purge') ||
           pathOnly.endsWith('/reset-db');
 
-        if (isDeletionRoute) {
+        if (isAccountDeletionRoute) {
+          markExplicitAccountDeletion();
+        } else if (isRequestDeletionRoute) {
+          markExplicitRequestDeletion();
+        } else if (isDeletionRoute) {
           markExplicitDeletion();
         }
 
-        const persistMutationBeforeResponse = async () => {
-          if (req._checkpointSaved || res.__persistedBeforeSend) return;
-          res.__persistedBeforeSend = true;
-          req._checkpointSaved = true;
+        const reqCheckpointCtx = { saved: false };
+
+        const markVersionBeforeReply = () => {
+          if (req._versionBumped || res.statusCode < 200 || res.statusCode >= 400) return;
+          req._versionBumped = true;
           bumpServerDataVersion();
           try {
             if (!res.headersSent) {
               res.setHeader('X-App-Data-Version', String(serverDataVersion));
             }
           } catch {}
-          if (checkpointTimer) {
-            clearTimeout(checkpointTimer);
-            checkpointTimer = null;
-          }
-          if (isDeletionRoute) {
-            markExplicitDeletion();
-          }
-          const bgCheckpoint = saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: isDeletionRoute }).catch(() => false);
-          await Promise.race([
-            bgCheckpoint,
-            new Promise<void>((resolve) => setTimeout(resolve, 8000)),
-          ]);
         };
 
         const origJson = res.json.bind(res);
         const origSend = res.send.bind(res);
 
         res.json = function (body: any) {
-          if (!req._checkpointSaved && !res.__persistedBeforeSend && res.statusCode >= 200 && res.statusCode < 400) {
-            void persistMutationBeforeResponse()
-              .catch(() => {})
-              .finally(() => {
-                if (!res.headersSent) {
-                  origJson(body);
-                }
-              });
-            return res;
-          }
+          markVersionBeforeReply();
           return origJson(body);
         };
 
         res.send = function (body: any) {
-          if (!req._checkpointSaved && !res.__persistedBeforeSend && res.statusCode >= 200 && res.statusCode < 400) {
-            void persistMutationBeforeResponse()
-              .catch(() => {})
-              .finally(() => {
-                if (!res.headersSent) {
-                  origSend(body);
-                }
-              });
-            return res;
-          }
+          markVersionBeforeReply();
           return origSend(body);
         };
 
         res.on('finish', () => {
-          if (res.statusCode >= 200 && res.statusCode < 400 && !req._checkpointSaved && !res.__persistedBeforeSend) {
-            bumpServerDataVersion();
-            saveCheckpoint(`api:${req.method}:${url.split('?')[0]}`, { allowShrink: isDeletionRoute }).catch(() => {});
+          if (res.statusCode >= 200 && res.statusCode < 400) {
+            markVersionBeforeReply();
+            if (!reqCheckpointCtx.saved && !req._checkpointSaved) {
+              if (isAccountDeletionRoute) {
+                markExplicitAccountDeletion();
+              } else if (isRequestDeletionRoute) {
+                markExplicitRequestDeletion();
+              } else if (isDeletionRoute) {
+                markExplicitDeletion();
+              }
+              scheduleCheckpoint(`api:${req.method}:${url.split('?')[0]}`, 350, {
+                allowShrink: isDeletionRoute,
+                allowAccountShrink: isAccountDeletionRoute,
+                allowRequestShrink: isRequestDeletionRoute,
+              });
+            }
           }
         });
+
+        return checkpointReqContext.run(reqCheckpointCtx, () => next());
       }
     }
     next();
@@ -8331,12 +8521,13 @@ async function startServer() {
   }
   app.use('/uploads', (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     const ext = path.extname(req.path || '').toLowerCase();
     if (['.html', '.htm', '.js', '.mjs', '.svg', '.xml', '.xhtml'].includes(ext)) {
       return res.status(403).send('Type de fichier interdit');
     }
     next();
-  }, express.static(uploadsStaticDir));
+  }, express.static(uploadsStaticDir, { maxAge: '1d' }));
 
   // Global Rate Limiter (keyed by JWT user id or client IP; never blocks Super Admin or session checks)
   const globalLimiter = rateLimit({
@@ -8430,11 +8621,23 @@ const authenticateToken = async (req: any, res: any, next: any) => {
       await waitForCanonicalJwtSecretSync(false, 6500);
     }
     if (!hasCompletedInitialPgHydration) {
+      const waitMs = (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !getDatabaseStats().hasRealData) ? 25000 : 10000;
       await Promise.race([
         initialHydrationPromise,
         ensureCloudSqlHydrated().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 10000)),
+        new Promise((resolve) => setTimeout(resolve, waitMs)),
       ]);
+      if (
+        !hasCompletedInitialPgHydration &&
+        !OFFLINE_MODE &&
+        isRemoteDatabaseConfigured() &&
+        (WAS_LOCAL_CACHE_MISSING_ON_BOOT || !getDatabaseStats().hasRealData)
+      ) {
+        return res.status(503).json({
+          error: "Initialisation de la base de données distante en cours. Veuillez réessayer dans quelques secondes.",
+          code: "HYDRATION_PENDING",
+        });
+      }
     }
     req._pgHydrationChecked = true;
   }
@@ -10372,7 +10575,214 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-  // Public: Submit Teacher Information Form
+  // Helper functions for Teacher Collection single-submission enforcement & exact duplicate comparison
+  const normalizeTeacherText = (val: unknown): string =>
+    String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+  const normalizeTeacherPhone = (val: unknown): string =>
+    String(val || '').replace(/\D+/g, '');
+
+  const parseJsonSafeArray = (val: unknown): any[] => {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string' && val.trim()) {
+      try {
+        const parsed = JSON.parse(val);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  };
+
+  const canonicalizeTeacherClasses = (val: unknown): string => {
+    const arr = parseJsonSafeArray(val).map((c: any) => ({
+      id: Number(c?.id || 0),
+      nom: normalizeTeacherText(c?.nom),
+    }));
+    arr.sort((a, b) => (a.id !== b.id ? a.id - b.id : a.nom.localeCompare(b.nom)));
+    return JSON.stringify(arr);
+  };
+
+  const canonicalizeTeacherSlots = (val: unknown): string => {
+    const arr = parseJsonSafeArray(val).map((s: any) => ({
+      classe_id: Number(s?.classe_id || 0),
+      jour: normalizeTeacherText(s?.jour),
+      heure_debut: String(s?.heure_debut || '').trim(),
+      heure_fin: String(s?.heure_fin || '').trim(),
+      salle: normalizeTeacherText(s?.salle),
+    }));
+    arr.sort((a, b) => {
+      if (a.classe_id !== b.classe_id) return a.classe_id - b.classe_id;
+      if (a.jour !== b.jour) return a.jour.localeCompare(b.jour);
+      if (a.heure_debut !== b.heure_debut) return a.heure_debut.localeCompare(b.heure_debut);
+      return a.heure_fin.localeCompare(b.heure_fin);
+    });
+    return JSON.stringify(arr);
+  };
+
+  const findExistingTeacherSubmission = (
+    formId: number,
+    criteria: {
+      access_token?: string | null;
+      email?: string | null;
+      nom?: string | null;
+      prenom?: string | null;
+      telephone?: string | null;
+    }
+  ): any | null => {
+    const cleanAccessToken = String(criteria.access_token || '').trim();
+    if (cleanAccessToken) {
+      const byToken = db.prepare(`
+        SELECT * FROM collecte_enseignants_reponses
+        WHERE formulaire_id = ? AND access_token = ?
+        ORDER BY id DESC LIMIT 1
+      `).get(formId, cleanAccessToken) as any;
+      if (byToken) return byToken;
+    }
+
+    const cleanEmail = normalizeTeacherText(criteria.email);
+    if (cleanEmail) {
+      const byEmail = db.prepare(`
+        SELECT * FROM collecte_enseignants_reponses
+        WHERE formulaire_id = ? AND LOWER(TRIM(email)) = ?
+        ORDER BY id DESC LIMIT 1
+      `).get(formId, cleanEmail) as any;
+      if (byEmail) return byEmail;
+    }
+
+    const cleanNom = normalizeTeacherText(criteria.nom);
+    const cleanPrenom = normalizeTeacherText(criteria.prenom);
+    if (cleanNom && cleanPrenom) {
+      const candidates = db.prepare(`
+        SELECT * FROM collecte_enseignants_reponses
+        WHERE formulaire_id = ?
+          AND LOWER(TRIM(nom)) = ?
+          AND LOWER(TRIM(prenom)) = ?
+        ORDER BY id DESC
+      `).all(formId, cleanNom, cleanPrenom) as any[];
+
+      if (candidates.length > 0) {
+        const cleanPhone = normalizeTeacherPhone(criteria.telephone);
+        if (cleanPhone) {
+          const phoneMatch = candidates.find(
+            (c) => normalizeTeacherPhone(c.telephone) === cleanPhone
+          );
+          if (phoneMatch) return phoneMatch;
+        }
+        return candidates[0];
+      }
+    }
+
+    return null;
+  };
+
+  const isExactTeacherSubmissionMatch = (existingRow: any, incoming: any): boolean => {
+    if (!existingRow || !incoming) return false;
+    const sameNom = normalizeTeacherText(existingRow.nom) === normalizeTeacherText(incoming.nom);
+    const samePrenom = normalizeTeacherText(existingRow.prenom) === normalizeTeacherText(incoming.prenom);
+    const sameEmail = normalizeTeacherText(existingRow.email) === normalizeTeacherText(incoming.email);
+    const existingPhone = normalizeTeacherPhone(existingRow.telephone);
+    const incomingPhone = normalizeTeacherPhone(incoming.telephone);
+    const samePhone = existingPhone === incomingPhone || normalizeTeacherText(existingRow.telephone) === normalizeTeacherText(incoming.telephone);
+    const sameMatierePrinc =
+      normalizeTeacherText(existingRow.matiere_principale) === normalizeTeacherText(incoming.matiere_principale);
+    const sameMatiereSec =
+      normalizeTeacherText(existingRow.matiere_secondaire) === normalizeTeacherText(incoming.matiere_secondaire);
+    const sameClasses =
+      canonicalizeTeacherClasses(existingRow.classes_tenues) === canonicalizeTeacherClasses(incoming.classes_tenues);
+    const sameSlots =
+      canonicalizeTeacherSlots(existingRow.emploi_du_temps) === canonicalizeTeacherSlots(incoming.emploi_du_temps);
+
+    return Boolean(
+      sameNom &&
+      samePrenom &&
+      sameEmail &&
+      samePhone &&
+      sameMatierePrinc &&
+      sameMatiereSec &&
+      sameClasses &&
+      sameSlots
+    );
+  };
+
+  // Public: Check if teacher already submitted this form
+  app.post("/api/public/collecte-enseignant/:token/verifier-soumission", (req, res) => {
+    try {
+      const token = decodeURIComponent(String(req.params.token || '')).trim();
+      const form = db.prepare("SELECT * FROM collecte_enseignants_formulaires WHERE TRIM(token) = ?").get(token) as any;
+      if (!form) {
+        return res.status(404).json({ error: "Formulaire introuvable." });
+      }
+      if (form.statut !== 'actif') {
+        return res.status(403).json({ error: "Ce formulaire est clôturé." });
+      }
+      if (form.date_expiration && new Date(form.date_expiration) < new Date()) {
+        return res.status(403).json({ error: "Ce formulaire a expiré." });
+      }
+
+      const cleanEmail = normalizeTeacherText(req.body?.email);
+      if (cleanEmail) {
+        const isBlocked = db.prepare(`
+          SELECT id, motif FROM collecte_enseignants_bloques
+          WHERE LOWER(email) = ? AND school_id = ?
+        `).get(cleanEmail, form.school_id) as any;
+        if (isBlocked) {
+          return res.status(403).json({
+            error: "Votre accès à ce formulaire a été suspendu par l'administration de l'établissement.",
+            isBlocked: true,
+          });
+        }
+      }
+
+      const existing = findExistingTeacherSubmission(form.id, {
+        access_token: req.body?.previous_access_token || req.body?.access_token,
+        email: req.body?.email,
+        nom: req.body?.nom,
+        prenom: req.body?.prenom,
+        telephone: req.body?.telephone,
+      });
+
+      if (!existing) {
+        return res.json({ exists: false, exact_match: false });
+      }
+
+      if (existing.est_bloque === 1 || existing.statut === 'bloque') {
+        return res.status(403).json({
+          error: "Votre accès à ce dossier a été bloqué par l'administration de l'établissement.",
+          isBlocked: true,
+        });
+      }
+
+      const hasFullPayload = Boolean(req.body?.matiere_principale && Array.isArray(req.body?.classes_tenues));
+      const exactMatch = hasFullPayload ? isExactTeacherSubmissionMatch(existing, req.body) : false;
+
+      return res.json({
+        exists: true,
+        exact_match: exactMatch,
+        submission: {
+          id: existing.id,
+          code_suivi: existing.code_suivi,
+          access_token: existing.access_token,
+          nom: existing.nom,
+          prenom: existing.prenom,
+          email: existing.email,
+          telephone: existing.telephone || '',
+          matiere_principale: existing.matiere_principale,
+          matiere_secondaire: existing.matiere_secondaire || '',
+          classes_tenues: parseJsonSafeArray(existing.classes_tenues),
+          emploi_du_temps: parseJsonSafeArray(existing.emploi_du_temps),
+          statut: existing.statut,
+          created_at: existing.created_at,
+        },
+      });
+    } catch (error: any) {
+      console.error("Public verify teacher submission error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Public: Submit Teacher Information Form (enforces 1 submission per teacher per form with overwrite confirmation)
   app.post("/api/public/collecte-enseignant/:token/soumettre", (req, res) => {
     try {
       const token = decodeURIComponent(String(req.params.token || '')).trim();
@@ -10384,7 +10794,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         matiere_principale,
         matiere_secondaire,
         classes_tenues,
-        emploi_du_temps
+        emploi_du_temps,
+        confirm_overwrite,
+        previous_access_token
       } = req.body;
 
       const form = db.prepare("SELECT * FROM collecte_enseignants_formulaires WHERE TRIM(token) = ?").get(token) as any;
@@ -10394,6 +10806,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       if (form.statut !== 'actif') {
         return res.status(403).json({ error: "Ce formulaire est clôturé." });
+      }
+
+      if (form.date_expiration) {
+        const exp = new Date(form.date_expiration);
+        if (exp < new Date()) {
+          return res.status(403).json({ error: "Ce formulaire a expiré et n'accepte plus de soumissions." });
+        }
       }
 
       // Check required fields
@@ -10457,12 +10876,116 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         });
       }
 
+      const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
+      const classesJson = JSON.stringify(classes_tenues);
+      const edtJson = JSON.stringify(edtSlots);
+
+      // Enforce 1 submission per teacher per form; ask confirmation & overwrite existing record if confirmed
+      const existingSubmission = findExistingTeacherSubmission(form.id, {
+        access_token: previous_access_token,
+        email: cleanEmail,
+        nom,
+        prenom,
+        telephone,
+      });
+
+      if (existingSubmission) {
+        if (existingSubmission.est_bloque === 1 || existingSubmission.statut === 'bloque') {
+          return res.status(403).json({
+            error: "Accès refusé : Votre accès à ce dossier a été bloqué par l'établissement.",
+            isBlocked: true
+          });
+        }
+
+        const exactDuplicate = isExactTeacherSubmissionMatch(existingSubmission, req.body);
+
+        if (confirm_overwrite !== true) {
+          return res.status(409).json({
+            requires_overwrite_confirmation: true,
+            exact_duplicate: exactDuplicate,
+            existing_submission: {
+              id: existingSubmission.id,
+              code_suivi: existingSubmission.code_suivi,
+              access_token: existingSubmission.access_token,
+              nom: existingSubmission.nom,
+              prenom: existingSubmission.prenom,
+              email: existingSubmission.email,
+              telephone: existingSubmission.telephone || '',
+              matiere_principale: existingSubmission.matiere_principale,
+              matiere_secondaire: existingSubmission.matiere_secondaire || '',
+              created_at: existingSubmission.created_at,
+            },
+            error: exactDuplicate
+              ? "Une soumission portant exactement les mêmes informations existe déjà pour cet enseignant. Confirmer pour écraser l'ancienne soumission."
+              : "Vous avez déjà soumis ce formulaire. Confirmer pour continuer et remplacer votre ancienne soumission."
+          });
+        }
+
+        // Overwrite existing submission in place (preserving id, code_suivi, access_token)
+        db.prepare(`
+          UPDATE collecte_enseignants_reponses
+          SET nom = ?,
+              prenom = ?,
+              email = ?,
+              telephone = ?,
+              matiere_principale = ?,
+              matiere_secondaire = ?,
+              classes_tenues = ?,
+              emploi_du_temps = ?,
+              statut = 'en_attente',
+              motif_rejet = NULL,
+              integre_emploi_temps = 0,
+              traite_par = NULL,
+              date_traitement = NULL,
+              ip_address = ?,
+              created_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND school_id = ?
+        `).run(
+          nom.trim(),
+          prenom.trim(),
+          cleanEmail,
+          telephone ? String(telephone).trim() : null,
+          matiere_principale.trim(),
+          matiere_secondaire ? String(matiere_secondaire).trim() : null,
+          classesJson,
+          edtJson,
+          String(ip),
+          existingSubmission.id,
+          form.school_id
+        );
+
+        try {
+          const staffRoles = ['admin', 'super_admin', 'direction', 'censeur', 'secretariat', 'secretaire'];
+          const admins = db.prepare("SELECT id FROM utilisateurs WHERE school_id = ? AND role IN (" + staffRoles.map(() => '?').join(',') + ")").all(form.school_id, ...staffRoles) as any[];
+          const notifyStmt = db.prepare(`
+            INSERT INTO notifications (utilisateur_id, titre, message, type, lien, school_id)
+            VALUES (?, ?, ?, 'info', ?, ?)
+          `);
+          for (const staff of admins) {
+            notifyStmt.run(
+              staff.id,
+              "Mise à jour Fiche Enseignant (Collecte)",
+              `${nom.trim()} ${prenom.trim()} a mis à jour sa fiche (${existingSubmission.code_suivi}) pour ${matiere_principale.trim()} (${classes_tenues.length} classe(s)).`,
+              `/collecte-enseignants-secondaire?reponseId=${existingSubmission.id}`,
+              form.school_id
+            );
+          }
+        } catch (errNotify) {
+          console.warn("Notification error for teacher collection overwrite:", errNotify);
+        }
+
+        return res.status(200).json({
+          success: true,
+          overwritten: true,
+          exact_duplicate: exactDuplicate,
+          code_suivi: existingSubmission.code_suivi,
+          access_token: existingSubmission.access_token,
+          message: "Votre nouvelle soumission a remplacé l'ancienne avec succès."
+        });
+      }
+
       const codeSuivi = 'ENS-COL-' + Math.random().toString(36).substring(2, 8).toUpperCase();
       const accessToken = 'tk-' + Math.random().toString(36).substring(2, 12) + Date.now().toString(36);
-      const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
-
-      const classesJson = JSON.stringify(classes_tenues);
-      const edtJson = JSON.stringify(Array.isArray(emploi_du_temps) ? emploi_du_temps : []);
 
       const result = db.prepare(`
         INSERT INTO collecte_enseignants_reponses (
@@ -10509,6 +11032,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       res.status(201).json({
         success: true,
+        overwritten: false,
         code_suivi: codeSuivi,
         access_token: accessToken,
         message: "Votre fiche de renseignements a été transmise avec succès à l'administration de l'établissement."
@@ -10812,7 +11336,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-  app.put("/api/school-info", authenticateToken, (req: any, res) => {
+  app.put("/api/school-info", authenticateToken, async (req: any, res) => {
     try {
       const allowedRoles = ['admin', 'fonde', 'super_admin', 'direction'];
       if (!allowedRoles.includes(req.user?.role)) {
@@ -10852,6 +11376,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       }
 
       logActivity(req.userId, 'UPDATE', 'SCHOOL_INFO', req.schoolId, { nom }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'school_info_update');
       res.json({ success: true });
     } catch (error: any) {
       console.error("Error updating school info:", error);
@@ -10892,7 +11417,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-  app.put("/api/school-subscription", authenticateToken, (req: any, res) => {
+  app.put("/api/school-subscription", authenticateToken, async (req: any, res) => {
     try {
       const schoolId = req.schoolId;
       if (!schoolId) return res.status(400).json({ error: "ID de l'école manquant" });
@@ -10923,6 +11448,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       `).run(chosenPlan, chosenStatus, expiryDate, schoolId);
 
       logActivity(req.userId, 'UPDATE_SUBSCRIPTION', 'SCHOOL', schoolId, { plan: chosenPlan, statut: chosenStatus, expiryDate }, schoolId);
+      await persistAccountChangeImmediately(req, 'school_subscription_update');
 
       res.json({ 
         success: true, 
@@ -14595,7 +15121,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   });
 
   // Eleves
-  app.post("/api/eleves/generate-accounts", authenticateToken, (req: any, res) => {
+  app.post("/api/eleves/generate-accounts", authenticateToken, async (req: any, res) => {
     const { studentIds } = req.body;
     if (!studentIds || !Array.isArray(studentIds) || studentIds.length === 0) {
       return res.status(400).json({ error: "Aucun élève sélectionné" });
@@ -14669,6 +15195,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         }
       }
 
+      if (results.length > 0) {
+        await persistAccountChangeImmediately(req, 'eleves_generate_accounts');
+      }
       res.json({ success: true, results, errors });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -14785,7 +15314,6 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.get("/api/eleves", authenticateToken, (req: any, res) => {
     try {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       const schoolId = req.schoolId || 1;
       let yearId = req.anneeId;
       if (!yearId) {
@@ -14815,33 +15343,46 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           c.tranche3_date_limite,
           c.devise,
           COALESCE(ea.arrieres_scolarite, e.arrieres_scolarite, 0) as arrieres_scolarite,
-          IFNULL((SELECT SUM(montant) FROM paiements p WHERE p.eleve_id = e.id AND p.annee_id = ? AND (p.type_paiement = 'Arriérés de scolarité' OR p.tranche = 'Arriérés') AND (p.school_id = ? OR p.school_id IS NULL) AND (p.status = 'Terminé' OR p.status = 'completed')), 0) as total_paye_arrieres,
-          IFNULL((SELECT SUM(montant) FROM paiements p WHERE p.eleve_id = e.id AND p.annee_id = ? AND p.type_paiement = 'Frais de scolarité' AND (p.school_id = ? OR p.school_id IS NULL) AND (p.status = 'Terminé' OR p.status = 'completed')), 0) as total_paye_scolarite,
-          IFNULL((SELECT SUM(montant) FROM paiements p WHERE p.eleve_id = e.id AND p.annee_id = ? AND p.type_paiement = 'Frais d''inscription' AND (p.school_id = ? OR p.school_id IS NULL) AND (p.status = 'Terminé' OR p.status = 'completed')), 0) as total_paye_inscription,
-          IFNULL((SELECT SUM(montant) FROM paiements p WHERE p.eleve_id = e.id AND p.annee_id = ? AND p.type_paiement = 'Adhésion Bibliothèque' AND (p.school_id = ? OR p.school_id IS NULL) AND (p.status = 'Terminé' OR p.status = 'completed')), 0) as total_paye_bibliotheque,
-          IFNULL((SELECT SUM(montant) FROM paiements p WHERE p.eleve_id = e.id AND p.annee_id = ? AND (p.school_id = ? OR p.school_id IS NULL) AND (p.status = 'Terminé' OR p.status = 'completed')), 0) as total_paye,
-          (SELECT adh.id FROM adherents_bibliotheque adh WHERE adh.eleve_id = e.id AND (adh.school_id = ? OR adh.school_id IS NULL) LIMIT 1) as adherent_biblio_id,
-          (SELECT adh.numero_adherent FROM adherents_bibliotheque adh WHERE adh.eleve_id = e.id AND (adh.school_id = ? OR adh.school_id IS NULL) LIMIT 1) as adherent_biblio_code,
-          (SELECT adh.statut FROM adherents_bibliotheque adh WHERE adh.eleve_id = e.id AND (adh.school_id = ? OR adh.school_id IS NULL) LIMIT 1) as adherent_biblio_statut,
-          (SELECT adh.date_expiration FROM adherents_bibliotheque adh WHERE adh.eleve_id = e.id AND (adh.school_id = ? OR adh.school_id IS NULL) LIMIT 1) as adherent_biblio_expiration,
-          (SELECT adh.montant_cotisation_du FROM adherents_bibliotheque adh WHERE adh.eleve_id = e.id AND (adh.school_id = ? OR adh.school_id IS NULL) LIMIT 1) as adherent_biblio_cotisation_due
+          IFNULL(pagg.total_paye_arrieres, 0) as total_paye_arrieres,
+          IFNULL(pagg.total_paye_scolarite, 0) as total_paye_scolarite,
+          IFNULL(pagg.total_paye_inscription, 0) as total_paye_inscription,
+          IFNULL(pagg.total_paye_bibliotheque, 0) as total_paye_bibliotheque,
+          IFNULL(pagg.total_paye, 0) as total_paye,
+          adh.id as adherent_biblio_id,
+          adh.numero_adherent as adherent_biblio_code,
+          adh.statut as adherent_biblio_statut,
+          adh.date_expiration as adherent_biblio_expiration,
+          adh.montant_cotisation_du as adherent_biblio_cotisation_due
         FROM eleves e 
         LEFT JOIN eleve_annees ea ON (e.id = ea.eleve_id AND ea.annee_id = ?)
         LEFT JOIN classes c ON COALESCE(NULLIF(ea.classe_id, 0), NULLIF(e.classe_id, 0)) = c.id 
+        LEFT JOIN (
+          SELECT
+            p.eleve_id,
+            SUM(CASE WHEN p.type_paiement = 'Arriérés de scolarité' OR p.tranche = 'Arriérés' THEN p.montant ELSE 0 END) as total_paye_arrieres,
+            SUM(CASE WHEN p.type_paiement = 'Frais de scolarité' THEN p.montant ELSE 0 END) as total_paye_scolarite,
+            SUM(CASE WHEN p.type_paiement = 'Frais d''inscription' THEN p.montant ELSE 0 END) as total_paye_inscription,
+            SUM(CASE WHEN p.type_paiement = 'Adhésion Bibliothèque' THEN p.montant ELSE 0 END) as total_paye_bibliotheque,
+            SUM(p.montant) as total_paye
+          FROM paiements p
+          WHERE p.annee_id = ?
+            AND (p.school_id = ? OR p.school_id IS NULL)
+            AND (p.status = 'Terminé' OR p.status = 'completed')
+          GROUP BY p.eleve_id
+        ) pagg ON pagg.eleve_id = e.id
+        LEFT JOIN (
+          SELECT eleve_id, MAX(id) as id, MAX(numero_adherent) as numero_adherent, MAX(statut) as statut,
+                 MAX(date_expiration) as date_expiration, MAX(montant_cotisation_du) as montant_cotisation_du
+          FROM adherents_bibliotheque
+          WHERE school_id = ? OR school_id IS NULL
+          GROUP BY eleve_id
+        ) adh ON adh.eleve_id = e.id
         WHERE (? IS NULL OR ? = 0 OR e.school_id = ? OR e.school_id IS NULL) ${cycleFilter}
       `;
-      const params = [
-        yearId, schoolId,
-        yearId, schoolId, 
-        yearId, schoolId, 
-        yearId, schoolId, 
-        yearId, schoolId,
-        schoolId,
-        schoolId,
-        schoolId,
-        schoolId,
-        schoolId,
+      const params: any[] = [
         yearId,
+        yearId, schoolId,
+        schoolId,
         schoolId, schoolId, schoolId
       ];
       
@@ -18715,7 +19256,7 @@ function executeYearTransition(
 
   
 
-  app.post("/api/enseignants/import", authenticateToken, (req: any, res) => {
+  app.post("/api/enseignants/import", authenticateToken, async (req: any, res) => {
     try {
       const { enseignants, dryRun, mode } = req.body;
       if (!enseignants || !Array.isArray(enseignants)) {
@@ -18925,8 +19466,9 @@ function executeYearTransition(
 
       importTransaction(itemsToImport);
       logActivity(req.userId, "IMPORT", "enseignants", null, { count: createdCount, skipped: skippedCount }, schoolId);
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('enseignants_import');
+      if (createdCount > 0) {
+        await persistAccountChangeImmediately(req, 'enseignants_import');
+      }
       res.json({ success: true, count: createdCount, skipped: skippedCount, warnings });
     } catch (error: any) {
       console.error("Import teachers error:", error);
@@ -18934,7 +19476,7 @@ function executeYearTransition(
     }
   });
 
-  app.post("/api/enseignants", authenticateToken, (req: any, res) => {
+  app.post("/api/enseignants", authenticateToken, async (req: any, res) => {
     const { 
       nom, prenom, telephone, email, adresse, matieres_ids, matiere_id, matiere_principale_id, matiere_custom, matiere_nom_custom, cycle, 
       salaire_fixe, taux_horaire, statut, sexe, date_naissance, 
@@ -19064,7 +19606,7 @@ function executeYearTransition(
     const schoolCode = schoolInfo?.code_ecole || `SCH-${String(req.schoolId).padStart(4, '0')}`;
 
     logActivity(req.userId, 'CREATE', 'ENSEIGNANT', enseignantId as number, { nom, prenom, email: userEmail, matricule: finalMatricule }, req.schoolId);
-    saveCheckpoint();
+    await persistAccountChangeImmediately(req, 'enseignant_create_with_account');
     res.json({ 
       success: true,
       id: enseignantId, 
@@ -19623,7 +20165,7 @@ function executeYearTransition(
     });
   });
 
-  app.post("/api/personnel-administratif/fonde-profile", authenticateToken, (req: any, res) => {
+  app.post("/api/personnel-administratif/fonde-profile", authenticateToken, async (req: any, res) => {
     if (req.user.role !== 'admin' && req.user.role !== 'super_admin' && req.user.role !== 'fonde') {
       return res.status(403).json({ error: "Seul l'administrateur principal (Fondé) peut configurer son profil." });
     }
@@ -19688,6 +20230,7 @@ function executeYearTransition(
     } catch(e) {}
 
     logActivity(req.userId, 'UPDATE', 'FONDE_PROFILE', fondeId, { nom, prenom, matricule: finalMatricule }, req.schoolId);
+    await persistAccountChangeImmediately(req, 'fonde_profile_update');
     res.json({ success: true, id: fondeId, matricule: finalMatricule, fullName: `${prenom.trim()} ${nom.trim()}` });
   });
 
@@ -20048,7 +20591,7 @@ function executeYearTransition(
     }
   });
 
-  app.post("/api/personnel-administratif", authenticateToken, (req: any, res) => {
+  app.post("/api/personnel-administratif", authenticateToken, async (req: any, res) => {
     const { 
       nom, prenom, poste, telephone, email, adresse, sexe, date_naissance, 
       niveau_etudes, diplome, type_contrat, salaire_mensuel, statut,
@@ -20143,8 +20686,7 @@ function executeYearTransition(
     const schoolCode = schoolInfo?.code_ecole || `SCH-${String(req.schoolId).padStart(4, '0')}`;
 
     logActivity(req.userId, 'CREATE', 'PERSONNEL_ADMIN', staffId as number, { nom, prenom, poste, matricule: finalMatricule }, req.schoolId);
-    saveLocalCheckpointSync();
-    scheduleCheckpoint('personnel_create');
+    await persistAccountChangeImmediately(req, 'personnel_create_with_account');
     res.json({ 
       success: true,
       id: staffId, 
@@ -23327,6 +23869,7 @@ function executeYearTransition(
     const schoolCode = schoolInfo?.code_ecole || `SCH-${String(req.schoolId).padStart(4, '0')}`;
 
     logActivity(req.userId, 'CREATE', 'USER_STAFF', userId, { email: staff.email, role, personnel_id: staff.id }, req.schoolId);
+    await persistAccountChangeImmediately(req, 'user_generate_staff');
     res.json({ 
       success: true, 
       id: userId, 
@@ -23412,6 +23955,9 @@ function executeYearTransition(
         }
       }
 
+      if (createdCount > 0 || updatedCount > 0) {
+        await persistAccountChangeImmediately(req, 'user_sync_staff');
+      }
       res.json({
         success: true,
         created: createdCount,
@@ -23601,6 +24147,7 @@ function executeYearTransition(
     }
 
     logActivity(req.userId, 'CREATE', 'USER_TEACHER', userId, { identifiant: identifier, enseignant_id: enseignant.id }, req.schoolId);
+    await persistAccountChangeImmediately(req, 'user_generate_teacher');
     
     res.json({ 
       success: true, 
@@ -23818,6 +24365,9 @@ function executeYearTransition(
         }
       }
 
+      if (createdAccounts.length > 0) {
+        await persistAccountChangeImmediately(req, 'user_generate_teachers_batch');
+      }
       res.json({
         success: true,
         count: createdAccounts.length,
@@ -23924,6 +24474,9 @@ function executeYearTransition(
         }
       }
 
+      if (createdCount > 0 || updatedCount > 0) {
+        await persistAccountChangeImmediately(req, 'user_sync_teachers');
+      }
       res.json({ 
         success: true, 
         created: createdCount, 
@@ -24012,8 +24565,7 @@ function executeYearTransition(
       const schoolCode = schoolInfo?.code_ecole || `SCH-${String(req.schoolId).padStart(4, '0')}`;
 
       logActivity(parent_admin_id, 'CREATE', 'USER', info.lastInsertRowid as number, { email, role: assignedRole }, req.schoolId);
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('user_create');
+      await persistAccountChangeImmediately(req, 'user_create');
       res.json({ 
         success: true,
         id: info.lastInsertRowid, 
@@ -24035,7 +24587,7 @@ function executeYearTransition(
     }
   });
 
-  app.put("/api/users/:id", authenticateToken, (req: any, res) => {
+  app.put("/api/users/:id", authenticateToken, async (req: any, res) => {
     const allowedUpdaters = ['admin', 'fonde', 'super_admin', 'direction'];
     if (!allowedUpdaters.includes(req.user?.role)) {
       return res.status(403).json({ error: "Accès refusé. Droits administrateur requis." });
@@ -24068,8 +24620,7 @@ function executeYearTransition(
       `).run(nom, email, role, approuve, permissionsStr, can_write !== undefined ? can_write : 1, enseignant_id || null, personnel_id || null, eleve_id || null, id, req.schoolId);
     }
     logActivity(req.userId, 'UPDATE', 'USER', parseInt(id), { email, role }, req.schoolId);
-    saveLocalCheckpointSync();
-    scheduleCheckpoint('user_update');
+    await persistAccountChangeImmediately(req, 'user_update');
     res.json({ success: true });
   });
 
@@ -24109,6 +24660,7 @@ function executeYearTransition(
       });
       
       logActivity(req.userId, 'APPROVE', 'USER', parseInt(id), { email: user.email, role: assignedRole }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'user_approve');
       res.json({ 
         success: true, 
         otp: mailResult.simulated ? otp : undefined,
@@ -24120,11 +24672,12 @@ function executeYearTransition(
       });
     } else {
       db.prepare("UPDATE utilisateurs SET approuve = 0 WHERE id = ? AND school_id = ?").run(id, req.schoolId);
+      await persistAccountChangeImmediately(req, 'user_revoke');
       res.json({ success: true, message: "Accès révoqué." });
     }
   });
 
-  app.delete("/api/users/:id", authenticateToken, (req: any, res) => {
+  app.delete("/api/users/:id", authenticateToken, async (req: any, res) => {
     const allowedDeleters = ['admin', 'fonde', 'super_admin', 'direction'];
     if (!allowedDeleters.includes(req.user?.role)) {
       return res.status(403).json({ error: "Accès refusé. Droits administrateur requis." });
@@ -24151,9 +24704,8 @@ function executeYearTransition(
       })();
 
       logActivity(req.userId, 'DELETE', 'USER', parseInt(id), { email: user ? user.email : 'Inconnu' }, req.schoolId);
-      markExplicitDeletion();
-      saveLocalCheckpointSync();
-      scheduleCheckpoint('user_delete');
+      markExplicitAccountDeletion();
+      await persistAccountChangeImmediately(req, 'user_delete', { allowShrink: true, allowAccountShrink: true });
       res.json({ success: true });
     } catch (error: any) {
       console.error("Delete user error:", error);
@@ -24180,7 +24732,7 @@ function executeYearTransition(
     res.json(roles.map((r: any) => ({ ...r, permissions: JSON.parse(r.permissions) })));
   });
 
-  app.put("/api/role-permissions/:role", authenticateToken, (req: any, res) => {
+  app.put("/api/role-permissions/:role", authenticateToken, async (req: any, res) => {
     const { role } = req.params;
     const { permissions } = req.body;
     const permissionsStr = JSON.stringify(permissions);
@@ -24200,10 +24752,11 @@ function executeYearTransition(
     }
 
     logActivity(req.userId, 'UPDATE', 'ROLE_PERMISSIONS', null, { role, permissions }, req.schoolId);
+    await persistAccountChangeImmediately(req, 'role_permissions_update');
     res.json({ success: true, count: 1 });
   });
 
-  app.post("/api/role-permissions/sync-to-users", authenticateToken, (req: any, res) => {
+  app.post("/api/role-permissions/sync-to-users", authenticateToken, async (req: any, res) => {
     try {
       // Sync all role definitions to users of their respective roles
       const allRoles = db.prepare("SELECT role, permissions FROM role_permissions WHERE school_id = ?").all(req.schoolId) as any[];
@@ -24216,6 +24769,7 @@ function executeYearTransition(
       }
 
       logActivity(req.userId, 'SYNC', 'USER_PERMISSIONS', null, { updatedUsersCount }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'role_permissions_sync');
       res.json({ success: true, updatedUsersCount, message: `${updatedUsersCount} compte(s) utilisateur mis à jour avec succès avec les dernières autorisations accordées.` });
     } catch (error: any) {
       console.error("Sync role permissions error:", error);
@@ -24370,6 +24924,7 @@ function executeYearTransition(
         .get(userId, req.schoolId) as any;
 
       logActivity(userId, 'LINK_GOOGLE', 'USER', userId, { googleEmail: verified.email }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'auth_google_link');
       res.json({
         success: true,
         user: updatedUser ? {
@@ -24383,7 +24938,7 @@ function executeYearTransition(
     }
   });
 
-  app.post("/api/auth/profile/update", authenticateToken, (req: any, res) => {
+  app.post("/api/auth/profile/update", authenticateToken, async (req: any, res) => {
     const { id, nom, email, question, answer } = req.body;
     const requestedId = id ? Number(id) : req.userId;
     if (!nom || !email) return res.status(400).json({ error: "Données manquantes" });
@@ -24406,6 +24961,7 @@ function executeYearTransition(
       if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
       const { mot_de_passe, mot_de_passe_initial, otp_code, otp_expiry, reponse_secrete, ...userWithoutSensitive } = user;
       logActivity(req.userId, 'UPDATE_PROFILE', 'USER', req.userId, { nom, email }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'auth_profile_update');
       res.json({ success: true, user: userWithoutSensitive });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -24438,7 +24994,7 @@ function executeYearTransition(
     });
   });
 
-  app.post("/api/auth/password/reset", loginRateLimiter, (req, res) => {
+  app.post("/api/auth/password/reset", loginRateLimiter, async (req, res) => {
     const { email, code, newPassword } = req.body;
     if (!email || !code || !newPassword) return res.status(400).json({ error: "Champs manquants" });
     const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(email.toString()) as any;
@@ -24451,6 +25007,7 @@ function executeYearTransition(
     const hashedPassword = bcrypt.hashSync(newPassword, 10);
     db.prepare("UPDATE utilisateurs SET mot_de_passe = ?, otp_code = NULL, otp_expiry = NULL WHERE id = ?").run(hashedPassword, user.id);
     logActivity(user.id, 'PASSWORD_RESET', 'USER', user.id, { email }, user.school_id);
+    await persistAccountChangeImmediately(req, 'auth_password_reset');
     res.json({ success: true });
   });
 
@@ -24463,7 +25020,7 @@ function executeYearTransition(
     res.json({ question: user.question_secrete });
   });
 
-  app.post("/api/auth/password/reset-with-question", loginRateLimiter, (req, res) => {
+  app.post("/api/auth/password/reset-with-question", loginRateLimiter, async (req, res) => {
     const { email, answer, newPassword } = req.body;
     if (!email || !answer || !newPassword) return res.status(400).json({ error: "Champs manquants" });
     
@@ -24491,10 +25048,11 @@ function executeYearTransition(
     const hashedAnswer = bcrypt.hashSync(normalizedInput, 10);
     db.prepare("UPDATE utilisateurs SET mot_de_passe = ?, reponse_secrete = ? WHERE id = ?").run(hashedPassword, hashedAnswer, user.id);
     logActivity(user.id, 'PASSWORD_RESET_QUESTION', 'USER', user.id, { email }, user.school_id);
+    await persistAccountChangeImmediately(req, 'auth_password_reset_question');
     res.json({ success: true });
   });
 
-  app.post("/api/auth/password/update-question", authenticateToken, (req: any, res) => {
+  app.post("/api/auth/password/update-question", authenticateToken, async (req: any, res) => {
     const { userId, question, answer } = req.body;
     if (!question || !answer) return res.status(400).json({ error: "Champs manquants" });
     if (userId && Number(userId) !== Number(req.userId)) {
@@ -24502,10 +25060,11 @@ function executeYearTransition(
     }
     const hashedAnswer = bcrypt.hashSync(answer.toString().toLowerCase().trim(), 10);
     db.prepare("UPDATE utilisateurs SET question_secrete = ?, reponse_secrete = ? WHERE id = ?").run(question, hashedAnswer, req.userId);
+    await persistAccountChangeImmediately(req, 'auth_password_update_question');
     res.json({ success: true });
   });
 
-  app.post("/api/auth/setup-password", loginRateLimiter, (req, res) => {
+  app.post("/api/auth/setup-password", loginRateLimiter, async (req, res) => {
     const { email, otp, password, question, answer } = req.body;
     const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get((email || '').toString()) as any;
 
@@ -24527,8 +25086,7 @@ function executeYearTransition(
     `).run(hashedPassword, question || null, hashedAnswer, user.id);
 
     logActivity(user.id, 'SETUP_PASSWORD', 'USER', user.id, { email }, user.school_id);
-    saveLocalCheckpointSync();
-    scheduleCheckpoint('setup_password', 1500);
+    await persistAccountChangeImmediately(req, 'setup_password');
     res.json({ success: true });
   });
 
@@ -24631,7 +25189,7 @@ function executeYearTransition(
     }
   });
 
-  app.post("/api/auth/change-password", authenticateToken, (req: any, res) => {
+  app.post("/api/auth/change-password", authenticateToken, async (req: any, res) => {
     const { currentPassword, newPassword } = req.body;
     if (!newPassword || newPassword.length < 4) {
       return res.status(400).json({ error: "Le nouveau mot de passe doit contenir au moins 4 caractères." });
@@ -24670,8 +25228,7 @@ function executeYearTransition(
     }
 
     logActivity(user.id, 'CHANGE_PASSWORD', 'USER', user.id, { email: user.email }, user.school_id);
-    saveLocalCheckpointSync();
-    scheduleCheckpoint('change_password', 1500);
+    await persistAccountChangeImmediately(req, 'change_password');
     res.json({ success: true, message: "Mot de passe modifié avec succès !" });
   });
 
@@ -27869,11 +28426,17 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
-  // Notifications
+  // Notifications (throttle cleanup so polling stays read-only & ultra-fast)
+  let lastNotifCleanupAt = 0;
   app.get("/api/notifications", authenticateToken, (req: any, res) => {
     try {
-      // Auto-cleanup: delete notifications older than 7 days
-      db.prepare("DELETE FROM notifications WHERE date_creation <= datetime('now', '-7 days')").run();
+      const now = Date.now();
+      if (now - lastNotifCleanupAt >= 30 * 60 * 1000) {
+        lastNotifCleanupAt = now;
+        try {
+          db.prepare("DELETE FROM notifications WHERE date_creation <= datetime('now', '-7 days')").run();
+        } catch {}
+      }
 
       const notifications = db.prepare(`
         SELECT * FROM notifications 
@@ -34823,10 +35386,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         }, req);
       } catch (e) {}
 
-      markExplicitDeletion();
-      saveLocalCheckpointSync();
+      markExplicitAccountDeletion();
+      saveLocalCheckpointSync({ allowShrink: true, allowAccountShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('delete_school');
+      await saveCheckpoint('delete_school', { allowShrink: true, allowAccountShrink: true });
 
       res.json({
         success: true,
@@ -36143,10 +36706,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         db.prepare("DELETE FROM school_creation_requests WHERE id = ?").run(requestId);
       })();
 
-      markExplicitDeletion();
-      saveLocalCheckpointSync();
+      markExplicitRequestDeletion();
+      saveLocalCheckpointSync({ allowShrink: true, allowRequestShrink: true });
       (req as any)._checkpointSaved = true;
-      await saveCheckpoint('delete_school_request');
+      await saveCheckpoint('delete_school_request', { allowShrink: true, allowRequestShrink: true });
       res.json({ success: true, message: "Demande supprimée et conservée dans les archives." });
     } catch (err: any) {
       res.status(500).json({ error: "Erreur lors de la suppression de la demande." });
@@ -38512,6 +39075,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             res.setHeader('Expires', '0');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(png|jpg|jpeg|webp|gif|svg|ico|woff|woff2)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
           }
         }
       }));

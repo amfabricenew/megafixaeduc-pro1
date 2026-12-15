@@ -1,5 +1,7 @@
 import zlib from 'zlib';
 import crypto from 'crypto';
+import { promisify } from 'util';
+const gzipAsync = promisify(zlib.gzip);
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
@@ -890,37 +892,58 @@ export async function loadNormalizedStateFromSupabase(): Promise<{
 
 export async function syncCheckpointToSupabase(
   input: SaveMasterCheckpointInput,
-  options: { precomputedChecksum?: string; precomputedPayload?: string; targetVersion?: number } = {}
+  options: {
+    precomputedChecksum?: string;
+    precomputedPayload?: string;
+    targetVersion?: number;
+    knownExistingMeta?: CloudCheckpointMeta | null;
+  } = {}
 ): Promise<{ saved: boolean; version: number; skippedReason?: string }> {
   if (!isSupabaseConfigured()) {
     return { saved: false, version: 0, skippedReason: 'supabase_not_configured' };
   }
 
   let existingMeta: CloudCheckpointMeta | null = null;
-  try {
-    existingMeta = await getSupabaseCheckpointMeta();
-  } catch (metaErr: any) {
-    console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', metaErr?.message || metaErr);
-    return { saved: false, version: 0, skippedReason: 'supabase_meta_unreadable' };
+  if (options.knownExistingMeta !== undefined) {
+    existingMeta = options.knownExistingMeta;
+  } else {
+    try {
+      existingMeta = await getSupabaseCheckpointMeta();
+    } catch (metaErr: any) {
+      console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', metaErr?.message || metaErr);
+      return { saved: false, version: 0, skippedReason: 'supabase_meta_unreadable' };
+    }
   }
 
-  if (existingMeta && !input.allowShrink) {
-    if (existingMeta.superAdminCustomized && !input.superAdminCustomized) {
+  const allowAccountShrink = Boolean(input.allowAccountShrink);
+  const allowRequestShrink = Boolean(input.allowRequestShrink) || allowAccountShrink;
+  const allowConfigShrink = Boolean(input.allowConfigShrink) || allowAccountShrink;
+
+  if (existingMeta) {
+    if (existingMeta.superAdminCustomized && !input.superAdminCustomized && !allowConfigShrink) {
       return {
         saved: false,
         version: existingMeta.version,
         skippedReason: 'anti_super_admin_reset_protection',
       };
     }
-    const wouldShrink =
-      (!input.stats.hasRealData && existingMeta.hasRealData) ||
-      existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
-      existingMeta.schoolCount > input.stats.schoolCount ||
-      existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
-      existingMeta.userCount > input.stats.userCount ||
-      existingMeta.requestCount > input.stats.requestCount ||
-      existingMeta.studentCount > input.stats.studentCount;
-    if (wouldShrink) {
+    if (!allowAccountShrink) {
+      const wouldShrinkAccountsOrSchools =
+        (!input.stats.hasRealData && existingMeta.hasRealData) ||
+        existingMeta.nonDefaultSchoolCount > input.stats.nonDefaultSchoolCount ||
+        existingMeta.schoolCount > input.stats.schoolCount ||
+        existingMeta.nonTestUserCount > input.stats.nonTestUserCount ||
+        existingMeta.userCount > input.stats.userCount ||
+        (!allowRequestShrink && existingMeta.requestCount > input.stats.requestCount);
+      if (wouldShrinkAccountsOrSchools) {
+        return {
+          saved: false,
+          version: existingMeta.version,
+          skippedReason: 'anti_account_shrink_protection',
+        };
+      }
+    }
+    if (!input.allowShrink && existingMeta.studentCount > input.stats.studentCount) {
       return {
         saved: false,
         version: existingMeta.version,
@@ -930,10 +953,13 @@ export async function syncCheckpointToSupabase(
   }
 
   const checksum = options.precomputedChecksum || crypto.createHash('sha256').update(input.sqlDump, 'utf8').digest('hex');
-  const compressedPayload = options.precomputedPayload || zlib.gzipSync(Buffer.from(input.sqlDump, 'utf8')).toString('base64');
+  const compressedPayload =
+    options.precomputedPayload || (await gzipAsync(Buffer.from(input.sqlDump, 'utf8'))).toString('base64');
+  const minKnownNext = Number(input.minKnownVersion || 0) > 0 ? Number(input.minKnownVersion) + 1 : 1;
   const nextVersion = Math.max(
     options.targetVersion || 1,
-    existingMeta ? Number(existingMeta.version || 0) + 1 : 1
+    existingMeta ? Number(existingMeta.version || 0) + 1 : 1,
+    minKnownNext
   );
   const now = new Date();
   const nowIso = now.toISOString();
@@ -958,7 +984,7 @@ export async function syncCheckpointToSupabase(
       if (sdb) {
         await withTransientPgRecovery(() =>
           sdb.transaction(async (tx) => {
-            if (existingMeta && (input.allowShrink || statsShrank)) {
+            if (existingMeta && (input.allowShrink || allowAccountShrink || statsShrank)) {
               const prevRows = await tx
                 .select()
                 .from(schema.cloudCheckpoints)
@@ -1038,7 +1064,7 @@ export async function syncCheckpointToSupabase(
 
             if (normalizedData) {
               if (normalizedData.settingsValues.length > 0) {
-                if (input.allowShrink) {
+                if (allowConfigShrink) {
                   const keepKeys = Array.from(
                     new Set([...normalizedData.settingsMap.keys(), 'system_jwt_secret', 'system_jwt_secret_history', 'anti_reset_protection_enabled', 'anti_reset_protection_activated_at'])
                   );
@@ -1053,21 +1079,21 @@ export async function syncCheckpointToSupabase(
                   });
               }
 
-              if (normalizedData.planValues.length > 0 || input.allowShrink || input.allowConfigShrink) {
+              if (normalizedData.planValues.length > 0 || allowConfigShrink) {
                 await tx.delete(schema.subscriptionPlans);
                 if (normalizedData.planValues.length > 0) {
                   await tx.insert(schema.subscriptionPlans).values(normalizedData.planValues);
                 }
               }
 
-              if (normalizedData.schoolValues.length > 0 || input.allowShrink) {
+              if (normalizedData.schoolValues.length > 0 || allowAccountShrink) {
                 await tx.delete(schema.schools);
                 if (normalizedData.schoolValues.length > 0) {
                   await tx.insert(schema.schools).values(normalizedData.schoolValues);
                 }
               }
 
-              if (normalizedData.reqValues.length > 0 || input.allowShrink) {
+              if (normalizedData.reqValues.length > 0 || allowRequestShrink) {
                 await tx.delete(schema.schoolRequests);
                 if (normalizedData.reqValues.length > 0) {
                   await tx.insert(schema.schoolRequests).values(normalizedData.reqValues);
@@ -1084,11 +1110,9 @@ export async function syncCheckpointToSupabase(
                   });
               }
 
-              if (normalizedData.userValues.length > 0 || input.allowShrink) {
+              if (normalizedData.userValues.length > 0) {
                 await tx.delete(schema.users);
-                if (normalizedData.userValues.length > 0) {
-                  await tx.insert(schema.users).values(normalizedData.userValues);
-                }
+                await tx.insert(schema.users).values(normalizedData.userValues);
               }
 
               if (normalizedData.licenseValues.length > 0 || input.allowShrink) {
@@ -1159,176 +1183,220 @@ export async function syncCheckpointToSupabase(
       }
 
       if (normalizedData) {
+        const restOps: Promise<any>[] = [];
         if (normalizedData.settingsValues.length > 0) {
-          await client
-            .from('super_admin_settings')
-            .upsert(
-              normalizedData.settingsValues.map((s) => ({ key: s.key, value: s.value, updated_at: nowIso })),
-              { onConflict: 'key' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('super_admin_settings')
+                .upsert(
+                  normalizedData.settingsValues.map((s) => ({ key: s.key, value: s.value, updated_at: nowIso })),
+                  { onConflict: 'key' }
+                )
+            )
+          );
         }
         if (normalizedData.planValues.length > 0) {
-          await client
-            .from('subscription_plans')
-            .upsert(
-              normalizedData.planValues.map((p) => ({
-                id: p.id,
-                name: p.name,
-                price: p.price,
-                period: p.period,
-                type: p.type,
-                color: p.color,
-                is_recommended: p.isRecommended,
-                student_limit: p.studentLimit,
-                staff_limit: p.staffLimit,
-                features_json: p.featuresJson,
-                payload_json: p.payloadJson,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('subscription_plans')
+                .upsert(
+                  normalizedData.planValues.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                    price: p.price,
+                    period: p.period,
+                    type: p.type,
+                    color: p.color,
+                    is_recommended: p.isRecommended,
+                    student_limit: p.studentLimit,
+                    staff_limit: p.staffLimit,
+                    features_json: p.featuresJson,
+                    payload_json: p.payloadJson,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.schoolValues.length > 0) {
-          await client
-            .from('schools')
-            .upsert(
-              normalizedData.schoolValues.map((sc) => ({
-                id: sc.id,
-                nom: sc.nom,
-                code_ecole: sc.codeEcole,
-                email: sc.email,
-                telephone: sc.telephone,
-                adresse: sc.adresse,
-                pays: sc.pays,
-                devise: sc.devise,
-                plan_abonnement: sc.planAbonnement,
-                statut_abonnement: sc.statutAbonnement,
-                date_fin_abonnement: sc.dateFinAbonnement,
-                subscription_key: sc.subscriptionKey,
-                payload_json: sc.payloadJson,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('schools')
+                .upsert(
+                  normalizedData.schoolValues.map((sc) => ({
+                    id: sc.id,
+                    nom: sc.nom,
+                    code_ecole: sc.codeEcole,
+                    email: sc.email,
+                    telephone: sc.telephone,
+                    adresse: sc.adresse,
+                    pays: sc.pays,
+                    devise: sc.devise,
+                    plan_abonnement: sc.planAbonnement,
+                    statut_abonnement: sc.statutAbonnement,
+                    date_fin_abonnement: sc.dateFinAbonnement,
+                    subscription_key: sc.subscriptionKey,
+                    payload_json: sc.payloadJson,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.reqValues.length > 0) {
-          await client
-            .from('school_requests')
-            .upsert(
-              normalizedData.reqValues.map((r) => ({
-                id: r.id,
-                reference: r.reference,
-                nom_ecole: r.nomEcole,
-                email_ecole: r.emailEcole,
-                demandeur_nom: r.demandeurNom,
-                demandeur_email: r.demandeurEmail,
-                demandeur_telephone: r.demandeurTelephone,
-                plan_souhaite: r.planSouhaite,
-                statut: r.statut,
-                school_id: r.schoolId,
-                motif_rejet: r.motifRejet,
-                payload_json: r.payloadJson,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('school_requests')
+                .upsert(
+                  normalizedData.reqValues.map((r) => ({
+                    id: r.id,
+                    reference: r.reference,
+                    nom_ecole: r.nomEcole,
+                    email_ecole: r.emailEcole,
+                    demandeur_nom: r.demandeurNom,
+                    demandeur_email: r.demandeurEmail,
+                    demandeur_telephone: r.demandeurTelephone,
+                    plan_souhaite: r.planSouhaite,
+                    statut: r.statut,
+                    school_id: r.schoolId,
+                    motif_rejet: r.motifRejet,
+                    payload_json: r.payloadJson,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.userValues.length > 0) {
-          await client
-            .from('users')
-            .upsert(
-              normalizedData.userValues.map((u) => ({
-                uid: u.uid,
-                email: u.email,
-                nom: u.nom,
-                role: u.role,
-                school_id: u.schoolId,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'uid' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('users')
+                .upsert(
+                  normalizedData.userValues.map((u) => ({
+                    uid: u.uid,
+                    email: u.email,
+                    nom: u.nom,
+                    role: u.role,
+                    school_id: u.schoolId,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'uid' }
+                )
+            )
+          );
         }
         if (normalizedData.licenseValues.length > 0) {
-          await client
-            .from('subscription_licenses')
-            .upsert(
-              normalizedData.licenseValues.map((l) => ({
-                id: l.id,
-                license_key: l.licenseKey,
-                client_email: l.clientEmail,
-                school_id: l.schoolId,
-                plan: l.plan,
-                status: l.status,
-                expires_at: l.expiresAt,
-                payload_json: l.payloadJson,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('subscription_licenses')
+                .upsert(
+                  normalizedData.licenseValues.map((l) => ({
+                    id: l.id,
+                    license_key: l.licenseKey,
+                    client_email: l.clientEmail,
+                    school_id: l.schoolId,
+                    plan: l.plan,
+                    status: l.status,
+                    expires_at: l.expiresAt,
+                    payload_json: l.payloadJson,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.txValues.length > 0) {
-          await client
-            .from('subscription_transactions')
-            .upsert(
-              normalizedData.txValues.map((t) => ({
-                id: t.id,
-                reference: t.reference,
-                email: t.email,
-                school_name: t.schoolName,
-                amount: t.amount,
-                status: t.status,
-                operator: t.operator,
-                payload_json: t.payloadJson,
-                updated_at: nowIso,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('subscription_transactions')
+                .upsert(
+                  normalizedData.txValues.map((t) => ({
+                    id: t.id,
+                    reference: t.reference,
+                    email: t.email,
+                    school_name: t.schoolName,
+                    amount: t.amount,
+                    status: t.status,
+                    operator: t.operator,
+                    payload_json: t.payloadJson,
+                    updated_at: nowIso,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.notifValues.length > 0) {
-          await client
-            .from('super_admin_notifications')
-            .upsert(
-              normalizedData.notifValues.map((n) => ({
-                id: n.id,
-                type: n.type,
-                school_code: n.schoolCode,
-                titre: n.titre,
-                message: n.message,
-                lu: n.lu,
-                payload_json: n.payloadJson,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('super_admin_notifications')
+                .upsert(
+                  normalizedData.notifValues.map((n) => ({
+                    id: n.id,
+                    type: n.type,
+                    school_code: n.schoolCode,
+                    titre: n.titre,
+                    message: n.message,
+                    lu: n.lu,
+                    payload_json: n.payloadJson,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.auditValues.length > 0) {
-          await client
-            .from('saas_audit_logs')
-            .upsert(
-              normalizedData.auditValues.map((a) => ({
-                id: a.id,
-                user_id: a.userId,
-                action: a.action,
-                details: a.details,
-                ip_address: a.ipAddress,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('saas_audit_logs')
+                .upsert(
+                  normalizedData.auditValues.map((a) => ({
+                    id: a.id,
+                    user_id: a.userId,
+                    action: a.action,
+                    details: a.details,
+                    ip_address: a.ipAddress,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
         }
         if (normalizedData.archValues.length > 0) {
-          await client
-            .from('deleted_school_archives')
-            .upsert(
-              normalizedData.archValues.map((a) => ({
-                id: a.id,
-                original_school_id: a.originalSchoolId,
-                nom: a.nom,
-                code_ecole: a.codeEcole,
-                deleted_by: a.deletedBy,
-                reason: a.reason,
-                snapshot_json: a.snapshotJson,
-              })),
-              { onConflict: 'id' }
-            );
+          restOps.push(
+            Promise.resolve(
+              client
+                .from('deleted_school_archives')
+                .upsert(
+                  normalizedData.archValues.map((a) => ({
+                    id: a.id,
+                    original_school_id: a.originalSchoolId,
+                    nom: a.nom,
+                    code_ecole: a.codeEcole,
+                    deleted_by: a.deletedBy,
+                    reason: a.reason,
+                    snapshot_json: a.snapshotJson,
+                  })),
+                  { onConflict: 'id' }
+                )
+            )
+          );
+        }
+        if (restOps.length > 0) {
+          await Promise.allSettled(restOps);
         }
       }
     } catch (err) {
