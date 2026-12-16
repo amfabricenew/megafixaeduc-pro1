@@ -936,13 +936,13 @@ export default function TeacherClasses() {
                     <p className="text-sm font-medium text-slate-500">Chargement de la liste des élèves...</p>
                   </div>
                 ) : students.length > 0 ? (
-                  <div className="border border-slate-100 rounded-3xl overflow-hidden shadow-sm">
-                    <table className="w-full text-left">
+                  <div className="border border-slate-100 rounded-3xl overflow-x-auto touch-pan-x shadow-sm">
+                    <table className="w-full min-w-[520px] text-left">
                       <thead className="bg-slate-50 text-slate-500 text-[10px] font-black uppercase tracking-widest">
                         <tr>
-                          <th className="px-6 py-4">Matricule</th>
-                          <th className="px-6 py-4">Nom & Prénoms</th>
-                          <th className="px-6 py-4 w-40 text-center">Note (/20)</th>
+                          <th className="px-6 py-4 whitespace-nowrap">Matricule</th>
+                          <th className="px-6 py-4 whitespace-nowrap">Nom & Prénoms</th>
+                          <th className="px-6 py-4 w-40 text-center whitespace-nowrap">Note (/20)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">

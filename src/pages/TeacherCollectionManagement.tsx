@@ -353,7 +353,12 @@ export default function TeacherCollectionManagement() {
       toast.success(data.message || "Enseignant et cours intégrés avec succès !");
       fetchResponses();
       if (selectedResponse?.id === response.id) {
-        setSelectedResponse(prev => prev ? { ...prev, statut: 'valide', integre_emploi_temps: 1 } : null);
+        setSelectedResponse(prev => prev ? {
+          ...prev,
+          statut: 'valide',
+          integre_emploi_temps: 1,
+          integre_enseignant_id: data.teacherId || prev.integre_enseignant_id
+        } : null);
       }
     } catch (e: any) {
       toast.error(e.message);
@@ -991,22 +996,22 @@ export default function TeacherCollectionManagement() {
                   </h3>
                 </div>
 
-                <div className="border border-slate-200 rounded-2xl overflow-hidden">
-                  <table className="w-full text-left text-xs">
+                <div className="border border-slate-200 rounded-2xl overflow-x-auto touch-pan-x">
+                  <table className="w-full min-w-[480px] text-left text-xs">
                     <thead className="bg-slate-50 text-slate-600 uppercase font-bold border-b border-slate-200 text-[10px]">
                       <tr>
-                        <th className="py-2.5 px-3">Classe</th>
-                        <th className="py-2.5 px-3">Jour</th>
-                        <th className="py-2.5 px-3">Horaire</th>
-                        <th className="py-2.5 px-3">Matière</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Classe</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Jour</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Horaire</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Matière</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {(selectedResponse.emploi_du_temps || []).map((slot, sIdx) => (
                         <tr key={sIdx} className="hover:bg-slate-50/60">
-                          <td className="py-2.5 px-3 font-bold text-slate-900">{slot.classe_nom}</td>
-                          <td className="py-2.5 px-3 font-semibold text-teal-800">{slot.jour}</td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-700">{slot.heure_debut} - {slot.heure_fin}</td>
+                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{slot.classe_nom}</td>
+                          <td className="py-2.5 px-3 font-semibold text-teal-800 whitespace-nowrap">{slot.jour}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">{slot.heure_debut} - {slot.heure_fin}</td>
                           <td className="py-2.5 px-3 text-slate-500">{selectedResponse.matiere_principale}</td>
                         </tr>
                       ))}

@@ -779,11 +779,13 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
 
   const teachersForSubject = React.useMemo(() => {
     if (!formData.matiere_id) return [];
+    const selectedMat = matieres.find((m: any) => String(m.id) === String(formData.matiere_id));
+    const parentIdStr = selectedMat?.parent_id ? String(selectedMat.parent_id) : null;
     return enseignants.filter((ens: any) => {
-      const mIds = (ens.matieres_ids || '').split(',').map((id: string) => id.trim());
-      return mIds.includes(formData.matiere_id.toString());
+      const mIds = (ens.matieres_ids || '').split(',').map((id: string) => id.trim()).filter(Boolean);
+      return mIds.includes(formData.matiere_id.toString()) || (parentIdStr ? mIds.includes(parentIdStr) : false);
     });
-  }, [enseignants, formData.matiere_id]);
+  }, [enseignants, matieres, formData.matiere_id]);
 
   return (
     <div className="space-y-6">
@@ -1036,13 +1038,17 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
 
           {selectedClasse ? (
             <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse table-fixed">
+              <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between md:hidden">
+                <span className="text-[11px] font-semibold text-slate-500">Glissez horizontalement pour voir tous les jours</span>
+                <span className="text-[11px] font-bold text-primary-600">↔</span>
+              </div>
+              <div className="overflow-x-auto touch-pan-x">
+                <table className="w-full min-w-[960px] border-collapse table-fixed">
                   <thead>
                     <tr>
-                      <th className="p-4 bg-slate-50 border-b border-r text-slate-500 text-xs uppercase font-bold w-24">Heure</th>
+                      <th className="p-3 sm:p-4 bg-slate-50 border-b border-r text-slate-500 text-xs uppercase font-bold w-[115px] whitespace-nowrap">Heure</th>
                       {JOURS.map(jour => (
-                        <th key={jour} className="p-4 bg-slate-50 border-b border-r text-slate-900 text-sm font-bold w-[15%]">
+                        <th key={jour} className="p-3 sm:p-4 bg-slate-50 border-b border-r text-slate-900 text-sm font-bold min-w-[140px]">
                           {jour}
                         </th>
                       ))}
@@ -1051,9 +1057,11 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                   <tbody>
                     {HEURES.map(heure => (
                       <tr key={heure}>
-                        <td className="p-4 border-b border-r bg-slate-50/50 text-xs font-bold text-slate-500 flex items-center gap-2">
-                          <Clock size={14} />
-                          {heure}
+                        <td className="p-3 sm:p-4 border-b border-r bg-slate-50/50 text-xs font-bold text-slate-500 align-middle whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <Clock size={14} className="shrink-0" />
+                            <span>{heure}</span>
+                          </div>
                         </td>
                         {JOURS.map(jour => {
                           if (isHourCovered(jour, heure)) return null;
@@ -1089,33 +1097,33 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                               {course ? (
                                 hasConflict ? (
                                   /* CONFLICTING COURSE -> RED BACKGROUND WITH WARNING */
-                                  <div className="bg-white border-2 border-rose-500 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between shadow-md animate-pulse">
-                                    <div className="absolute -top-2 -right-2 bg-rose-600 text-white p-1 rounded-full shadow-lg z-10">
-                                      <ShieldAlert size={14} />
+                                  <div className="bg-white border-2 border-rose-500 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between shadow-md overflow-hidden">
+                                    <div className="absolute top-1.5 right-1.5 bg-rose-600 text-white p-1 rounded-full shadow-lg z-10">
+                                      <ShieldAlert size={13} />
                                     </div>
                                     <div>
-                                      <div className="flex items-center justify-between gap-1 mb-1">
-                                        <span className="inline-flex items-center gap-1 text-[9px] font-black text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded-md uppercase">
+                                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1 pr-6">
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-black text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded-md uppercase whitespace-nowrap">
                                           CONFLIT D'HORAIRE
                                         </span>
                                       </div>
-                                      <p className="text-xs font-black text-slate-900 leading-tight">
+                                      <p className="text-xs font-black text-slate-900 leading-snug break-words">
                                         {course.matiere_nom}
                                       </p>
                                       <div className="mt-2 p-2 bg-rose-50 border border-rose-100 rounded-lg">
-                                        <p className="text-[10px] text-rose-700 font-bold leading-tight">
+                                        <p className="text-[10px] text-rose-700 font-bold leading-snug break-words">
                                           Attention : Cet enseignant est déjà occupé en {course.conflict_info.classe_nom} à ces heures.
                                         </p>
                                       </div>
                                     </div>
-                                    <div className="mt-2 flex items-center justify-between">
+                                    <div className="mt-2 flex items-center justify-between gap-1">
                                       {!isSelectedClassePrimaire && (
                                         <p className="text-[10px] text-slate-500 font-medium truncate">
                                           {course.enseignant_nom ? `${course.enseignant_nom} ${course.enseignant_prenom}` : 'Enseignant non défini'}
                                         </p>
                                       )}
                                       {canWrite && (
-                                        <div className="flex gap-1 opacity-0 group-hover/item:opacity-100 transition-opacity">
+                                        <div className="flex gap-1 opacity-100 sm:opacity-0 group-hover/item:opacity-100 transition-opacity shrink-0">
                                           <button onClick={() => handleEdit(course)} className="p-1.5 bg-white text-blue-600 hover:bg-blue-50 rounded-lg shadow-sm border border-blue-100">
                                             <Edit3 size={12} />
                                           </button>
@@ -1128,18 +1136,18 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                                   </div>
                                 ) : isOther ? (
                                   /* OTHER TEACHER'S PROGRAM -> GRAYED OUT, READ ONLY */
-                                  <div className="bg-slate-200/60 border border-slate-300/80 p-2.5 rounded-xl h-full flex flex-col justify-between select-none opacity-85">
+                                  <div className="bg-slate-200/60 border border-slate-300/80 p-2.5 rounded-xl h-full flex flex-col justify-between select-none opacity-85 overflow-hidden">
                                     <div>
-                                      <div className="flex items-center justify-between gap-1 mb-1">
-                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-500 uppercase">
+                                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-500 uppercase whitespace-nowrap">
                                           <Lock size={10} className="text-slate-400" />
                                           Occupé
                                         </span>
-                                        <span className="text-[9px] text-slate-400 font-semibold">
+                                        <span className="text-[9px] text-slate-400 font-semibold whitespace-nowrap">
                                           {course.heure_debut} - {course.heure_fin}
                                         </span>
                                       </div>
-                                      <p className="text-xs font-bold text-slate-700 leading-tight line-clamp-2">
+                                      <p className="text-xs font-bold text-slate-700 leading-snug break-words">
                                         {course.matiere_nom}
                                       </p>
                                     </div>
@@ -1151,26 +1159,26 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                                   </div>
                                 ) : isMine && isAuthorizedCourse ? (
                                   /* LOGGED IN TEACHER'S APPROVED COURSE -> HIGHLIGHTED WITH EDIT / DELETE ACCESS */
-                                  <div className="bg-emerald-50 border-2 border-emerald-400 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between shadow-sm">
+                                  <div className="bg-emerald-50 border-2 border-emerald-400 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between shadow-sm overflow-hidden">
                                     <div>
-                                      <div className="flex items-center justify-between gap-1 mb-1">
-                                        <span className="inline-flex items-center gap-1 text-[9px] font-black text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-md">
+                                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-black text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-md whitespace-nowrap">
                                           <CheckCircle2 size={10} className="text-emerald-600" />
                                           Modif. Autorisée
                                         </span>
-                                        <span className="text-[9px] text-emerald-700 font-bold">
+                                        <span className="text-[9px] text-emerald-700 font-bold whitespace-nowrap">
                                           {course.heure_debut} - {course.heure_fin}
                                         </span>
                                       </div>
-                                      <p className="text-xs font-black text-emerald-950 leading-tight">
+                                      <p className="text-xs font-black text-emerald-950 leading-snug break-words">
                                         {course.matiere_nom}
                                       </p>
                                     </div>
-                                    <div className="flex items-center justify-between mt-1 pt-1 border-t border-emerald-200/60">
-                                      <p className="text-[10px] text-emerald-700 font-bold">
+                                    <div className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-emerald-200/60">
+                                      <p className="text-[10px] text-emerald-700 font-bold whitespace-nowrap">
                                         Mon créneau
                                       </p>
-                                      <div className="flex gap-1">
+                                      <div className="flex gap-1 shrink-0">
                                         <button 
                                           onClick={() => handleEdit(course)}
                                           title="Modifier ce cours"
@@ -1190,32 +1198,32 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                                   </div>
                                 ) : isTeacher && isMine ? (
                                   /* LOGGED IN TEACHER'S COURSE WITHOUT APPROVAL -> READ ONLY WITH REQUEST BUTTON */
-                                  <div className="bg-blue-50 border border-blue-200 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between">
+                                  <div className="bg-blue-50 border border-blue-200 p-2.5 rounded-xl relative group/item h-full flex flex-col justify-between overflow-hidden">
                                     <div>
-                                      <div className="flex items-center justify-between gap-1 mb-1">
-                                        <span className="text-[9px] font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded-md">
+                                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                                        <span className="text-[9px] font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded-md whitespace-nowrap">
                                           Mon cours
                                         </span>
-                                        <span className="text-[9px] text-blue-500 font-semibold">
+                                        <span className="text-[9px] text-blue-500 font-semibold whitespace-nowrap">
                                           {course.heure_debut} - {course.heure_fin}
                                         </span>
                                       </div>
-                                      <p className="text-xs font-black text-blue-950 leading-tight">
+                                      <p className="text-xs font-black text-blue-950 leading-snug break-words">
                                         {course.matiere_nom}
                                       </p>
                                     </div>
                                     <button
                                       onClick={() => openRequestForCourse(course)}
-                                      className="mt-2 w-full py-1 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors"
+                                      className="mt-2 w-full py-1 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
                                     >
-                                      <Clock size={10} className="text-amber-600" />
+                                      <Clock size={10} className="text-amber-600 shrink-0" />
                                       Demander modif
                                     </button>
                                   </div>
                                 ) : (
                                   /* STAFF / ADMIN VIEW OR GENERAL VIEW */
-                                  <div className="bg-primary-50 border border-primary-100 p-3 rounded-xl relative group/item h-full flex flex-col justify-center overflow-hidden">
-                                    <p className="text-xs font-black text-primary-900 leading-tight whitespace-normal" style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                                  <div className="bg-primary-50 border border-primary-100 p-2.5 sm:p-3 rounded-xl relative group/item h-full flex flex-col justify-center overflow-hidden">
+                                    <p className="text-xs font-black text-primary-900 leading-snug break-words">
                                       {course.matiere_nom}
                                     </p>
                                     {!isSelectedClassePrimaire && (
@@ -1223,7 +1231,7 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                                         {course.enseignant_nom ? `${course.enseignant_nom} ${course.enseignant_prenom}` : 'Aucun prof'}
                                       </p>
                                     )}
-                                    <p className="text-[9px] text-primary-400 mt-1 font-bold">
+                                    <p className="text-[9px] text-primary-400 mt-1 font-bold whitespace-nowrap">
                                       {course.heure_debut} - {course.heure_fin}
                                     </p>
                                     {canWrite && (
@@ -1356,13 +1364,17 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                   {teacherEmplois.length} cours programmé(s)
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse table-fixed">
+              <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between md:hidden">
+                <span className="text-[11px] font-semibold text-slate-500">Glissez horizontalement pour voir tous les jours</span>
+                <span className="text-[11px] font-bold text-primary-600">↔</span>
+              </div>
+              <div className="overflow-x-auto touch-pan-x">
+                <table className="w-full min-w-[960px] border-collapse table-fixed">
                   <thead>
                     <tr>
-                      <th className="p-4 bg-slate-50 border-b border-r text-slate-500 text-xs uppercase font-bold w-24">Heure</th>
+                      <th className="p-3 sm:p-4 bg-slate-50 border-b border-r text-slate-500 text-xs uppercase font-bold w-[115px] whitespace-nowrap">Heure</th>
                       {JOURS.map(jour => (
-                        <th key={jour} className="p-4 bg-slate-50 border-b border-r text-slate-900 text-sm font-bold w-[15%]">
+                        <th key={jour} className="p-3 sm:p-4 bg-slate-50 border-b border-r text-slate-900 text-sm font-bold min-w-[140px]">
                           {jour}
                         </th>
                       ))}
@@ -1371,9 +1383,11 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                   <tbody>
                     {HEURES.map(heure => (
                       <tr key={heure}>
-                        <td className="p-4 border-b border-r bg-slate-50/50 text-xs font-bold text-slate-500 flex items-center gap-2">
-                          <Clock size={14} />
-                          {heure}
+                        <td className="p-3 sm:p-4 border-b border-r bg-slate-50/50 text-xs font-bold text-slate-500 align-middle whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <Clock size={14} className="shrink-0" />
+                            <span>{heure}</span>
+                          </div>
                         </td>
                         {JOURS.map(jour => {
                           if (isTeacherHourCovered(jour, heure)) return null;
@@ -1390,22 +1404,22 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                             >
                               {course ? (
                                 <div 
-                                  className="bg-blue-50 border border-blue-200 p-3 rounded-xl h-full flex flex-col justify-between"
+                                  className="bg-blue-50 border border-blue-200 p-2.5 sm:p-3 rounded-xl h-full flex flex-col justify-between overflow-hidden"
                                   style={span > 1 ? { minHeight: `${span * 75 - 16}px` } : undefined}
                                 >
                                   <div>
-                                    <div className="flex items-center justify-between gap-1 mb-1">
-                                      <span className="text-xs text-blue-700 font-bold bg-blue-100 px-2 py-0.5 rounded-md w-fit">
+                                    <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
+                                      <span className="text-[11px] text-blue-700 font-bold bg-blue-100 px-2 py-0.5 rounded-md w-fit whitespace-nowrap">
                                         Classe: {course.classe_nom}
                                       </span>
-                                      <span className="text-[10px] text-blue-600 font-bold">
+                                      <span className="text-[10px] text-blue-600 font-bold whitespace-nowrap">
                                         {course.heure_debut} - {course.heure_fin}
                                       </span>
                                     </div>
-                                    <p className="text-xs font-black text-blue-900 leading-tight mt-1">{course.matiere_nom}</p>
+                                    <p className="text-xs font-black text-blue-900 leading-snug break-words mt-1">{course.matiere_nom}</p>
                                   </div>
                                   {span > 1 && (
-                                    <div className="mt-2 pt-1 border-t border-blue-200/60 flex items-center justify-between text-[10px] text-blue-700 font-semibold">
+                                    <div className="mt-2 pt-1 border-t border-blue-200/60 flex items-center justify-between text-[10px] text-blue-700 font-semibold whitespace-nowrap">
                                       <span>Durée : {span} heure(s)</span>
                                     </div>
                                   )}
@@ -1516,11 +1530,13 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                     const association = classMatieres.find((cm: any) => String(cm.matiere_id || cm.id) === String(mId));
                     let nextEnsId = association?.enseignant_id ? String(association.enseignant_id) : formData.enseignant_id;
                     
-                    // Validate if teacher teaches this subject
+                    // Validate if teacher teaches this subject or its parent subject
+                    const selectedMat = matieres.find((mt: any) => String(mt.id) === String(mId));
+                    const parentIdStr = selectedMat?.parent_id ? String(selectedMat.parent_id) : null;
                     const canTeach = enseignants.some(ens => {
                       if (ens.id.toString() !== nextEnsId) return false;
-                      const mIds = (ens.matieres_ids || '').split(',').map((id: string) => id.trim());
-                      return mIds.includes(mId.toString());
+                      const mIds = (ens.matieres_ids || '').split(',').map((id: string) => id.trim()).filter(Boolean);
+                      return mIds.includes(mId.toString()) || (parentIdStr ? mIds.includes(parentIdStr) : false);
                     });
                     
                     if (!canTeach) nextEnsId = '';

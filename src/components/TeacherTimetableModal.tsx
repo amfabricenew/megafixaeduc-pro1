@@ -249,13 +249,17 @@ export default function TeacherTimetableModal({ teacher, isOpen, onClose, school
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto border border-slate-200 rounded-2xl shadow-sm">
-              <table className="w-full text-center border-collapse min-w-[700px]">
+            <div className="overflow-x-auto touch-pan-x border border-slate-200 rounded-2xl shadow-sm">
+              <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between md:hidden">
+                <span className="text-[11px] font-semibold text-slate-500">Glissez horizontalement pour voir tous les jours</span>
+                <span className="text-[11px] font-bold text-blue-600">↔</span>
+              </div>
+              <table className="w-full text-center border-collapse min-w-[900px] table-fixed">
                 <thead>
                   <tr className="bg-blue-900 text-white text-xs font-bold">
-                    <th className="p-3 border-r border-blue-800 w-28">Heure</th>
+                    <th className="p-3 border-r border-blue-800 w-[115px] whitespace-nowrap">Heure</th>
                     {JOURS.map(j => (
-                      <th key={j} className="p-3 border-r border-blue-800 uppercase">{j}</th>
+                      <th key={j} className="p-3 border-r border-blue-800 uppercase min-w-[130px]">{j}</th>
                     ))}
                   </tr>
                 </thead>
@@ -281,24 +285,24 @@ export default function TeacherTimetableModal({ teacher, isOpen, onClose, school
                                 style={span > 1 ? { height: `${span * 70}px` } : undefined}
                               >
                                 <div 
-                                  className="p-2.5 bg-white rounded-xl border border-indigo-200 shadow-2xs flex flex-col justify-between h-full"
+                                  className="p-2.5 bg-white rounded-xl border border-indigo-200 shadow-2xs flex flex-col justify-between h-full overflow-hidden"
                                   style={span > 1 ? { minHeight: `${span * 70 - 16}px` } : undefined}
                                 >
                                   <div>
                                     <div className="flex items-center justify-between text-indigo-900 font-black text-xs">
-                                      <span>{course.matiere_nom}</span>
+                                      <span className="leading-snug break-words">{course.matiere_nom}</span>
                                     </div>
-                                    <div className="flex items-center justify-between text-[11px] text-blue-700 mt-1">
-                                      <span className="bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-bold">
+                                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-blue-700 mt-1">
+                                      <span className="bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">
                                         {course.classe_nom}
                                       </span>
-                                      <span className="text-[10px] text-slate-500 font-semibold">
+                                      <span className="text-[10px] text-slate-500 font-semibold whitespace-nowrap">
                                         {course.heure_debut} - {course.heure_fin}
                                       </span>
                                     </div>
                                   </div>
                                   {span > 1 && (
-                                    <div className="mt-2 pt-1 border-t border-indigo-100 flex items-center justify-between text-[10px] text-indigo-600 font-semibold">
+                                    <div className="mt-2 pt-1 border-t border-indigo-100 flex items-center justify-between text-[10px] text-indigo-600 font-semibold whitespace-nowrap">
                                       <span>Durée : {span}h</span>
                                     </div>
                                   )}

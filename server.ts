@@ -10277,6 +10277,33 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
               traite_par = ?, date_traitement = ?
           WHERE id = ? AND school_id = ?
         `).run(remarques_admin || null, req.userId, now, id, schoolId);
+
+        // If already linked/integrated (or already has timetable slots), re-sync classes & user link
+        if (current.integre_enseignant_id || current.integre_emploi_temps === 1) {
+          let tId = current.integre_enseignant_id;
+          const cleanEmail = (current.email || '').trim().toLowerCase();
+          if (tId && cleanEmail) {
+            db.prepare(`
+              UPDATE utilisateurs
+              SET enseignant_id = COALESCE(enseignant_id, ?)
+              WHERE school_id = ? AND (LOWER(TRIM(email)) = ? OR LOWER(TRIM(identifiant)) = ?)
+            `).run(tId, schoolId, cleanEmail, cleanEmail);
+          }
+          if (tId) {
+            const slotsRows = db.prepare("SELECT DISTINCT classe_id, matiere_id FROM emplois_du_temps WHERE enseignant_id = ? AND school_id = ?").all(tId, schoolId) as any[];
+            for (const sl of slotsRows) {
+              if (!sl.classe_id || !sl.matiere_id) continue;
+              const cm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(sl.classe_id, sl.matiere_id, schoolId) as any;
+              if (cm) {
+                if (!cm.enseignant_id) {
+                  db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE id = ?").run(tId, cm.id);
+                }
+              } else {
+                db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, coefficient, school_id) VALUES (?, ?, ?, 2, ?)").run(sl.classe_id, sl.matiere_id, tId, schoolId);
+              }
+            }
+          }
+        }
       } else if (action === 'rejeter') {
         db.prepare(`
           UPDATE collecte_enseignants_reponses
@@ -10313,6 +10340,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ error: "Action non reconnue." });
       }
 
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
+
       const updated = db.prepare("SELECT * FROM collecte_enseignants_reponses WHERE id = ?").get(id) as any;
       if (updated) {
         updated.classes_tenues = typeof updated.classes_tenues === 'string' ? JSON.parse(updated.classes_tenues || '[]') : updated.classes_tenues;
@@ -10347,32 +10377,30 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       let classesTenues: any[] = [];
       let emploiDuTemps: any[] = [];
       try {
-        classesTenues = typeof reponse.classes_tenues === 'string' ? JSON.parse(reponse.classes_tenues || '[]') : reponse.classes_tenues;
-        emploiDuTemps = typeof reponse.emploi_du_temps === 'string' ? JSON.parse(reponse.emploi_du_temps || '[]') : reponse.emploi_du_temps;
+        classesTenues = typeof reponse.classes_tenues === 'string' ? JSON.parse(reponse.classes_tenues || '[]') : (reponse.classes_tenues || []);
+        emploiDuTemps = typeof reponse.emploi_du_temps === 'string' ? JSON.parse(reponse.emploi_du_temps || '[]') : (reponse.emploi_du_temps || []);
       } catch (e) {}
 
       let teacherId = reponse.integre_enseignant_id;
+      const cleanEmail = (reponse.email || '').trim().toLowerCase();
+      const cleanNom = (reponse.nom || '').trim();
+      const cleanPrenom = (reponse.prenom || '').trim();
 
       db.transaction(() => {
         // 1. Create or Find Teacher
         if (!teacherId) {
-          const cleanEmail = (reponse.email || '').trim().toLowerCase();
-          const cleanNom = (reponse.nom || '').trim();
-          const cleanPrenom = (reponse.prenom || '').trim();
-
           let existingTeacher = null;
           if (cleanEmail) {
-            existingTeacher = db.prepare("SELECT id FROM enseignants WHERE LOWER(email) = ? AND school_id = ?").get(cleanEmail, schoolId) as any;
+            existingTeacher = db.prepare("SELECT id FROM enseignants WHERE LOWER(TRIM(email)) = ? AND school_id = ?").get(cleanEmail, schoolId) as any;
           }
-          if (!existingTeacher) {
-            existingTeacher = db.prepare("SELECT id FROM enseignants WHERE LOWER(nom) = LOWER(?) AND LOWER(prenom) = LOWER(?) AND school_id = ?").get(cleanNom, cleanPrenom, schoolId) as any;
+          if (!existingTeacher && cleanNom && cleanPrenom) {
+            existingTeacher = db.prepare("SELECT id FROM enseignants WHERE LOWER(TRIM(nom)) = LOWER(?) AND LOWER(TRIM(prenom)) = LOWER(?) AND school_id = ?").get(cleanNom, cleanPrenom, schoolId) as any;
           }
 
           if (existingTeacher) {
             teacherId = existingTeacher.id;
-            // Update phone if not set
             if (reponse.telephone) {
-              db.prepare("UPDATE enseignants SET telephone = COALESCE(telephone, ?) WHERE id = ? AND school_id = ?").run(reponse.telephone, teacherId, schoolId);
+              db.prepare("UPDATE enseignants SET telephone = COALESCE(telephone, ?), email = COALESCE(email, ?) WHERE id = ? AND school_id = ?").run(reponse.telephone, cleanEmail || null, teacherId, schoolId);
             }
           } else {
             const currentYear = new Date().getFullYear();
@@ -10388,24 +10416,47 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           }
         }
 
+        // 1b. Auto-link existing user account(s) for this teacher so classes immediately appear in their teacher space
+        if (teacherId) {
+          if (cleanEmail) {
+            db.prepare(`
+              UPDATE utilisateurs
+              SET enseignant_id = COALESCE(enseignant_id, ?)
+              WHERE school_id = ? AND (LOWER(TRIM(email)) = ? OR LOWER(TRIM(identifiant)) = ?)
+            `).run(teacherId, schoolId, cleanEmail, cleanEmail);
+          }
+          if (cleanNom) {
+            const fullNamePattern = `${cleanNom} ${cleanPrenom}`.trim().toLowerCase();
+            const reverseNamePattern = `${cleanPrenom} ${cleanNom}`.trim().toLowerCase();
+            db.prepare(`
+              UPDATE utilisateurs
+              SET enseignant_id = ?
+              WHERE school_id = ? AND role = 'enseignant' AND enseignant_id IS NULL
+                AND (LOWER(TRIM(nom)) = ? OR LOWER(TRIM(nom)) = ?)
+            `).run(teacherId, schoolId, fullNamePattern, reverseNamePattern);
+          }
+        }
+
         // 2. Link Subjects (Matière principale & Matière secondaire)
         const subjectsToAdd = [reponse.matiere_principale, reponse.matiere_secondaire].filter(m => m && typeof m === 'string' && m.trim().length > 0);
         const resolvedSubjectIds: number[] = [];
 
-        for (const subName of subjectsToAdd) {
+        const resolveOrCreateSubject = (subName: string): number => {
           const trimmed = subName.trim();
-          let mat = db.prepare("SELECT id FROM matieres WHERE LOWER(nom) = LOWER(?) AND school_id = ?").get(trimmed, schoolId) as any;
+          let mat = db.prepare("SELECT id FROM matieres WHERE LOWER(TRIM(nom)) = LOWER(?) AND school_id = ?").get(trimmed, schoolId) as any;
           if (!mat) {
-            const insMat = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, school_id) VALUES (?, 2, 'Secondaire', ?)").run(trimmed, schoolId);
+            const insMat = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, cycle, school_id) VALUES (?, 2, 'Secondaire', 'secondaire', ?)").run(trimmed, schoolId);
             mat = { id: insMat.lastInsertRowid };
           }
-          resolvedSubjectIds.push(mat.id);
-
-          // Link in enseignant_matieres
           const existsLink = db.prepare("SELECT 1 FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ?").get(teacherId, mat.id);
           if (!existsLink) {
             db.prepare("INSERT OR IGNORE INTO enseignant_matieres (enseignant_id, matiere_id, school_id) VALUES (?, ?, ?)").run(teacherId, mat.id, schoolId);
           }
+          return Number(mat.id);
+        };
+
+        for (const subName of subjectsToAdd) {
+          resolvedSubjectIds.push(resolveOrCreateSubject(subName));
         }
 
         const mainMatiereId = resolvedSubjectIds[0] || null;
@@ -10413,55 +10464,89 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           db.prepare("UPDATE enseignants SET matiere_principale_id = COALESCE(matiere_principale_id, ?) WHERE id = ? AND school_id = ?").run(mainMatiereId, teacherId, schoolId);
         }
 
-        // 3. Link Teacher to Classes in classe_matieres (only for classes owned by schoolId)
-        for (const cls of classesTenues) {
-          const classId = typeof cls === 'object' ? (cls.id || cls.classe_id) : cls;
+        const linkTeacherToClassSubject = (classId: number, subjectId: number) => {
+          if (!classId || !subjectId || !teacherId) return;
+          const existsCm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND (school_id = ? OR school_id IS NULL)").get(classId, subjectId, schoolId) as any;
+          if (existsCm) {
+            db.prepare("UPDATE classe_matieres SET enseignant_id = ?, school_id = COALESCE(school_id, ?) WHERE id = ?").run(teacherId, schoolId, existsCm.id);
+          } else {
+            db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, coefficient, school_id) VALUES (?, ?, ?, 2, ?)").run(classId, subjectId, teacherId, schoolId);
+          }
+          // Also propagate default teacher to any unassigned child sub-subjects already in this class
+          const subChildren = db.prepare("SELECT id FROM matieres WHERE parent_id = ? AND school_id = ?").all(subjectId, schoolId) as any[];
+          for (const ch of subChildren) {
+            db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ? AND enseignant_id IS NULL").run(teacherId, classId, ch.id, schoolId);
+          }
+        };
+
+        // Collect all concerned class IDs (from classesTenues AND from emploiDuTemps slots)
+        const concernedClassIds = new Set<number>();
+        for (const cls of (Array.isArray(classesTenues) ? classesTenues : [])) {
+          let classId = typeof cls === 'object' ? (cls.id || cls.classe_id) : cls;
+          if (!classId && typeof cls === 'object' && cls.nom) {
+            const byName = db.prepare("SELECT id FROM classes WHERE LOWER(TRIM(nom)) = LOWER(TRIM(?)) AND school_id = ? ORDER BY id DESC LIMIT 1").get(cls.nom, schoolId) as any;
+            classId = byName?.id;
+          }
           if (classId) {
-            const ownedClass = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classId, schoolId);
-            if (!ownedClass) continue;
-            for (const sId of (resolvedSubjectIds.length > 0 ? resolvedSubjectIds : [mainMatiereId]).filter(Boolean)) {
-              const existsCm = db.prepare("SELECT 1 FROM classe_matieres WHERE classe_id = ? AND matiere_id = ?").get(classId, sId);
-              if (existsCm) {
-                db.prepare("UPDATE classe_matieres SET enseignant_id = ?, school_id = COALESCE(school_id, ?) WHERE classe_id = ? AND matiere_id = ?").run(teacherId, schoolId, classId, sId);
-              } else {
-                db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, coefficient, school_id) VALUES (?, ?, ?, 2, ?)").run(classId, sId, teacherId, schoolId);
-              }
-            }
+            const ownedClass = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classId, schoolId) as any;
+            if (ownedClass) concernedClassIds.add(Number(ownedClass.id));
           }
         }
 
-        // 4. Inject Timetable slots into emplois_du_temps
-        let slotsCount = 0;
+        // 4. Inject Timetable slots into emplois_du_temps and collect any classes/subjects from slots
         if (Array.isArray(emploiDuTemps) && emploiDuTemps.length > 0) {
           for (const slot of emploiDuTemps) {
-            const classId = slot.classe_id || slot.id_classe;
+            let classId = slot.classe_id || slot.id_classe;
+            if (!classId && slot.classe_nom) {
+              const byName = db.prepare("SELECT id FROM classes WHERE LOWER(TRIM(nom)) = LOWER(TRIM(?)) AND school_id = ? ORDER BY id DESC LIMIT 1").get(slot.classe_nom, schoolId) as any;
+              classId = byName?.id;
+            }
             const jour = slot.jour;
             const hDebut = slot.heure_debut;
             const hFin = slot.heure_fin;
             const salleId = slot.salle_id || null;
+            let slotMatiereId = slot.matiere_id ? Number(slot.matiere_id) : null;
+            if (!slotMatiereId && slot.matiere_nom && typeof slot.matiere_nom === 'string' && slot.matiere_nom.trim()) {
+              slotMatiereId = resolveOrCreateSubject(slot.matiere_nom);
+            }
+            const effectiveMatiereId = slotMatiereId || mainMatiereId;
 
             if (classId && jour && hDebut && hFin) {
-              const ownedClass = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classId, schoolId);
+              const ownedClass = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classId, schoolId) as any;
               if (!ownedClass) continue;
+              const numericClassId = Number(ownedClass.id);
+              concernedClassIds.add(numericClassId);
+
               const existingSlot = db.prepare(`
                 SELECT id FROM emplois_du_temps 
                 WHERE classe_id = ? AND jour = ? AND heure_debut = ? AND school_id = ?
-              `).get(classId, jour, hDebut, schoolId) as any;
+              `).get(numericClassId, jour, hDebut, schoolId) as any;
 
               if (existingSlot) {
                 db.prepare(`
                   UPDATE emplois_du_temps 
                   SET enseignant_id = ?, matiere_id = COALESCE(?, matiere_id), heure_fin = ?, salle_id = COALESCE(?, salle_id)
                   WHERE id = ? AND school_id = ?
-                `).run(teacherId, mainMatiereId, hFin, salleId, existingSlot.id, schoolId);
+                `).run(teacherId, effectiveMatiereId, hFin, salleId, existingSlot.id, schoolId);
               } else {
                 db.prepare(`
                   INSERT INTO emplois_du_temps (classe_id, jour, heure_debut, heure_fin, matiere_id, enseignant_id, salle_id, school_id)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                `).run(classId, jour, hDebut, hFin, mainMatiereId, teacherId, salleId, schoolId);
+                `).run(numericClassId, jour, hDebut, hFin, effectiveMatiereId, teacherId, salleId, schoolId);
               }
-              slotsCount++;
+
+              if (effectiveMatiereId) {
+                linkTeacherToClassSubject(numericClassId, effectiveMatiereId);
+              }
             }
+          }
+        }
+
+        // 3. Ensure every concerned class (both classesTenues and timetable classes) is assigned to the teacher
+        const subjectList = (resolvedSubjectIds.length > 0 ? resolvedSubjectIds : [mainMatiereId]).filter(Boolean) as number[];
+        for (const classId of concernedClassIds) {
+          for (const sId of subjectList) {
+            linkTeacherToClassSubject(classId, sId);
           }
         }
 
@@ -10473,6 +10558,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           WHERE id = ? AND school_id = ?
         `).run(teacherId, req.userId, id, schoolId);
       })();
+
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
 
       res.json({
         success: true,
@@ -12354,10 +12442,16 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     `).all(id, req.schoolId);
     
     let matieres = db.prepare(`
-      SELECT cm.*, cm.matiere_id as id, m.nom as matiere_nom, m.categorie, m.parent_id, m.est_disciplinaire, e.nom as enseignant_nom, e.prenom as enseignant_prenom
+      SELECT cm.*, cm.matiere_id as id, m.nom as matiere_nom, m.categorie, m.parent_id, m.est_disciplinaire,
+        COALESCE(cm.enseignant_id, pcm.enseignant_id) as enseignant_id,
+        COALESCE(e.nom, pe.nom) as enseignant_nom,
+        COALESCE(e.prenom, pe.prenom) as enseignant_prenom,
+        CASE WHEN cm.enseignant_id IS NULL AND pcm.enseignant_id IS NOT NULL THEN 1 ELSE 0 END as enseignant_herite_parent
       FROM classe_matieres cm
       JOIN matieres m ON cm.matiere_id = m.id
       LEFT JOIN enseignants e ON cm.enseignant_id = e.id
+      LEFT JOIN classe_matieres pcm ON cm.classe_id = pcm.classe_id AND m.parent_id = pcm.matiere_id AND (pcm.school_id = cm.school_id OR pcm.school_id IS NULL)
+      LEFT JOIN enseignants pe ON pcm.enseignant_id = pe.id
       WHERE cm.classe_id = ? AND cm.school_id = ?
       ORDER BY m.nom
     `).all(id, req.schoolId) as any[];
@@ -12422,13 +12516,31 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     
     try {
       if (assignments && Array.isArray(assignments)) {
+        const assignmentTeacherMap = new Map<number, any>();
+        assignments.forEach((a: any) => {
+          const tId = (a.enseignant_id === "" || a.enseignant_id === 0 || a.enseignant_id === "0") ? null : a.enseignant_id;
+          if (tId) assignmentTeacherMap.set(Number(a.matiere_id), tId);
+        });
         const stmt = db.prepare("INSERT OR REPLACE INTO classe_matieres (classe_id, matiere_id, enseignant_id, heures_hebdo, coefficient, school_id) VALUES (?, ?, ?, ?, ?, ?)");
         const insertMany = db.transaction((list) => {
           for (const a of list) {
-            stmt.run(id, a.matiere_id, a.enseignant_id || null, a.heures_hebdo || 0, a.coefficient || 1, req.schoolId);
+            let teacherId = (a.enseignant_id === "" || a.enseignant_id === 0 || a.enseignant_id === "0") ? null : (a.enseignant_id || null);
+            if (!teacherId) {
+              const subMeta = db.prepare("SELECT parent_id FROM matieres WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(a.matiere_id, req.schoolId) as any;
+              if (subMeta?.parent_id) {
+                teacherId = assignmentTeacherMap.get(Number(subMeta.parent_id)) || null;
+                if (!teacherId) {
+                  const parentCm = db.prepare("SELECT enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(id, subMeta.parent_id, req.schoolId) as any;
+                  teacherId = parentCm?.enseignant_id || null;
+                }
+              }
+            }
+            stmt.run(id, a.matiere_id, teacherId, a.heures_hebdo || 0, a.coefficient || 1, req.schoolId);
           }
         });
         insertMany(assignments);
+        saveLocalCheckpointSync();
+        scheduleCheckpoint();
       }
       res.json({ success: true });
     } catch (error: any) {
@@ -12442,11 +12554,25 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     const { enseignant_id, heures_hebdo, coefficient } = req.body;
     
     // Convert empty string/zero to null to avoid FK constraint error
-    const teacherId = (enseignant_id === "" || enseignant_id === 0 || enseignant_id === "0") ? null : enseignant_id;
+    let teacherId = (enseignant_id === "" || enseignant_id === 0 || enseignant_id === "0" || enseignant_id === undefined) ? null : enseignant_id;
     
     try {
-      db.prepare("UPDATE classe_matieres SET enseignant_id = ?, heures_hebdo = ?, coefficient = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ?")
+      if (!teacherId) {
+        const subMeta = db.prepare("SELECT parent_id FROM matieres WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(matiereId, req.schoolId) as any;
+        if (subMeta?.parent_id) {
+          const parentCm = db.prepare("SELECT enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(id, subMeta.parent_id, req.schoolId) as any;
+          if (parentCm?.enseignant_id) teacherId = parentCm.enseignant_id;
+        }
+      }
+
+      const upd = db.prepare("UPDATE classe_matieres SET enseignant_id = ?, heures_hebdo = ?, coefficient = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ?")
         .run(teacherId, heures_hebdo || 0, coefficient || 1, id, matiereId, req.schoolId);
+      if (upd.changes === 0) {
+        db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, heures_hebdo, coefficient, school_id) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(id, matiereId, teacherId, heures_hebdo || 0, coefficient || 1, req.schoolId);
+      }
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
       res.json({ success: true });
     } catch (error: any) {
       console.error("Error updating class matiere:", error);
@@ -15449,13 +15575,20 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         teacher = db.prepare("SELECT * FROM enseignants WHERE id = ?").get(teacherId) as any;
       }
 
-      // If still not found, try by email or user name
+      // If still not found, try by email or identifiant
       if (!teacher && req.user?.email) {
-        teacher = db.prepare("SELECT * FROM enseignants WHERE LOWER(email) = LOWER(?) AND (school_id = ? OR school_id IS NULL)").get(req.user.email, schoolId) as any;
+        teacher = db.prepare("SELECT * FROM enseignants WHERE (LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(email)) = LOWER(TRIM(?))) AND (school_id = ? OR school_id IS NULL)").get(req.user.email, req.user.identifiant || req.user.email, schoolId) as any;
         if (teacher) teacherId = teacher.id;
       }
 
-      // Classes assigned to teacher
+      if (teacherId && req.userId) {
+        const userRow = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
+        if (userRow && !userRow.enseignant_id) {
+          db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacherId, req.userId);
+        }
+      }
+
+      // Classes assigned to teacher (including via timetable slots, classe_matieres, or class teacher / PP)
       let assignedClasses: any[] = [];
       if (teacherId) {
         assignedClasses = db.prepare(`
@@ -15463,14 +15596,22 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
             (SELECT COUNT(*) FROM eleve_annees ea WHERE ea.classe_id = c.id AND (ea.school_id = ? OR ea.school_id IS NULL)) as student_count
           FROM classes c
           LEFT JOIN classe_matieres cm ON c.id = cm.classe_id
-          WHERE (c.enseignant_id = ? OR c.professeur_principal_id = ? OR cm.enseignant_id = ?)
+          WHERE (
+            c.enseignant_id = ?
+            OR c.professeur_principal_id = ?
+            OR cm.enseignant_id = ?
+            OR EXISTS (
+              SELECT 1 FROM emplois_du_temps ed
+              WHERE ed.classe_id = c.id AND ed.enseignant_id = ? AND (ed.school_id = ? OR ed.school_id IS NULL)
+            )
+          )
             AND (c.school_id = ? OR c.school_id IS NULL)
             ${yearId ? `AND (c.annee_id = ${yearId} OR c.annee_id IS NULL)` : ''}
           ORDER BY c.nom
-        `).all(schoolId, teacherId, teacherId, teacherId, schoolId);
+        `).all(schoolId, teacherId, teacherId, teacherId, teacherId, schoolId, schoolId);
       }
 
-      // Subjects assigned to teacher
+      // Subjects assigned to teacher (including via timetable slots)
       let assignedSubjects: any[] = [];
       if (teacherId) {
         assignedSubjects = db.prepare(`
@@ -15478,10 +15619,17 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           FROM matieres m
           LEFT JOIN classe_matieres cm ON m.id = cm.matiere_id
           LEFT JOIN enseignant_matieres em ON m.id = em.matiere_id
-          WHERE (cm.enseignant_id = ? OR em.enseignant_id = ?)
+          WHERE (
+            cm.enseignant_id = ?
+            OR em.enseignant_id = ?
+            OR EXISTS (
+              SELECT 1 FROM emplois_du_temps ed
+              WHERE ed.matiere_id = m.id AND ed.enseignant_id = ? AND (ed.school_id = ? OR ed.school_id IS NULL)
+            )
+          )
             AND (m.school_id = ? OR m.school_id IS NULL)
           ORDER BY m.nom
-        `).all(teacherId, teacherId, schoolId);
+        `).all(teacherId, teacherId, teacherId, schoolId, schoolId);
       }
 
       // Exams submitted by teacher
@@ -22280,23 +22428,29 @@ function executeYearTransition(
   app.get("/api/enseignants/par-matiere/:matiereId", authenticateToken, (req: any, res) => {
     const { matiereId } = req.params;
     const { cycle } = req.query;
-    const matiere = db.prepare("SELECT nom FROM matieres WHERE id = ? AND school_id = ?").get(matiereId, req.schoolId) as any;
-    
+    const matiere = db.prepare("SELECT id, nom, parent_id FROM matieres WHERE id = ? AND school_id = ?").get(matiereId, req.schoolId) as any;
+    const targetSubjectIds = [Number(matiereId)];
+    if (matiere?.parent_id && !targetSubjectIds.includes(Number(matiere.parent_id))) {
+      targetSubjectIds.push(Number(matiere.parent_id));
+    }
+
+    const placeholders = targetSubjectIds.map(() => '?').join(',');
     let query = `
       SELECT DISTINCT e.* 
       FROM enseignants e
-      JOIN enseignant_matieres em ON e.id = em.enseignant_id
-      WHERE em.matiere_id = ? AND e.school_id = ?
+      LEFT JOIN enseignant_matieres em ON e.id = em.enseignant_id
+      WHERE (em.matiere_id IN (${placeholders}) OR e.matiere_principale_id IN (${placeholders})) AND e.school_id = ?
     `;
-    let params: any[] = [matiereId, req.schoolId];
+    let params: any[] = [...targetSubjectIds, ...targetSubjectIds, req.schoolId];
 
     if (matiere && (matiere.nom === "Communication écrite" || matiere.nom === "Lecture")) {
       query = `
         SELECT DISTINCT e.* 
         FROM enseignants e
-        JOIN enseignant_matieres em ON e.id = em.enseignant_id
-        JOIN matieres m ON em.matiere_id = m.id
-        WHERE m.nom IN ('Communication écrite', 'Lecture', 'Français') AND e.school_id = ?
+        LEFT JOIN enseignant_matieres em ON e.id = em.enseignant_id
+        LEFT JOIN matieres m ON em.matiere_id = m.id
+        LEFT JOIN matieres mp ON e.matiere_principale_id = mp.id
+        WHERE (m.nom IN ('Communication écrite', 'Lecture', 'Français') OR mp.nom IN ('Communication écrite', 'Lecture', 'Français')) AND e.school_id = ?
       `;
       params = [req.schoolId];
     }
@@ -22415,6 +22569,14 @@ function executeYearTransition(
       let totalUpdated = 0;
 
       const runBatch = db.transaction(() => {
+        const assignmentTeacherMap = new Map<number, number>();
+        for (const a of resolvedAssignments) {
+          if (a.enseignant_id) assignmentTeacherMap.set(Number(a.matiere_id), Number(a.enseignant_id));
+        }
+        const subMetaMap = new Map<number, number | null>();
+        const allSubMeta = db.prepare("SELECT id, parent_id FROM matieres WHERE school_id = ? OR school_id IS NULL").all(req.schoolId) as any[];
+        for (const sm of allSubMeta) subMetaMap.set(Number(sm.id), sm.parent_id ? Number(sm.parent_id) : null);
+
         for (const classeId of classe_ids) {
           if (replace_existing === true) {
             deleteExistingStmt.run(classeId, req.schoolId);
@@ -22424,7 +22586,13 @@ function executeYearTransition(
             const matiereId = a.matiere_id;
             const coef = a.coefficient !== undefined ? a.coefficient : 1;
             const heures = a.heures_hebdo !== undefined ? a.heures_hebdo : 0;
-            const teacherId = a.enseignant_id || null;
+            let teacherId: any = a.enseignant_id || null;
+            if (!teacherId) {
+              const pId = subMetaMap.get(Number(matiereId));
+              if (pId) {
+                teacherId = assignmentTeacherMap.get(pId) || (checkStmt.get(classeId, pId, req.schoolId) as any)?.enseignant_id || null;
+              }
+            }
 
             const existing = replace_existing ? null : checkStmt.get(classeId, matiereId, req.schoolId) as any;
             if (existing) {
@@ -22441,6 +22609,8 @@ function executeYearTransition(
       });
 
       runBatch();
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
 
       // Fetch the updated classes names for recap
       const classesNames = db.prepare(`
@@ -22974,8 +23144,17 @@ function executeYearTransition(
   app.get("/api/teacher-classes", authenticateToken, (req: any, res) => {
     let teacherId = req.user?.enseignant_id;
     if (!teacherId) {
-      const userWithEns = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
-      if (userWithEns?.enseignant_id) teacherId = userWithEns.enseignant_id;
+      const userWithEns = db.prepare("SELECT enseignant_id, email, identifiant FROM utilisateurs WHERE id = ?").get(req.userId) as any;
+      if (userWithEns?.enseignant_id) {
+        teacherId = userWithEns.enseignant_id;
+      } else if (userWithEns?.email || req.user?.email) {
+        const em = userWithEns?.email || req.user?.email;
+        const t = db.prepare("SELECT id FROM enseignants WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND school_id = ?").get(em, req.schoolId) as any;
+        if (t?.id) {
+          teacherId = t.id;
+          db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacherId, req.userId);
+        }
+      }
     }
     if (!teacherId) return res.json([]);
     
@@ -22984,11 +23163,19 @@ function executeYearTransition(
       SELECT DISTINCT c.* 
       FROM classes c
       LEFT JOIN classe_matieres cm ON c.id = cm.classe_id
-      WHERE (c.enseignant_id = ? OR c.professeur_principal_id = ? OR cm.enseignant_id = ?) 
+      WHERE (
+        c.enseignant_id = ?
+        OR c.professeur_principal_id = ?
+        OR cm.enseignant_id = ?
+        OR EXISTS (
+          SELECT 1 FROM emplois_du_temps ed
+          WHERE ed.classe_id = c.id AND ed.enseignant_id = ? AND (ed.school_id = ? OR ed.school_id IS NULL)
+        )
+      ) 
         AND c.school_id = ?
-        ${yearId ? `AND c.annee_id = ${yearId}` : ''}
+        ${yearId ? `AND (c.annee_id = ${yearId} OR c.annee_id IS NULL)` : ''}
       ORDER BY c.nom
-    `).all(teacherId, teacherId, teacherId, req.schoolId);
+    `).all(teacherId, teacherId, teacherId, teacherId, req.schoolId, req.schoolId);
 
     res.json(teacherClasses);
   });
@@ -23028,16 +23215,18 @@ function executeYearTransition(
         return res.status(403).json({ error: "Vous n'avez pas d'autorisation approuvée pour programmer un cours dans cette classe." });
       }
 
-      // Check if the subject is assigned to this teacher, primary class, or approved in a timetable request
+      // Check if the subject (or its parent) is assigned to this teacher, primary class, or approved in a timetable request
+      const matMeta = db.prepare("SELECT parent_id FROM matieres WHERE id = ?").get(matiere_id) as any;
+      const parentMatId = matMeta?.parent_id || -1;
       const teacherTaught = db.prepare(`
-        SELECT 1 FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND (enseignant_id = ? OR enseignant_id IS NULL) AND school_id = ?
+        SELECT 1 FROM classe_matieres WHERE classe_id = ? AND matiere_id IN (?, ?) AND (enseignant_id = ? OR enseignant_id IS NULL) AND school_id = ?
         UNION
-        SELECT 1 FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ? AND school_id = ?
+        SELECT 1 FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id IN (?, ?) AND school_id = ?
         UNION
         SELECT 1 FROM classes WHERE (enseignant_id = ? OR professeur_principal_id = ?) AND id = ? AND school_id = ?
         UNION
-        SELECT 1 FROM timetable_requests WHERE enseignant_id = ? AND status = 'approved' AND (classe_id IS NULL OR classe_id = ?) AND (matiere_id IS NULL OR matiere_id = ?) AND school_id = ?
-      `).get(classe_id, matiere_id, teacherId, req.schoolId, teacherId, matiere_id, req.schoolId, teacherId, teacherId, classe_id, req.schoolId, teacherId, classe_id, matiere_id, req.schoolId);
+        SELECT 1 FROM timetable_requests WHERE enseignant_id = ? AND status = 'approved' AND (classe_id IS NULL OR classe_id = ?) AND (matiere_id IS NULL OR matiere_id IN (?, ?)) AND school_id = ?
+      `).get(classe_id, matiere_id, parentMatId, teacherId, req.schoolId, teacherId, matiere_id, parentMatId, req.schoolId, teacherId, teacherId, classe_id, req.schoolId, teacherId, classe_id, matiere_id, parentMatId, req.schoolId);
 
       if (!teacherTaught) {
         return res.status(403).json({ error: "Vous ne pouvez programmer que vos propres matières d'enseignement ou celles autorisées." });
@@ -23047,16 +23236,16 @@ function executeYearTransition(
     // Automatic association: Check if subject is already in classe_matieres
     const association = db.prepare("SELECT * FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?")
       .get(classe_id, matiere_id, req.schoolId) as any;
-    
+    const effectiveBodyTeacherId = (enseignant_id === '' || enseignant_id === 0 || enseignant_id === '0') ? null : (enseignant_id || null);
+    const targetTeacherId = effectiveBodyTeacherId || teacherId || (association ? association.enseignant_id : null);
+
     if (!association) {
       db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, coefficient, heures_hebdo, enseignant_id, school_id) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(classe_id, matiere_id, 1, 0, teacherId || null, req.schoolId);
-    } else if (!association.enseignant_id && teacherId) {
+        .run(classe_id, matiere_id, 1, 0, targetTeacherId || null, req.schoolId);
+    } else if (!association.enseignant_id && targetTeacherId) {
       db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ?")
-        .run(teacherId, classe_id, matiere_id, req.schoolId);
+        .run(targetTeacherId, classe_id, matiere_id, req.schoolId);
     }
-
-    const targetTeacherId = enseignant_id || teacherId || (association ? association.enseignant_id : null);
 
     if (targetTeacherId) {
       const conflict = db.prepare(`
@@ -23084,6 +23273,7 @@ function executeYearTransition(
     const result = db.prepare("INSERT INTO emplois_du_temps (classe_id, jour, heure_debut, heure_fin, matiere_id, enseignant_id, salle_id, school_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(classe_id, jour, heure_debut, heure_fin, matiere_id, targetTeacherId || null, salle_id || null, req.schoolId);
     
+    saveLocalCheckpointSync();
     saveCheckpoint();
     res.json({ id: result.lastInsertRowid });
   });
@@ -23134,7 +23324,8 @@ function executeYearTransition(
       }
     }
 
-    const targetTeacherId = enseignant_id || existing.enseignant_id || existing.matiere_enseignant_id;
+    const effectiveBodyTeacherId = (enseignant_id === '' || enseignant_id === 0 || enseignant_id === '0') ? null : (enseignant_id || null);
+    const targetTeacherId = effectiveBodyTeacherId || existing.enseignant_id || existing.matiere_enseignant_id;
 
     if (targetTeacherId) {
       const conflict = db.prepare(`
@@ -23164,7 +23355,18 @@ function executeYearTransition(
       UPDATE emplois_du_temps 
       SET jour = ?, heure_debut = ?, heure_fin = ?, matiere_id = ?, enseignant_id = ?, salle_id = ?
       WHERE id = ? AND school_id = ?
-    `).run(jour, heure_debut, heure_fin, matiere_id, enseignant_id || null, salle_id || null, id, req.schoolId);
+    `).run(jour, heure_debut, heure_fin, matiere_id, targetTeacherId || null, salle_id || null, id, req.schoolId);
+
+    if (targetTeacherId && matiere_id && existing.classe_id) {
+      const cm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(existing.classe_id, matiere_id, req.schoolId) as any;
+      if (!cm) {
+        db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, coefficient, heures_hebdo, enseignant_id, school_id) VALUES (?, ?, 1, 0, ?, ?)").run(existing.classe_id, matiere_id, targetTeacherId, req.schoolId);
+      } else if (!cm.enseignant_id) {
+        db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE id = ?").run(targetTeacherId, cm.id);
+      }
+    }
+
+    saveLocalCheckpointSync();
     saveCheckpoint();
     res.json({ success: true });
   });
@@ -25415,10 +25617,13 @@ function executeYearTransition(
     let enseignant_id = user.enseignant_id || null;
     let cycle = null;
     if (user.role === 'enseignant' || user.enseignant_id) {
-      const enseignant = db.prepare("SELECT id, cycle FROM enseignants WHERE (email = ? OR id = ?) AND school_id = ?").get(user.email, user.enseignant_id, user.school_id) as any;
+      const enseignant = db.prepare("SELECT id, cycle FROM enseignants WHERE (LOWER(TRIM(email)) = LOWER(TRIM(?)) OR id = ?) AND school_id = ?").get(user.email || '', user.enseignant_id, user.school_id) as any;
       if (enseignant) {
         enseignant_id = enseignant.id;
         cycle = enseignant.cycle;
+        if (!user.enseignant_id) {
+          db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(enseignant.id, user.id);
+        }
       }
     }
     
@@ -25479,10 +25684,11 @@ function executeYearTransition(
     }
     
     if (user.role === 'enseignant' || user.enseignant_id) {
-      const teacher = db.prepare("SELECT cycle, id FROM enseignants WHERE id = ? OR (email = ? AND school_id = ?)").get(user.enseignant_id, user.email, user.school_id) as any;
+      const teacher = db.prepare("SELECT cycle, id FROM enseignants WHERE id = ? OR (LOWER(TRIM(email)) = LOWER(TRIM(?)) AND school_id = ?)").get(user.enseignant_id, user.email || '', user.school_id) as any;
       user.cycle = teacher?.cycle;
       if (!user.enseignant_id && teacher?.id) {
         user.enseignant_id = teacher.id;
+        db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacher.id, user.id);
       }
     }
     

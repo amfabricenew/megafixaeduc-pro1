@@ -600,15 +600,17 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
     const classTeacherId = viewingClasse?.enseignant_id || null;
 
     const payload = editingAssignment ? {
-      enseignant_id: isPrimaryViewing ? classTeacherId : assignData.enseignant_id,
+      enseignant_id: isPrimaryViewing ? classTeacherId : (assignData.enseignant_id || null),
       heures_hebdo: assignData.heures_hebdo,
       coefficient: assignData.coefficient
     } : {
       assignments: Object.entries(assignData.assignments).map(([mId, data]) => {
         const d = data as { enseignant_id: string, heures_hebdo: number, coefficient: number };
+        const subMeta = allMatieres.find((am: any) => Number(am.id) === parseInt(mId, 10)) as any;
+        const parentTeacherId = subMeta?.parent_id ? (assignData.assignments[subMeta.parent_id]?.enseignant_id || '') : '';
         return {
-          matiere_id: parseInt(mId),
-          enseignant_id: isPrimaryViewing ? classTeacherId : d.enseignant_id,
+          matiere_id: parseInt(mId, 10),
+          enseignant_id: isPrimaryViewing ? classTeacherId : (d.enseignant_id || parentTeacherId || null),
           heures_hebdo: d.heures_hebdo,
           coefficient: d.coefficient
         };
@@ -634,12 +636,12 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       if (editingAssignment) {
         const children = allMatieres.filter((m: any) => m.parent_id === editingAssignment.matiere_id);
         if (children.length > 0) {
-          const childUpdates = children.map(child => {
+          const childUpdates = children.map((child: any) => {
             const existingChild = classeDetails?.matieres.find((am: any) => am.matiere_id === child.id);
             const childPayload = {
-              enseignant_id: isPrimaryViewing ? classTeacherId : (assignData.assignments[child.id]?.enseignant_id || payload.enseignant_id),
+              enseignant_id: isPrimaryViewing ? classTeacherId : ((assignData.assignments[child.id]?.enseignant_id || payload.enseignant_id) || null),
               heures_hebdo: assignData.assignments[child.id]?.heures_hebdo ?? existingChild?.heures_hebdo ?? 0,
-              coefficient: assignData.assignments[child.id]?.coefficient || 1
+              coefficient: assignData.assignments[child.id]?.coefficient || existingChild?.coefficient || 1
             };
             return apiFetch(`/api/classes/${viewingClasse.id}/matieres/${child.id}`, {
               method: 'PUT',
@@ -662,30 +664,36 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
 
   const handleEditAssignment = (m: any) => {
     setEditingAssignment(m);
+    const parentRow = m.parent_id
+      ? classeDetails?.matieres?.find((am: any) => am.matiere_id === m.parent_id)
+      : null;
+    const defaultTeacherId = m.enseignant_id || parentRow?.enseignant_id || '';
     
     const children = allMatieres.filter((mat: any) => mat.parent_id === m.matiere_id);
     const initialAssignments: any = {
       [m.matiere_id]: {
-        enseignant_id: m.enseignant_id || '',
+        enseignant_id: defaultTeacherId ? String(defaultTeacherId) : '',
         heures_hebdo: m.heures_hebdo || 0,
         coefficient: m.coefficient || 1
       }
     };
     
-    // Populate children assignments
-    children.forEach(child => {
+    // Populate children assignments (default to parent's teacher when child has none)
+    children.forEach((child: any) => {
       const existingChild = classeDetails?.matieres.find((am: any) => am.matiere_id === child.id);
+      const childTeacherId = existingChild?.enseignant_id || defaultTeacherId || '';
       initialAssignments[child.id] = {
-        enseignant_id: existingChild?.enseignant_id || m.enseignant_id || '',
+        enseignant_id: childTeacherId ? String(childTeacherId) : '',
         heures_hebdo: existingChild?.heures_hebdo || 0,
         coefficient: existingChild?.coefficient || 1
       };
+      fetchTeachersForMatiere(child.id);
     });
 
     setAssignData({
       matiere_id: m.matiere_id,
       matiere_ids: [m.matiere_id],
-      enseignant_id: m.enseignant_id || '',
+      enseignant_id: defaultTeacherId ? String(defaultTeacherId) : '',
       heures_hebdo: m.heures_hebdo || 0,
       coefficient: m.coefficient || 1,
       assignments: initialAssignments
@@ -2012,8 +2020,22 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                     {c.matiere_nom}
                                   </td>
                                   {!isPrimaryClass && (
-                                    <td className="px-6 py-3 text-xs text-slate-500 italic">
-                                      {c.enseignant_nom ? `${c.enseignant_nom} ${c.enseignant_prenom}` : 'Même enseignant'}
+                                    <td className="px-6 py-3 text-xs text-slate-600">
+                                      {c.enseignant_nom ? (
+                                        <span>
+                                          {c.enseignant_nom} {c.enseignant_prenom}
+                                          {c.enseignant_herite_parent ? (
+                                            <span className="ml-1.5 text-[10px] text-slate-400 italic">(par défaut)</span>
+                                          ) : null}
+                                        </span>
+                                      ) : m.enseignant_nom ? (
+                                        <span className="text-slate-500">
+                                          {m.enseignant_nom} {m.enseignant_prenom}
+                                          <span className="ml-1.5 text-[10px] text-slate-400 italic">(par défaut)</span>
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400 italic">Non assigné</span>
+                                      )}
                                     </td>
                                   )}
                                   {!isPrimaryClass && <td className="px-6 py-3 text-xs text-center font-mono text-slate-500">{c.heures_hebdo}h</td>}
@@ -2258,13 +2280,15 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                                   onChange={e => {
                                                     const enseignant_id = e.target.value;
                                                     setAssignData(prev => {
+                                                      const prevParentTeacher = prev.assignments[m.id]?.enseignant_id || '';
                                                       const newAssignments = { ...prev.assignments };
                                                       newAssignments[m.id] = { ...newAssignments[m.id], enseignant_id };
                                                       
-                                                      // Apply same teacher to children
+                                                      // Propagate default teacher to children that haven't been customized
                                                       children.forEach((c: any) => {
-                                                        if (newAssignments[c.id]) {
-                                                          newAssignments[c.id] = { ...newAssignments[c.id], enseignant_id };
+                                                        const existingChild = newAssignments[c.id] || { enseignant_id: '', heures_hebdo: 0, coefficient: 1 };
+                                                        if (!existingChild.enseignant_id || existingChild.enseignant_id === prevParentTeacher) {
+                                                          newAssignments[c.id] = { ...existingChild, enseignant_id };
                                                         }
                                                       });
                                                       
@@ -2276,9 +2300,9 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                                   <option value="">Sélectionner un enseignant</option>
                                                   {(teachersByMatiere[m.id] || [])
                                                     .filter((e: any) => {
-                                                      // Don't show teachers already assigned to OTHER subjects in this class
+                                                      const familyIds = [m.id, ...children.map((c: any) => c.id)];
                                                       const otherMatiereTeachers = (classeDetails?.matieres || [])
-                                                        .filter((am: any) => am.matiere_id !== m.id)
+                                                        .filter((am: any) => !familyIds.includes(am.matiere_id))
                                                         .map((am: any) => String(am.enseignant_id));
                                                       return !otherMatiereTeachers.includes(String(e.id));
                                                     })
@@ -2351,29 +2375,57 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                                       <span className="text-xs text-primary-700 font-semibold whitespace-nowrap">h / sem</span>
                                                     </div>
                                                   </div>
-                                                  <label className="text-[10px] font-bold text-slate-400 uppercase">Sous-matières (Coefficients)</label>
+                                                  <label className="text-[10px] font-bold text-slate-400 uppercase">Sous-matières (Enseignant & Coefficient)</label>
                                                   <div className="space-y-2">
-                                                    {children.map((c: any) => (
-                                                      <div key={c.id} className="flex items-center justify-between gap-4 p-2 bg-slate-50 rounded-lg">
-                                                        <span className="text-[11px] font-medium text-slate-700 truncate">{c.nom}</span>
-                                                        <div className="flex items-center gap-2">
-                                                          <span className="text-[10px] text-slate-400 font-bold">COEFF</span>
-                                                          <input 
-                                                            type="number"
-                                                            min="1"
-                                                            value={assignData.assignments[c.id]?.coefficient || 1}
-                                                            onChange={e => setAssignData({
-                                                              ...assignData,
+                                                    {children.map((c: any) => {
+                                                      const parentTeacherId = assignData.assignments[m.id]?.enseignant_id || '';
+                                                      const childTeacherId = assignData.assignments[c.id]?.enseignant_id || parentTeacherId;
+                                                      const candidateTeachers = (teachersByMatiere[c.id]?.length ? teachersByMatiere[c.id] : (teachersByMatiere[m.id] || []));
+                                                      return (
+                                                        <div key={c.id} className="p-2.5 bg-slate-50 rounded-lg space-y-2">
+                                                          <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[11px] font-bold text-slate-700 truncate">{c.nom}</span>
+                                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                              <span className="text-[10px] text-slate-400 font-bold">COEFF</span>
+                                                              <input 
+                                                                type="number"
+                                                                min="1"
+                                                                value={assignData.assignments[c.id]?.coefficient || 1}
+                                                                onChange={e => setAssignData({
+                                                                  ...assignData,
+                                                                  assignments: {
+                                                                    ...assignData.assignments,
+                                                                    [c.id]: { ...assignData.assignments[c.id], coefficient: parseInt(e.target.value) || 1 }
+                                                                  }
+                                                                })}
+                                                                className="w-14 px-2 py-1 bg-white border border-slate-200 rounded-md text-[11px] font-bold outline-none focus:ring-2 focus:ring-primary-500"
+                                                              />
+                                                            </div>
+                                                          </div>
+                                                          <select
+                                                            value={childTeacherId}
+                                                            onChange={e => setAssignData(prev => ({
+                                                              ...prev,
                                                               assignments: {
-                                                                ...assignData.assignments,
-                                                                [c.id]: { ...assignData.assignments[c.id], coefficient: parseInt(e.target.value) || 1 }
+                                                                ...prev.assignments,
+                                                                [c.id]: { ...prev.assignments[c.id], enseignant_id: e.target.value }
                                                               }
-                                                            })}
-                                                            className="w-16 px-2 py-1 bg-white border border-slate-200 rounded-md text-[11px] font-bold outline-none focus:ring-2 focus:ring-primary-500"
-                                                          />
+                                                            }))}
+                                                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-[11px] outline-none focus:ring-2 focus:ring-primary-500"
+                                                          >
+                                                            <option value="">Enseignant par défaut de la matière principale</option>
+                                                            {candidateTeachers
+                                                              .slice()
+                                                              .sort((a: any, b: any) => a.nom.localeCompare(b.nom))
+                                                              .map((e: any) => (
+                                                                <option key={e.id} value={e.id}>
+                                                                  {e.nom} {e.prenom}{String(e.id) === String(parentTeacherId) ? ' (Par défaut)' : ''}
+                                                                </option>
+                                                              ))}
+                                                          </select>
                                                         </div>
-                                                      </div>
-                                                    ))}
+                                                      );
+                                                    })}
                                                   </div>
                                                 </div>
                                               )}
@@ -2416,7 +2468,24 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                               <label className="text-sm font-medium text-slate-700">Enseignant {hasChildren ? 'Principal' : ''}</label>
                               <select 
                                 value={assignData.enseignant_id}
-                                onChange={e => setAssignData({...assignData, enseignant_id: e.target.value})}
+                                onChange={e => {
+                                  const newTeacherId = e.target.value;
+                                  setAssignData(prev => {
+                                    const prevParentTeacher = prev.enseignant_id || '';
+                                    const updatedAssignments = { ...prev.assignments };
+                                    children.forEach((c: any) => {
+                                      const curChild = updatedAssignments[c.id] || { enseignant_id: '', heures_hebdo: 0, coefficient: 1 };
+                                      if (!curChild.enseignant_id || curChild.enseignant_id === prevParentTeacher) {
+                                        updatedAssignments[c.id] = { ...curChild, enseignant_id: newTeacherId };
+                                      }
+                                    });
+                                    return {
+                                      ...prev,
+                                      enseignant_id: newTeacherId,
+                                      assignments: updatedAssignments
+                                    };
+                                  });
+                                }}
                                 className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500"
                               >
                                 <option value="">Sélectionner un enseignant</option>
@@ -2428,8 +2497,21 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                     const correctCycle = isPrim ? eIsPrim : !eIsPrim;
                                     if (!correctCycle) return false;
 
+                                    if (String(e.id) === String(assignData.enseignant_id)) return true;
+
+                                    const parentId = editingAssignment?.parent_id;
+                                    const siblingIds = parentId
+                                      ? allMatieres.filter((am: any) => am.parent_id === parentId).map((am: any) => am.id)
+                                      : [];
+                                    const familyIds = [
+                                      editingAssignment?.matiere_id,
+                                      ...(parentId ? [parentId] : []),
+                                      ...children.map((ch: any) => ch.id),
+                                      ...siblingIds
+                                    ].filter(Boolean);
+
                                     const otherMatiereTeachers = (classeDetails?.matieres || [])
-                                      .filter((am: any) => am.matiere_id !== editingAssignment?.matiere_id)
+                                      .filter((am: any) => !familyIds.includes(am.matiere_id))
                                       .map((am: any) => String(am.enseignant_id));
                                     return !otherMatiereTeachers.includes(String(e.id));
                                   })
@@ -2485,34 +2567,64 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                     <span className="text-sm text-primary-700 font-medium whitespace-nowrap">h / sem</span>
                                   </div>
                                 </div>
-                                <label className="text-sm font-bold text-slate-600 uppercase tracking-tight">Sous-matières (Coefficients)</label>
+                                <label className="text-sm font-bold text-slate-600 uppercase tracking-tight">Sous-matières (Enseignant & Coefficient)</label>
                                 <div className="space-y-2">
                                   {children.map((c: any) => {
-                                    // In editing mode, we might not have a separate entry for each child in assignData yet
-                                    // if the modal was just opened. But editingAssignment usually refers to a single row.
-                                    // If it's a parent, we might need to handle children separately.
+                                    const childTeacherId = assignData.assignments[c.id]?.enseignant_id ?? assignData.enseignant_id ?? '';
+                                    const candidateTeachers = (teachersByMatiere[c.id]?.length ? teachersByMatiere[c.id] : (teachersByMatiere[editingAssignment.matiere_id] || []));
                                     return (
-                                      <div key={c.id} className="flex items-center justify-between gap-4 p-3 bg-slate-50 rounded-xl">
-                                        <span className="text-sm font-medium text-slate-700">{c.nom}</span>
-                                        <div className="flex items-center gap-3">
-                                          <span className="text-xs text-slate-400 font-bold">COEFF</span>
-                                          <input 
-                                            type="number"
-                                            min="1"
-                                            value={assignData.assignments[c.id]?.coefficient || 1}
-                                            onChange={e => {
-                                              const val = parseInt(e.target.value) || 1;
-                                              setAssignData(prev => ({
-                                                ...prev,
-                                                assignments: {
-                                                  ...prev.assignments,
-                                                  [c.id]: { ...prev.assignments[c.id], coefficient: val }
-                                                }
-                                              }));
-                                            }}
-                                            className="w-20 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-primary-500"
-                                          />
+                                      <div key={c.id} className="p-3 bg-slate-50 rounded-xl space-y-2">
+                                        <div className="flex items-center justify-between gap-4">
+                                          <span className="text-sm font-bold text-slate-700">{c.nom}</span>
+                                          <div className="flex items-center gap-2 shrink-0">
+                                            <span className="text-xs text-slate-400 font-bold">COEFF</span>
+                                            <input 
+                                              type="number"
+                                              min="1"
+                                              value={assignData.assignments[c.id]?.coefficient || 1}
+                                              onChange={e => {
+                                                const val = parseInt(e.target.value) || 1;
+                                                setAssignData(prev => ({
+                                                  ...prev,
+                                                  assignments: {
+                                                    ...prev.assignments,
+                                                    [c.id]: { ...prev.assignments[c.id], coefficient: val }
+                                                  }
+                                                }));
+                                              }}
+                                              className="w-20 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-primary-500"
+                                            />
+                                          </div>
                                         </div>
+                                        <select
+                                          value={childTeacherId}
+                                          onChange={e => {
+                                            const val = e.target.value;
+                                            setAssignData(prev => ({
+                                              ...prev,
+                                              assignments: {
+                                                ...prev.assignments,
+                                                [c.id]: { ...prev.assignments[c.id], enseignant_id: val }
+                                              }
+                                            }));
+                                          }}
+                                          className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-primary-500"
+                                        >
+                                          <option value="">Enseignant par défaut de la matière principale</option>
+                                          {candidateTeachers
+                                            .filter((e: any) => {
+                                              const isPrim = isPrimaireLevel(viewingClasse?.niveau || viewingClasse?.nom || '');
+                                              const cyc = (e.cycle || 'secondaire').toLowerCase();
+                                              const eIsPrim = cyc === 'primaire' || cyc === 'maternelle';
+                                              return isPrim ? eIsPrim : !eIsPrim;
+                                            })
+                                            .sort((a: any, b: any) => a.nom.localeCompare(b.nom))
+                                            .map((e: any) => (
+                                              <option key={e.id} value={e.id}>
+                                                {e.nom} {e.prenom}{String(e.id) === String(assignData.enseignant_id) ? ' (Par défaut)' : ''}
+                                              </option>
+                                            ))}
+                                        </select>
                                       </div>
                                     );
                                   })}
