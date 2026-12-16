@@ -633,7 +633,7 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
 
     const matchedClasses: any[] = [];
     classesList.forEach((c: any) => {
-      if (assignedNames.has(c.nom) || c.enseignant_id === currentTeacher.id || c.prof_principal_id === currentTeacher.id) {
+      if (assignedNames.has(c.nom) || c.enseignant_id === currentTeacher.id || c.prof_principal_id === currentTeacher.id || c.professeur_principal_id === currentTeacher.id) {
         matchedClasses.push(c);
       }
     });
@@ -1476,7 +1476,15 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
           >
             <option value="all">Toutes les matières</option>
-            {Array.from(new Set([...epreuves.map(e => e.matiere_nom), ...matieresList.map(m => m.nom)])).filter(Boolean).sort().map(mat => (
+            {Array.from(new Set([
+              ...epreuves.filter(e => selectedCycle === 'tous' || e.cycle === selectedCycle).map(e => e.matiere_nom),
+              ...matieresList.filter(m => {
+                if (selectedCycle === 'tous') return true;
+                const cat = String(m.categorie || m.cycle || '').toLowerCase();
+                const isPrim = cat.includes('primaire') || cat.includes('maternelle');
+                return selectedCycle === 'primaire' ? isPrim : !isPrim;
+              }).map(m => m.nom)
+            ])).filter(Boolean).sort().map(mat => (
               <option key={mat} value={mat}>{mat}</option>
             ))}
           </select>
@@ -1488,7 +1496,18 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
           >
             <option value="all">Toutes les classes</option>
-            {Array.from(new Set([...epreuves.map(e => e.classe_nom || e.niveau), ...classesList.map(c => c.nom)])).filter(Boolean).sort().map(cls => (
+            {Array.from(new Set([
+              ...epreuves.filter(e => selectedCycle === 'tous' || e.cycle === selectedCycle).map(e => e.classe_nom || e.niveau),
+              ...classesList.filter(c => {
+                if (selectedCycle === 'tous') return true;
+                const cyc = String(c.cycle || '').toLowerCase();
+                const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+                const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+                  ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
+                  /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+                return selectedCycle === 'primaire' ? isPrim : !isPrim;
+              }).map(c => c.nom)
+            ])).filter(Boolean).sort().map(cls => (
               <option key={cls} value={cls}>{cls}</option>
             ))}
           </select>

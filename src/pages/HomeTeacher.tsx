@@ -73,11 +73,14 @@ export default function HomeTeacher() {
   const isPrimary = (teacher?.cycle || user?.cycle || '').toLowerCase().includes('primaire') || 
                     (teacher?.cycle || user?.cycle || '').toLowerCase().includes('maternelle') ||
                     (typeof window !== 'undefined' && localStorage.getItem('activeSpace') === 'primaire') ||
-                    classes.some((c: any) => {
-                      const nom = (c.nom || '').toLowerCase();
-                      const niv = (c.niveau || c.cycle || '').toLowerCase();
-                      return ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2", "petite", "moyenne", "grande", "sil"].some(l => nom.includes(l) || niv.includes(l));
-                    });
+                    (classes.length > 0 && classes.every((c: any) => {
+                      const cyc = (c.cycle || '').toLowerCase();
+                      if (cyc === 'secondaire') return false;
+                      if (cyc === 'primaire' || cyc === 'maternelle') return true;
+                      const combined = `${c.nom || ''} ${c.niveau || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                      return ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section"].some(l => combined.includes(l))
+                        || /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+                    }));
   const isLocked = schoolInfo?.notes_verrouillees === 1 || (isPrimary ? schoolInfo?.notes_verrouillees_primaire === 1 : schoolInfo?.notes_verrouillees_secondaire === 1);
 
   const actionCards = [
@@ -85,7 +88,7 @@ export default function HomeTeacher() {
       title: 'Emploi du Temps',
       desc: isPrimary ? 'Consulter le planning officiel de la classe' : 'Consulter mes créneaux, salles et horaires hebdomadaires',
       icon: Calendar,
-      path: isPrimary ? '/emploi-du-temps-primaire' : '/emploi-du-temps',
+      path: isPrimary ? '/emploi-du-temps-primaire' : '/emploi-du-temps-secondaire',
       color: 'from-indigo-600 to-blue-600',
       badge: `${todaySchedule.length} cours aujourd'hui`,
       badgeColor: 'bg-indigo-100 text-indigo-800'
@@ -94,7 +97,7 @@ export default function HomeTeacher() {
       title: 'Saisie des Notes',
       desc: 'Évaluations, devoirs, interrogations et moyennes des classes',
       icon: FileSpreadsheet,
-      path: '/notes',
+      path: isPrimary ? '/notes-primaire' : '/notes-secondaire',
       color: 'from-emerald-600 to-teal-600',
       badge: `${classes.length} classes`,
       badgeColor: 'bg-emerald-100 text-emerald-800'
@@ -412,7 +415,7 @@ export default function HomeTeacher() {
                   <Calendar className="w-4 h-4 text-indigo-600" />
                   <h3 className="text-sm font-bold text-slate-900">Emploi du Temps ({data?.todayDay || 'Aujourd\'hui'})</h3>
                 </div>
-                <Link to={isPrimary ? "/emploi-du-temps-primaire" : "/emploi-du-temps"} className="text-xs font-semibold text-indigo-600 hover:text-indigo-700">
+                <Link to={isPrimary ? "/emploi-du-temps-primaire" : "/emploi-du-temps-secondaire"} className="text-xs font-semibold text-indigo-600 hover:text-indigo-700">
                   Tout voir
                 </Link>
               </div>
@@ -444,7 +447,7 @@ export default function HomeTeacher() {
                   <p className="text-xs font-bold text-slate-600">Aucun cours planifié aujourd'hui</p>
                   <p className="text-[11px] text-slate-400 mt-0.5">Profitez de votre journée pour préparer vos cours.</p>
                   <Link
-                    to={isPrimary ? "/emploi-du-temps-primaire" : "/emploi-du-temps"}
+                    to={isPrimary ? "/emploi-du-temps-primaire" : "/emploi-du-temps-secondaire"}
                     className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700"
                   >
                     <span>Consulter le planning hebdomadaire</span>

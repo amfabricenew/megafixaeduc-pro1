@@ -104,21 +104,37 @@ export default function ScolaritePaymentModal({
     }
   }, [isOpen, preselectedEleveId, initialIsArrieres]);
 
+  const filterClassesByCycle = (list: any[]) => {
+    const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
+    const effCycle = initialCycle !== 'all' ? initialCycle : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
+    if (effCycle === 'all') return list;
+    return list.filter((c: any) => {
+      const cyc = String(c.cycle || '').toLowerCase();
+      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
+        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+      return effCycle === 'primaire' ? isPrim : !isPrim;
+    });
+  };
+
   // Load classes if not provided or empty
   useEffect(() => {
     if (isOpen) {
       if (!propClasses || propClasses.length === 0) {
         setLoadingClasses(true);
-        const cycleQuery = initialCycle !== 'all' ? `?cycle=${initialCycle}` : '';
+        const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
+        const effCycle = initialCycle !== 'all' ? initialCycle : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
+        const cycleQuery = effCycle !== 'all' ? `?cycle=${effCycle}` : '';
         apiFetch(`/api/classes${cycleQuery}`)
           .then(res => res.json())
           .then(data => {
-            if (Array.isArray(data)) setClasses(data);
+            if (Array.isArray(data)) setClasses(filterClassesByCycle(data));
           })
           .catch(err => console.error("Erreur chargement classes:", err))
           .finally(() => setLoadingClasses(false));
       } else {
-        setClasses(propClasses);
+        setClasses(filterClassesByCycle(propClasses));
       }
     }
   }, [isOpen, propClasses, initialCycle]);

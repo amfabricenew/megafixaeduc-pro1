@@ -3266,19 +3266,34 @@ function getNextAcademicYearLibelle(currentLibelle: string) {
 // Helper to get active year ID
 function getActiveYearId(schoolId: number) {
   // Priority: Manually activated year (must not be archived or closed)
-  let activeYear = db.prepare("SELECT id FROM annees_scolaires WHERE est_active = 1 AND archivee = 0 AND cloturee = 0 AND school_id = ?").get(schoolId) as any;
-  
-  // Fallback: Current real year
+  let activeYear = db.prepare(`
+    SELECT id FROM annees_scolaires
+    WHERE est_active = 1 AND archivee = 0 AND cloturee = 0 AND school_id = ?
+    ORDER BY (SELECT COUNT(*) FROM classes c WHERE c.annee_id = annees_scolaires.id AND c.school_id = ?) DESC, date_debut DESC, id DESC
+    LIMIT 1
+  `).get(schoolId, schoolId) as any;
+
+  // Fallback: Current real year (prefer the one that actually contains classes/data)
   if (!activeYear) {
     const currentLibelle = getCurrentAcademicYearLibelle();
-    activeYear = db.prepare("SELECT id FROM annees_scolaires WHERE libelle = ? AND archivee = 0 AND cloturee = 0 AND school_id = ?").get(currentLibelle, schoolId) as any;
+    activeYear = db.prepare(`
+      SELECT id FROM annees_scolaires
+      WHERE libelle = ? AND archivee = 0 AND cloturee = 0 AND school_id = ?
+      ORDER BY (SELECT COUNT(*) FROM classes c WHERE c.annee_id = annees_scolaires.id AND c.school_id = ?) DESC, date_debut DESC, id DESC
+      LIMIT 1
+    `).get(currentLibelle, schoolId, schoolId) as any;
   }
-  
-  // Fallback: Latest non-archived, non-closed
+
+  // Fallback: Latest non-archived, non-closed (prefer years with classes)
   if (!activeYear) {
-    activeYear = db.prepare("SELECT id FROM annees_scolaires WHERE archivee = 0 AND cloturee = 0 AND school_id = ? ORDER BY libelle DESC LIMIT 1").get(schoolId) as any;
+    activeYear = db.prepare(`
+      SELECT id FROM annees_scolaires
+      WHERE archivee = 0 AND cloturee = 0 AND school_id = ?
+      ORDER BY (SELECT COUNT(*) FROM classes c WHERE c.annee_id = annees_scolaires.id AND c.school_id = ?) DESC, libelle DESC, date_debut DESC, id DESC
+      LIMIT 1
+    `).get(schoolId, schoolId) as any;
   }
-  
+
   return activeYear?.id || null;
 }
 
@@ -8673,9 +8688,9 @@ const authenticateToken = async (req: any, res: any, next: any) => {
     });
   }
 
-  let dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE id = ?").get(user.id) as any;
+  let dbUser = db.prepare("SELECT id, nom, email, identifiant, telephone, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE id = ?").get(user.id) as any;
   if (!dbUser && user.email) {
-    dbUser = db.prepare("SELECT id, email, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1").get(String(user.email)) as any;
+    dbUser = db.prepare("SELECT id, nom, email, identifiant, telephone, role, school_id, enseignant_id, approuve FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1").get(String(user.email)) as any;
   }
   if (!dbUser) {
     if (!hasCompletedInitialPgHydration && isRemoteDatabaseConfigured() && !OFFLINE_MODE) {
@@ -8736,7 +8751,10 @@ const authenticateToken = async (req: any, res: any, next: any) => {
   req.user = {
     ...user,
     id: dbUser.id,
+    nom: dbUser.nom || user.nom,
     email: dbUser.email,
+    identifiant: dbUser.identifiant,
+    telephone: dbUser.telephone,
     role: dbUser.role,
     schoolId: dbUser.school_id,
     sid
@@ -8832,57 +8850,55 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   // Helper to filter classes by educational cycle (Primaire & Maternelle vs Secondaire)
   function getCycleClassSqlFilter(cycle: string | undefined, tableAlias: string = 'c'): string {
     if (!cycle || cycle === 'all') return '';
-    
+
+    const primaryCycleMatch = `LOWER(TRIM(COALESCE(${tableAlias}.cycle, ''))) IN ('maternelle', 'primaire', 'primaire_maternelle')`;
+    const primaryLevelOrNameMatch = `(
+      ${primaryCycleMatch}
+      OR LOWER(TRIM(COALESCE(${tableAlias}.niveau, ''))) IN ('maternelle', 'primaire', 'maternelle i', 'maternelle ii', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil', 'ps', 'ms', 'gs', 'tps')
+      OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%maternelle%'
+      OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%primaire%'
+      OR LOWER(TRIM(COALESCE(${tableAlias}.nom, ''))) IN ('ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil', 'ps', 'ms', 'gs', 'tps', 'maternelle', 'maternelle 1', 'maternelle 2', 'maternelle i', 'maternelle ii')
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'ci %'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'ci/%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'ci-%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '% ci'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'cp %'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'cp/%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE 'cp-%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '% cp'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%maternelle%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%ce1%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%ce2%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%cm1%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%cm2%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%petite section%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%moyenne section%'
+      OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%grande section%'
+    )`;
+
     if (cycle === 'primaire' || cycle === 'maternelle' || cycle === 'primaire_maternelle') {
-      return ` AND (
-        ${tableAlias}.cycle IN ('maternelle', 'primaire', 'primaire_maternelle')
-        OR ${tableAlias}.niveau IN ('Maternelle', 'Primaire', 'Maternelle I', 'Maternelle II', 'CI', 'CP', 'CE1', 'CE2', 'CM1', 'CM2') 
-        OR LOWER(${tableAlias}.niveau) LIKE '%maternelle%' 
-        OR LOWER(${tableAlias}.niveau) LIKE '%primaire%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%maternelle%'
-        OR LOWER(${tableAlias}.nom) LIKE '%ci%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%cp%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%ce1%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%ce2%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%cm1%' 
-        OR LOWER(${tableAlias}.nom) LIKE '%cm2%'
-        OR LOWER(${tableAlias}.nom) LIKE '%petite section%'
-        OR LOWER(${tableAlias}.nom) LIKE '%moyenne section%'
-        OR LOWER(${tableAlias}.nom) LIKE '%grande section%'
-      )`;
+      return ` AND ${primaryLevelOrNameMatch}`;
     } else if (cycle === 'secondaire') {
       return ` AND (
-        ${tableAlias}.cycle = 'secondaire'
+        LOWER(TRIM(COALESCE(${tableAlias}.cycle, ''))) = 'secondaire'
         OR ${tableAlias}.niveau IN ('Secondaire', 'Premier Cycle', 'Second Cycle', 'Technique')
-        OR LOWER(${tableAlias}.niveau) LIKE '%secondaire%'
-        OR LOWER(${tableAlias}.niveau) LIKE '%collège%'
-        OR LOWER(${tableAlias}.niveau) LIKE '%lycée%'
-        OR LOWER(${tableAlias}.nom) LIKE '%6%'
-        OR LOWER(${tableAlias}.nom) LIKE '%5%'
-        OR LOWER(${tableAlias}.nom) LIKE '%4%'
-        OR LOWER(${tableAlias}.nom) LIKE '%3%'
-        OR LOWER(${tableAlias}.nom) LIKE '%2nd%'
-        OR LOWER(${tableAlias}.nom) LIKE '%2nde%'
-        OR LOWER(${tableAlias}.nom) LIKE '%1ère%'
-        OR LOWER(${tableAlias}.nom) LIKE '%tle%'
-        OR LOWER(${tableAlias}.nom) LIKE '%terminale%'
-        OR LOWER(${tableAlias}.nom) LIKE '%technique%'
-      ) AND NOT (
-        ${tableAlias}.niveau IN ('Maternelle', 'Primaire', 'CI', 'CP', 'CE1', 'CE2', 'CM1', 'CM2', 'Maternelle I', 'Maternelle II')
-        OR LOWER(${tableAlias}.niveau) LIKE '%maternelle%'
-        OR LOWER(${tableAlias}.niveau) LIKE '%primaire%'
-        OR LOWER(${tableAlias}.nom) LIKE '%ci %'
-        OR LOWER(${tableAlias}.nom) LIKE 'ci %'
-        OR LOWER(${tableAlias}.nom) LIKE '% cp%'
-        OR LOWER(${tableAlias}.nom) LIKE 'cp %'
-        OR LOWER(${tableAlias}.nom) LIKE '%ce1%'
-        OR LOWER(${tableAlias}.nom) LIKE '%ce2%'
-        OR LOWER(${tableAlias}.nom) LIKE '%cm1%'
-        OR LOWER(${tableAlias}.nom) LIKE '%cm2%'
-        OR LOWER(${tableAlias}.nom) LIKE '%petite section%'
-        OR LOWER(${tableAlias}.nom) LIKE '%moyenne section%'
-        OR LOWER(${tableAlias}.nom) LIKE '%grande section%'
-      )`;
+        OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%secondaire%'
+        OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%collège%'
+        OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%college%'
+        OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%lycée%'
+        OR LOWER(COALESCE(${tableAlias}.niveau, '')) LIKE '%lycee%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%6%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%5%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%4%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%3%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%2nd%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%2nde%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%1ère%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%1ere%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%tle%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%terminale%'
+        OR LOWER(COALESCE(${tableAlias}.nom, '')) LIKE '%technique%'
+      ) AND NOT ${primaryLevelOrNameMatch}`;
     }
     return '';
   }
@@ -12228,8 +12244,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         }
       }
 
-      const isPrimaryOrMaternelle = ["Maternelle", "Maternelle I", "Maternelle II", "Primaire", "CI", "CP", "CE1", "CE2", "CM1", "CM2", "Petite Section", "Moyenne Section", "Grande Section"].some(
-        lvl => (finalNiveau || '').toLowerCase().includes(lvl.toLowerCase()) || (finalNom || '').toLowerCase().includes(lvl.toLowerCase())
+      const normalizedExistingCycle = String(existing.cycle || '').toLowerCase();
+      const isSecondaryByCycle = normalizedExistingCycle === 'secondaire';
+      const isPrimaryOrMaternelle = !isSecondaryByCycle && (
+        normalizedExistingCycle === 'primaire' ||
+        normalizedExistingCycle === 'maternelle' ||
+        ["Maternelle", "Maternelle I", "Maternelle II", "Primaire", "CI", "CP", "CE1", "CE2", "CM1", "CM2", "Petite Section", "Moyenne Section", "Grande Section"].some(
+          lvl => (finalNiveau || '').toLowerCase().includes(lvl.toLowerCase()) || (finalNom || '').toLowerCase().includes(lvl.toLowerCase())
+        )
       );
 
       db.prepare(`
@@ -12296,12 +12318,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         `).run(pBase, pT1, pT2, pT3, id, req.schoolId);
       }
 
-      // If it's a primary class and teacherId changed, sync teacherId on classe_matieres
-      if (teacherId) {
+      // Sync teacherId on classe_matieres ONLY for Primaire / Maternelle classes (never overwrite Secondary subject teachers!)
+      if (isPrimaryOrMaternelle && teacherId && String(teacherId) !== String(existing.enseignant_id || '')) {
         db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE classe_id = ? AND school_id = ?").run(teacherId, id, req.schoolId);
       }
 
       logActivity(req.userId, 'UPDATE', 'CLASSE', parseInt(id), { nom, niveau, salle_id: salleId }, req.schoolId);
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
       res.json({ success: true });
     } catch (error: any) {
       console.error("Error updating class:", error);
@@ -12326,7 +12350,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       db.prepare("UPDATE classes SET professeur_principal_id = ? WHERE id = ? AND school_id = ?").run(ppId, id, req.schoolId);
       logActivity(req.userId, 'ASSIGN_PROF_PRINCIPAL', 'CLASSE', parseInt(id), { professeur_principal_id: ppId }, req.schoolId);
-      
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
+
       res.json({ success: true, message: ppId ? "Professeur principal assigné avec succès." : "Professeur principal retiré de la classe." });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -15558,42 +15584,61 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-    // Specialized Teacher Dashboard Data
+  // Specialized Teacher Dashboard Data
   app.get("/api/teacher/dashboard-data", authenticateToken, (req: any, res) => {
     try {
-      let teacherId = req.user?.enseignant_id;
-      if (!teacherId) {
-        const userWithEns = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
-        if (userWithEns?.enseignant_id) teacherId = userWithEns.enseignant_id;
-      }
-
+      const userRow = db.prepare("SELECT id, nom, email, identifiant, telephone, enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
+      let teacherId = req.user?.enseignant_id || userRow?.enseignant_id;
       const schoolId = req.schoolId || 1;
-      const yearId = getActiveYearId(schoolId);
+      const yearId = req.anneeId || getActiveYearId(schoolId);
 
       let teacher: any = null;
       if (teacherId) {
-        teacher = db.prepare("SELECT * FROM enseignants WHERE id = ?").get(teacherId) as any;
+        teacher = db.prepare("SELECT * FROM enseignants WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(teacherId, schoolId) as any;
       }
 
-      // If still not found, try by email or identifiant
-      if (!teacher && req.user?.email) {
-        teacher = db.prepare("SELECT * FROM enseignants WHERE (LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(email)) = LOWER(TRIM(?))) AND (school_id = ? OR school_id IS NULL)").get(req.user.email, req.user.identifiant || req.user.email, schoolId) as any;
-        if (teacher) teacherId = teacher.id;
-      }
+      // Robust teacher matching by email, identifiant, identifiant_compte, matricule, telephone
+      if (!teacher) {
+        const candidates = [
+          userRow?.email,
+          userRow?.identifiant,
+          userRow?.telephone,
+          req.user?.email,
+          req.user?.identifiant
+        ].map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
 
-      if (teacherId && req.userId) {
-        const userRow = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
-        if (userRow && !userRow.enseignant_id) {
-          db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacherId, req.userId);
+        for (const cand of candidates) {
+          teacher = db.prepare(`
+            SELECT * FROM enseignants
+            WHERE (school_id = ? OR school_id IS NULL)
+              AND (
+                LOWER(TRIM(COALESCE(email, ''))) = ?
+                OR LOWER(TRIM(COALESCE(identifiant_compte, ''))) = ?
+                OR LOWER(TRIM(COALESCE(matricule, ''))) = ?
+                OR LOWER(TRIM(COALESCE(telephone, ''))) = ?
+              )
+            LIMIT 1
+          `).get(schoolId, cand, cand, cand, cand) as any;
+          if (teacher) {
+            teacherId = teacher.id;
+            break;
+          }
         }
       }
 
-      // Classes assigned to teacher (including via timetable slots, classe_matieres, or class teacher / PP)
-      let assignedClasses: any[] = [];
-      if (teacherId) {
-        assignedClasses = db.prepare(`
-          SELECT DISTINCT c.id, c.nom, c.niveau,
-            (SELECT COUNT(*) FROM eleve_annees ea WHERE ea.classe_id = c.id AND (ea.school_id = ? OR ea.school_id IS NULL)) as student_count
+      if (teacherId && req.userId && userRow && !userRow.enseignant_id) {
+        db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacherId, req.userId);
+      }
+
+      const fetchTeacherClassesForYear = (targetYearId: number | null) => {
+        if (!teacherId) return [];
+        return db.prepare(`
+          SELECT DISTINCT c.id, c.nom, c.niveau, c.cycle, c.enseignant_id, c.professeur_principal_id,
+            (SELECT COUNT(*) FROM eleve_annees ea
+             JOIN eleves el ON ea.eleve_id = el.id
+             WHERE ea.classe_id = c.id AND (ea.school_id = ? OR ea.school_id IS NULL)
+               AND (el.statut_scolaire IS NULL OR el.statut_scolaire != 'Abandon')
+               AND (el.est_abandonne IS NULL OR el.est_abandonne = 0)) as student_count
           FROM classes c
           LEFT JOIN classe_matieres cm ON c.id = cm.classe_id
           WHERE (
@@ -15606,9 +15651,37 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
             )
           )
             AND (c.school_id = ? OR c.school_id IS NULL)
-            ${yearId ? `AND (c.annee_id = ${yearId} OR c.annee_id IS NULL)` : ''}
+            ${targetYearId ? `AND (c.annee_id = ${Number(targetYearId)} OR c.annee_id IS NULL)` : ''}
           ORDER BY c.nom
-        `).all(schoolId, teacherId, teacherId, teacherId, teacherId, schoolId, schoolId);
+        `).all(schoolId, teacherId, teacherId, teacherId, teacherId, schoolId, schoolId) as any[];
+      };
+
+      // Classes assigned to teacher (including via timetable slots, classe_matieres, or class teacher / PP)
+      let effectiveYearId = yearId;
+      let assignedClasses: any[] = fetchTeacherClassesForYear(effectiveYearId);
+      // Fallback: if teacher has 0 classes on selected yearId and no explicit year query, try non-archived years with classes
+      if (assignedClasses.length === 0 && !req.query.annee_id && teacherId) {
+        const allTeacherClasses = fetchTeacherClassesForYear(null);
+        if (allTeacherClasses.length > 0) {
+          const nonArchivedYear = db.prepare(`
+            SELECT a.id FROM annees_scolaires a
+            JOIN classes c ON c.annee_id = a.id
+            LEFT JOIN classe_matieres cm ON c.id = cm.classe_id
+            WHERE a.school_id = ? AND a.archivee = 0 AND a.cloturee = 0
+              AND (
+                c.enseignant_id = ? OR c.professeur_principal_id = ? OR cm.enseignant_id = ?
+                OR EXISTS (SELECT 1 FROM emplois_du_temps ed WHERE ed.classe_id = c.id AND ed.enseignant_id = ? AND (ed.school_id = ? OR ed.school_id IS NULL))
+              )
+            ORDER BY a.est_active DESC, a.date_debut DESC, a.id DESC
+            LIMIT 1
+          `).get(schoolId, teacherId, teacherId, teacherId, teacherId, schoolId) as any;
+          if (nonArchivedYear?.id) {
+            effectiveYearId = nonArchivedYear.id;
+            assignedClasses = fetchTeacherClassesForYear(effectiveYearId);
+          } else {
+            assignedClasses = allTeacherClasses;
+          }
+        }
       }
 
       // Subjects assigned to teacher (including via timetable slots)
@@ -15635,8 +15708,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       // Exams submitted by teacher
       let teacherExams: any[] = [];
       let examStats = { total: 0, validees: 0, en_attente: 0, rejetees: 0 };
-      if (teacherId || req.user?.nom) {
-        const teacherName = teacher ? `${teacher.nom} ${teacher.prenom || ''}`.trim() : req.user?.nom;
+      if (teacherId || userRow?.nom || req.user?.nom) {
+        const teacherName = teacher ? `${teacher.nom} ${teacher.prenom || ''}`.trim() : (userRow?.nom || req.user?.nom);
         teacherExams = db.prepare(`
           SELECT * FROM epreuves 
           WHERE (school_id = ? OR school_id IS NULL)
@@ -15660,16 +15733,17 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         });
       }
 
-      // Timetable slots
+      // Timetable slots scoped to active year's classes
       let scheduleList: any[] = [];
       if (teacherId) {
         scheduleList = db.prepare(`
-          SELECT ed.*, c.nom as classe_nom, m.nom as matiere_nom, s.nom as salle_nom
+          SELECT ed.*, c.nom as classe_nom, c.cycle as classe_cycle, m.nom as matiere_nom, s.nom as salle_nom
           FROM emplois_du_temps ed
           LEFT JOIN classes c ON ed.classe_id = c.id
           LEFT JOIN matieres m ON ed.matiere_id = m.id
           LEFT JOIN salles s ON ed.salle_id = s.id
           WHERE ed.enseignant_id = ? AND (ed.school_id = ? OR ed.school_id IS NULL)
+            ${effectiveYearId ? `AND (c.annee_id = ${Number(effectiveYearId)} OR c.annee_id IS NULL)` : ''}
           ORDER BY 
             CASE ed.jour
               WHEN 'Lundi' THEN 1
@@ -15690,13 +15764,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const todaySchedule = scheduleList.filter(s => s.jour === todayDayFr);
 
       const schoolInfo = db.prepare("SELECT nom, logo, devise, telephone, email, adresse, notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire FROM school_info WHERE id = ?").get(schoolId) as any;
-      const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
+      const activeYear = effectiveYearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(effectiveYearId) as any : null;
 
       res.json({
         teacher: teacher || {
-          nom: req.user?.nom,
+          nom: userRow?.nom || req.user?.nom,
           prenom: '',
-          email: req.user?.email,
+          email: userRow?.email || req.user?.email,
           cycle: 'secondaire'
         },
         classes: assignedClasses,
@@ -23142,24 +23216,40 @@ function executeYearTransition(
   });
 
   app.get("/api/teacher-classes", authenticateToken, (req: any, res) => {
-    let teacherId = req.user?.enseignant_id;
+    const userWithEns = db.prepare("SELECT enseignant_id, email, identifiant, telephone FROM utilisateurs WHERE id = ?").get(req.userId) as any;
+    let teacherId = req.user?.enseignant_id || userWithEns?.enseignant_id;
     if (!teacherId) {
-      const userWithEns = db.prepare("SELECT enseignant_id, email, identifiant FROM utilisateurs WHERE id = ?").get(req.userId) as any;
-      if (userWithEns?.enseignant_id) {
-        teacherId = userWithEns.enseignant_id;
-      } else if (userWithEns?.email || req.user?.email) {
-        const em = userWithEns?.email || req.user?.email;
-        const t = db.prepare("SELECT id FROM enseignants WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND school_id = ?").get(em, req.schoolId) as any;
+      const candidates = [
+        userWithEns?.email,
+        userWithEns?.identifiant,
+        userWithEns?.telephone,
+        req.user?.email,
+        req.user?.identifiant
+      ].map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
+
+      for (const cand of candidates) {
+        const t = db.prepare(`
+          SELECT id FROM enseignants
+          WHERE (school_id = ? OR school_id IS NULL)
+            AND (
+              LOWER(TRIM(COALESCE(email, ''))) = ?
+              OR LOWER(TRIM(COALESCE(identifiant_compte, ''))) = ?
+              OR LOWER(TRIM(COALESCE(matricule, ''))) = ?
+              OR LOWER(TRIM(COALESCE(telephone, ''))) = ?
+            )
+          LIMIT 1
+        `).get(req.schoolId, cand, cand, cand, cand) as any;
         if (t?.id) {
           teacherId = t.id;
           db.prepare("UPDATE utilisateurs SET enseignant_id = ? WHERE id = ?").run(teacherId, req.userId);
+          break;
         }
       }
     }
     if (!teacherId) return res.json([]);
-    
-    const yearId = req.anneeId;
-    const teacherClasses = db.prepare(`
+
+    const yearId = req.anneeId || getActiveYearId(req.schoolId);
+    const runClassQuery = (targetYearId: number | null) => db.prepare(`
       SELECT DISTINCT c.* 
       FROM classes c
       LEFT JOIN classe_matieres cm ON c.id = cm.classe_id
@@ -23173,9 +23263,17 @@ function executeYearTransition(
         )
       ) 
         AND c.school_id = ?
-        ${yearId ? `AND (c.annee_id = ${yearId} OR c.annee_id IS NULL)` : ''}
+        ${targetYearId ? `AND (c.annee_id = ${Number(targetYearId)} OR c.annee_id IS NULL)` : ''}
       ORDER BY c.nom
-    `).all(teacherId, teacherId, teacherId, teacherId, req.schoolId, req.schoolId);
+    `).all(teacherId, teacherId, teacherId, teacherId, req.schoolId, req.schoolId) as any[];
+
+    let teacherClasses = runClassQuery(yearId);
+    if (teacherClasses.length === 0 && !req.query.annee_id) {
+      const nonArchived = runClassQuery(null);
+      if (nonArchived.length > 0) {
+        teacherClasses = nonArchived;
+      }
+    }
 
     res.json(teacherClasses);
   });
@@ -25617,7 +25715,27 @@ function executeYearTransition(
     let enseignant_id = user.enseignant_id || null;
     let cycle = null;
     if (user.role === 'enseignant' || user.enseignant_id) {
-      const enseignant = db.prepare("SELECT id, cycle FROM enseignants WHERE (LOWER(TRIM(email)) = LOWER(TRIM(?)) OR id = ?) AND school_id = ?").get(user.email || '', user.enseignant_id, user.school_id) as any;
+      const candidates = [user.email, user.identifiant, user.telephone].map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
+      let enseignant: any = null;
+      if (user.enseignant_id) {
+        enseignant = db.prepare("SELECT id, cycle FROM enseignants WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(user.enseignant_id, user.school_id) as any;
+      }
+      if (!enseignant) {
+        for (const cand of candidates) {
+          enseignant = db.prepare(`
+            SELECT id, cycle FROM enseignants
+            WHERE (school_id = ? OR school_id IS NULL)
+              AND (
+                LOWER(TRIM(COALESCE(email, ''))) = ?
+                OR LOWER(TRIM(COALESCE(identifiant_compte, ''))) = ?
+                OR LOWER(TRIM(COALESCE(matricule, ''))) = ?
+                OR LOWER(TRIM(COALESCE(telephone, ''))) = ?
+              )
+            LIMIT 1
+          `).get(user.school_id, cand, cand, cand, cand) as any;
+          if (enseignant) break;
+        }
+      }
       if (enseignant) {
         enseignant_id = enseignant.id;
         cycle = enseignant.cycle;
@@ -25684,7 +25802,27 @@ function executeYearTransition(
     }
     
     if (user.role === 'enseignant' || user.enseignant_id) {
-      const teacher = db.prepare("SELECT cycle, id FROM enseignants WHERE id = ? OR (LOWER(TRIM(email)) = LOWER(TRIM(?)) AND school_id = ?)").get(user.enseignant_id, user.email || '', user.school_id) as any;
+      let teacher: any = null;
+      if (user.enseignant_id) {
+        teacher = db.prepare("SELECT cycle, id FROM enseignants WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(user.enseignant_id, user.school_id) as any;
+      }
+      if (!teacher) {
+        const candidates = [user.email, user.identifiant, user.telephone].map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
+        for (const cand of candidates) {
+          teacher = db.prepare(`
+            SELECT cycle, id FROM enseignants
+            WHERE (school_id = ? OR school_id IS NULL)
+              AND (
+                LOWER(TRIM(COALESCE(email, ''))) = ?
+                OR LOWER(TRIM(COALESCE(identifiant_compte, ''))) = ?
+                OR LOWER(TRIM(COALESCE(matricule, ''))) = ?
+                OR LOWER(TRIM(COALESCE(telephone, ''))) = ?
+              )
+            LIMIT 1
+          `).get(user.school_id, cand, cand, cand, cand) as any;
+          if (teacher) break;
+        }
+      }
       user.cycle = teacher?.cycle;
       if (!user.enseignant_id && teacher?.id) {
         user.enseignant_id = teacher.id;
@@ -30147,26 +30285,55 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       // Mark as read by the sender
       db.prepare("INSERT OR IGNORE INTO message_lectures (message_id, user_id) VALUES (?, ?)").run(messageId, senderId);
 
-      // 2. Create in-app notifications
-      const senderName = req.user?.nom || 'Un utilisateur';
+      // 2. Create in-app notifications (strictly at most 1 notification per recipient user)
+      const senderRow = db.prepare("SELECT nom, email FROM utilisateurs WHERE id = ?").get(senderId) as any;
+      const senderName = senderRow?.nom || req.user?.nom || senderRow?.email || req.user?.email || 'Un utilisateur';
       const notifTitle = subject ? `Nouveau message: ${subject}` : `Nouveau message de ${senderName}`;
       const safeContent = content || (audio_url ? '[Message Vocal]' : '');
       const notifSnippet = safeContent.length > 80 ? safeContent.substring(0, 80) + '...' : safeContent;
 
+      const notifiedUserIds = new Set<number>([Number(senderId)]);
+      const notifyRolesUnique = (rolesToNotify: string[], title: string) => {
+        if (!rolesToNotify || rolesToNotify.length === 0) return;
+        const placeholders = rolesToNotify.map(() => '?').join(',');
+        const targets = db.prepare(`SELECT id FROM utilisateurs WHERE role IN (${placeholders}) AND school_id = ?`).all(...rolesToNotify, schoolId) as any[];
+        for (const t of targets) {
+          const tid = Number(t.id);
+          if (tid && !notifiedUserIds.has(tid)) {
+            createNotification(tid, title, notifSnippet, 'info', '/messagerie', schoolId);
+            notifiedUserIds.add(tid);
+          }
+        }
+      };
+
+      let targetUserRole = '';
       if (recipient_type === 'user' && recipient_id) {
-        createNotification(recipient_id, notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
+        const rid = Number(recipient_id);
+        const targetUser = db.prepare("SELECT id, role FROM utilisateurs WHERE id = ? AND school_id = ?").get(rid, schoolId) as any;
+        targetUserRole = String(targetUser?.role || '');
+        if (rid && !notifiedUserIds.has(rid)) {
+          createNotification(rid, notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
+          notifiedUserIds.add(rid);
+        }
       } else if (recipient_type === 'role' && recipient_role) {
-        broadcastNotification([recipient_role], notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
+        notifyRolesUnique([recipient_role], notifTitle);
       } else if (recipient_type === 'all_teachers') {
-        broadcastNotification(['enseignant'], notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
+        notifyRolesUnique(['enseignant'], notifTitle);
       } else if (recipient_type === 'all_parents') {
-        broadcastNotification(['parent'], notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
+        notifyRolesUnique(['parent'], notifTitle);
       }
 
-      // 2b. Automatic notification for Admin/Direction if from Teacher/Parent
-      if (['enseignant', 'parent'].includes(senderRole)) {
-        broadcastNotification(['admin', 'direction', 'secretariat'], `Message de ${senderRole}: ${senderName}`, notifSnippet, 'info', '/messagerie', schoolId);
+      // 2b. Automatic notification for Admin/Direction if from Teacher/Parent (only if not already addressed to staff/admin, and deduplicated per user)
+      const staffMgmtRoles = ['admin', 'direction', 'secretariat', 'fonde', 'censeur', 'proviseur', 'directeur_etudes', 'surveillant', 'comptable'];
+      const alreadyAddressedToStaff =
+        (recipient_type === 'user' && staffMgmtRoles.includes(targetUserRole)) ||
+        (recipient_type === 'role' && staffMgmtRoles.includes(String(recipient_role || '')));
+
+      if (['enseignant', 'parent'].includes(senderRole) && !alreadyAddressedToStaff) {
+        notifyRolesUnique(['admin', 'direction', 'secretariat'], `Message de ${senderRole}: ${senderName}`);
       }
+      saveLocalCheckpointSync();
+      scheduleCheckpoint();
 
       // 3. Handle SMS sending if enabled
       let smsResultSummary = { sent: 0, failed: 0, recipients: [] as string[] };

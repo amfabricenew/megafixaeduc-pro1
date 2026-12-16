@@ -155,8 +155,10 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   const isPrimaireClass = React.useCallback((c: any) => {
     if (!c) return false;
     const cycleVal = (c.cycle || '').toLowerCase();
-    const niveau = (c.niveau || '').toLowerCase();
-    const nom = (c.nom || '').toLowerCase();
+    if (cycleVal === 'secondaire' || cycleVal === 'college' || cycleVal === 'lycee') return false;
+    const niveau = (c.niveau || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const nom = (c.nom || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const combined = `${niveau} ${nom}`.trim();
     return (
       cycleVal === 'primaire' ||
       cycleVal === 'maternelle' ||
@@ -164,8 +166,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       niveau.includes('maternelle') ||
       niveau.includes('primaire') ||
       nom.includes('maternelle') ||
-      nom.includes('ci') ||
-      nom.includes('cp') ||
+      /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined) ||
       nom.includes('ce1') ||
       nom.includes('ce2') ||
       nom.includes('cm1') ||
@@ -238,8 +239,9 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     }).length;
   }, [eleves, classes, isSecondaireClass]);
 
-  // If currently filtered by a cycle that has 0 students while the school has students, default to 'all' so students are always visible
+  // If currently filtered by a cycle that has 0 students while the school has students (only when route cycle === 'all')
   React.useEffect(() => {
+    if (cycle !== 'all') return;
     if (cycleFilteredActifs.length > 0 || eleves.length > 0) {
       if (activeCycle === 'primaire' && primaireCount === 0 && secondaireCount > 0) {
         setActiveCycle('all');
@@ -247,15 +249,16 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
         setActiveCycle('all');
       }
     }
-  }, [eleves.length, cycleFilteredActifs.length, activeCycle, primaireCount, secondaireCount]);
+  }, [cycle, eleves.length, cycleFilteredActifs.length, activeCycle, primaireCount, secondaireCount]);
 
   const availableClasses = React.useMemo(() => {
+    const filterCycle = cycle !== 'all' ? cycle : activeCycle;
     return classes.filter((c: any) => {
-      if (activeCycle === 'primaire') return isPrimaireClass(c);
-      if (activeCycle === 'secondaire') return isSecondaireClass(c);
+      if (filterCycle === 'primaire') return isPrimaireClass(c);
+      if (filterCycle === 'secondaire') return isSecondaireClass(c);
       return true;
     });
-  }, [classes, activeCycle, isPrimaireClass, isSecondaireClass]);
+  }, [classes, cycle, activeCycle, isPrimaireClass, isSecondaireClass]);
 
   // Only active students in filteredEleves
   const filteredEleves = React.useMemo(() => {

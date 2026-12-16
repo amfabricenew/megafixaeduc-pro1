@@ -129,13 +129,48 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [user, setUser] = React.useState<any>(null);
   const [eleves, setEleves] = React.useState([]);
 
-  const isPrimary = React.useCallback((c?: any) => {
-    return isPrimaryOrMaternelleClass(c || classeDetails, cycle);
-  }, [cycle]);
+  const [activeSpaceState, setActiveSpaceState] = React.useState<string>(() =>
+    typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : ''
+  );
+
+  React.useEffect(() => {
+    const handler = () => {
+      if (typeof window !== 'undefined') {
+        setActiveSpaceState(localStorage.getItem('activeSpace') || '');
+      }
+    };
+    window.addEventListener('activeSpaceChanged', handler);
+    window.addEventListener('storage', handler);
+    return () => {
+      window.removeEventListener('activeSpaceChanged', handler);
+      window.removeEventListener('storage', handler);
+    };
+  }, []);
+
+  const effectiveCycle = React.useMemo<'all' | 'primaire' | 'secondaire'>(() => {
+    if (cycle === 'primaire' || cycle === 'secondaire') return cycle;
+    const path = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+    if (path.includes('primaire') || path.includes('maternelle')) return 'primaire';
+    if (path.includes('secondaire')) return 'secondaire';
+    const space = activeSpaceState.toLowerCase();
+    if (space.includes('primaire') || space.includes('maternelle')) return 'primaire';
+    if (space.includes('secondaire')) return 'secondaire';
+    const savedUser = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || '{}') : {};
+    if (savedUser?.role === 'enseignant') {
+      const uCycle = String(savedUser?.cycle || '').toLowerCase();
+      if (uCycle.includes('primaire') || uCycle.includes('maternelle')) return 'primaire';
+      if (uCycle.includes('secondaire')) return 'secondaire';
+    }
+    return 'all';
+  }, [cycle, activeSpaceState]);
+
   const [notes, setNotes] = React.useState([]);
   const [exclusions, setExclusions] = React.useState<any[]>([]);
   const [mentions, setMentions] = React.useState<any[]>([]);
   const [classeDetails, setClasseDetails] = React.useState<any>(null);
+  const isPrimary = React.useCallback((c?: any) => {
+    return isPrimaryOrMaternelleClass(c || classeDetails, effectiveCycle);
+  }, [effectiveCycle, classeDetails]);
   const [schoolInfo, setSchoolInfo] = React.useState<any>(null);
   const [showModal, setShowModal] = React.useState(false);
   const [showRapidEntryModal, setShowRapidEntryModal] = React.useState(false);
@@ -718,7 +753,8 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         .then(data => setClasses(Array.isArray(data) ? data : []))
         .catch(() => setClasses([]));
     } else {
-      apiFetch('/api/classes')
+      const classUrl = effectiveCycle !== 'all' ? `/api/classes?cycle=${effectiveCycle}` : '/api/classes';
+      apiFetch(classUrl)
         .then(res => res.json())
         .then(data => setClasses(Array.isArray(data) ? data : []))
         .catch(() => setClasses([]));
@@ -4332,16 +4368,25 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
   const filteredClasses = React.useMemo(() => {
     return classes.filter((c: any) => {
-      const niveau = (c.niveau || '').toLowerCase();
-      if (cycle === 'primaire') {
-        return ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2"].some(lvl => niveau.includes(lvl));
+      if (effectiveCycle === 'all') return true;
+      const cyc = String(c.cycle || '').toLowerCase();
+      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      const isPrimClass = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(lvl => combined.includes(lvl)) ||
+        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+      if (effectiveCycle === 'primaire') {
+        return isPrimClass;
       }
-      if (cycle === 'secondaire') {
-        return ["secondaire", "premier cycle", "second cycle", "technique", "6ème", "5ème", "4ème", "3ème", "2nd", "1ère", "tle"].some(lvl => niveau.includes(lvl));
+      if (effectiveCycle === 'secondaire') {
+        return !isPrimClass && (
+          cyc === 'secondaire' ||
+          ["secondaire", "premier cycle", "second cycle", "technique", "6eme", "5eme", "4eme", "3eme", "2nd", "1ere", "tle", "terminale"].some(lvl => combined.includes(lvl)) ||
+          true
+        );
       }
       return true;
     });
-  }, [classes, cycle]);
+  }, [classes, effectiveCycle]);
 
   return (
     <div className="space-y-6">
@@ -5227,7 +5272,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500 font-medium"
                   >
                     <option value="">Sélectionner une classe</option>
-                    {classes.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
+                    {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
                   </select>
                 </div>
                 <div className="space-y-2">
@@ -7362,7 +7407,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-amber-500"
                   >
                     <option value="">{selectedClasse ? "Classe actuellement filtrée" : "Toutes mes classes"}</option>
-                    {classes.map((c: any) => (
+                    {filteredClasses.map((c: any) => (
                       <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>
                     ))}
                   </select>

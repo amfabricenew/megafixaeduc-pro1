@@ -1378,7 +1378,14 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
                 <div className="border-r border-slate-100 pr-4 overflow-y-auto max-h-[200px] md:max-h-full">
                   <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Classes ({cycle})</p>
                   <div className="space-y-1">
-                    {classes.map(c => (
+                    {classes.filter(c => {
+                      const cyc = String(c.cycle || '').toLowerCase();
+                      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+                      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+                        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
+                        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+                      return cycle === 'primaire' ? isPrim : !isPrim;
+                    }).map(c => (
                       <button
                         key={c.id}
                         onClick={() => {

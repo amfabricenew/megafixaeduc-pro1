@@ -110,7 +110,48 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   const [classes, setClasses] = React.useState<any[]>([]);
   const [stats, setStats] = React.useState<any>(null);
 
-  const cycleParam = cycle && cycle !== 'all' ? `?cycle=${cycle}` : '';
+  const [activeSpaceState, setActiveSpaceState] = React.useState<string>(() =>
+    typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : ''
+  );
+
+  React.useEffect(() => {
+    const handler = () => {
+      if (typeof window !== 'undefined') {
+        setActiveSpaceState(localStorage.getItem('activeSpace') || '');
+      }
+    };
+    window.addEventListener('activeSpaceChanged', handler);
+    window.addEventListener('storage', handler);
+    return () => {
+      window.removeEventListener('activeSpaceChanged', handler);
+      window.removeEventListener('storage', handler);
+    };
+  }, []);
+
+  const effectiveCycle = React.useMemo<'all' | 'primaire' | 'secondaire'>(() => {
+    if (cycle === 'primaire' || cycle === 'secondaire') return cycle;
+    const path = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+    if (path.includes('primaire') || path.includes('maternelle')) return 'primaire';
+    if (path.includes('secondaire')) return 'secondaire';
+    const space = activeSpaceState.toLowerCase();
+    if (space.includes('primaire') || space.includes('maternelle')) return 'primaire';
+    if (space.includes('secondaire')) return 'secondaire';
+    return 'all';
+  }, [cycle, activeSpaceState]);
+
+  const filteredClasses = React.useMemo(() => {
+    if (effectiveCycle === 'all') return classes;
+    return classes.filter((c: any) => {
+      const cyc = String(c.cycle || '').toLowerCase();
+      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
+        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+      return effectiveCycle === 'primaire' ? isPrim : !isPrim;
+    });
+  }, [classes, effectiveCycle]);
+
+  const cycleParam = effectiveCycle && effectiveCycle !== 'all' ? `?cycle=${effectiveCycle}` : '';
 
   React.useEffect(() => {
     apiFetch('/api/annees')
@@ -180,7 +221,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
     fetchClasses();
     fetchStats();
     fetchEleves();
-  }, [cycle]);
+  }, [effectiveCycle]);
 
   const totalEncaisse = React.useMemo(() => {
     return paiements
@@ -988,7 +1029,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
               className="bg-slate-50 border-none rounded-xl text-xs px-4 py-2 outline-none focus:ring-2 focus:ring-primary-500 font-medium text-slate-700"
             >
               <option value="">Toutes les classes</option>
-              {classes.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
+              {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
             </select>
           </div>
         </div>
@@ -1100,7 +1141,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                   className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500"
                 >
                   <option value="">Toutes les classes ({headerConfig.badge})</option>
-                  {classes.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
+                  {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
                 </select>
               </div>
 
@@ -1319,7 +1360,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                         className="w-full px-3 py-2 border rounded-xl bg-white text-xs font-medium focus:ring-2 focus:ring-indigo-500/20"
                       >
                         <option value="">Toutes les classes</option>
-                        {classes.map(c => (
+                        {filteredClasses.map(c => (
                           <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>
                         ))}
                       </select>

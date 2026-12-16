@@ -192,13 +192,17 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
     setLoading(true);
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
+      const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
+      const effCycle = (cycleProp === 'primaire' || cycleProp === 'secondaire')
+        ? cycleProp
+        : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
       const [bRes, mRes, lRes, cRes, sRes, clRes, stRes] = await Promise.all([
         apiFetch('/api/bibliotheque-physique/livres'),
         apiFetch('/api/bibliotheque-physique/adherents'),
         apiFetch(`/api/bibliotheque-physique/emprunts${yearParam}`),
         apiFetch(`/api/bibliotheque-physique/consultations${yearParam}`),
         apiFetch(`/api/bibliotheque-physique/stats${yearParam}`),
-        apiFetch('/api/classes'),
+        apiFetch(effCycle !== 'all' ? `/api/classes?cycle=${effCycle}` : '/api/classes'),
         apiFetch('/api/bibliotheque-physique/eleves-candidats')
       ]);
 
@@ -207,7 +211,20 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
       if (lRes.ok) setLoans(await lRes.json());
       if (cRes.ok) setConsultations(await cRes.json());
       if (sRes.ok) setStats(await sRes.json());
-      if (clRes.ok) setClasses(await clRes.json());
+      if (clRes.ok) {
+        const rawClasses = await clRes.json();
+        const filtered = Array.isArray(rawClasses) && effCycle !== 'all'
+          ? rawClasses.filter((c: any) => {
+              const cyc = String(c.cycle || '').toLowerCase();
+              const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+              const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
+                ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
+                /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
+              return effCycle === 'primaire' ? isPrim : !isPrim;
+            })
+          : rawClasses;
+        setClasses(Array.isArray(filtered) ? filtered : []);
+      }
       if (stRes.ok) setAllStudents(await stRes.json());
     } catch (error) {
       console.error('Error fetching library data:', error);
@@ -215,7 +232,7 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [cycleProp, selectedYearId]);
 
   React.useEffect(() => {
     fetchData();

@@ -54,10 +54,15 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
 
   const isClassePrim = (c: any) => {
     if (!c) return cycle === 'primaire' || view === 'mat_primaire';
-    const niv = (c.niveau || c.cycle || '').toLowerCase();
-    const nom = (c.nom || '').toLowerCase();
-    const isPrimKW = ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2", "petite", "moyenne", "grande", "sil", "ps", "ms", "gs", "creche", "prescolaire"].some(l => niv.includes(l) || nom.includes(l));
-    return isPrimKW || cycle === 'primaire' || view === 'mat_primaire';
+    const cyc = (c.cycle || '').toLowerCase();
+    if (cyc === 'secondaire') return false;
+    if (cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle') return true;
+    const niv = (c.niveau || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const nom = (c.nom || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const isPrimKW = ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "prescolaire", "creche"].some(l => niv.includes(l) || nom.includes(l))
+      || /^(ci|cp|sil|ps|ms|gs|tps)(\b|[\/\s-])/.test(niv.trim())
+      || /^(ci|cp|sil|ps|ms|gs|tps)(\b|[\/\s-])/.test(nom.trim());
+    return isPrimKW;
   };
   const [showAssignModal, setShowAssignModal] = React.useState(false);
   const [showSeriesModal, setShowSeriesModal] = React.useState(false);
@@ -203,7 +208,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
     tranche3_date_limite: '',
     devise: 'FCFA',
     annee_id: 1,
-    enseignant_id: ''
+    enseignant_id: '',
+    professeur_principal_id: ''
   });
 
   const filteredClasses = React.useMemo(() => {
@@ -297,7 +303,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
   }, [filteredClasses, view, cycle]);
 
   const fetchClasses = () => {
-    apiFetch('/api/classes')
+    const url = cycle && cycle !== 'all' ? `/api/classes?cycle=${cycle}` : '/api/classes';
+    apiFetch(url)
       .then(res => {
         if (!res.ok) throw new Error("Erreur chargement classes");
         return res.json();
@@ -318,8 +325,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
   const getTeacherPPClassCount = (enseignantId: number | string, excludeClasseId?: number | string) => {
     if (!enseignantId) return 0;
     return classes.filter((c: any) => 
-      c.enseignant_id && 
-      String(c.enseignant_id) === String(enseignantId) && 
+      c.professeur_principal_id && 
+      String(c.professeur_principal_id) === String(enseignantId) && 
       String(c.id) !== String(excludeClasseId)
     ).length;
   };
@@ -559,6 +566,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       devise: c.devise ?? 'FCFA',
       annee_id: c.annee_id ?? 1,
       enseignant_id: c.enseignant_id ?? '',
+      professeur_principal_id: c.professeur_principal_id ?? '',
       salle_id: c.salle_id ? String(c.salle_id) : ''
     });
     
@@ -920,6 +928,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       devise: 'FCFA', 
       annee_id: 1, 
       enseignant_id: '', 
+      professeur_principal_id: '',
       salle_id: '' 
     });
   };
@@ -1119,12 +1128,14 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-slate-500 overflow-hidden">
                           <GraduationCap size={14} className="text-slate-400 shrink-0" />
-                          {(c.niveau?.includes("Maternelle") || c.niveau?.includes("Primaire") || cycle === 'primaire' || view === 'mat_primaire') ? (
+                          {(c.niveau?.includes("Maternelle") || c.niveau?.includes("Primaire") || isClassePrim(c)) ? (
                             <span className="font-semibold text-slate-700 truncate" title={c.enseignant_nom ? `Titulaire: ${c.enseignant_nom} ${c.enseignant_prenom}` : 'Aucun titulaire'}>
                               {c.enseignant_nom ? `${c.enseignant_nom} ${c.enseignant_prenom}` : 'Aucun titulaire'}
                             </span>
                           ) : (
-                            <span>Profs Secondaire</span>
+                            <span className="font-semibold text-slate-700 truncate" title={c.prof_principal_nom ? `Professeur Principal: ${c.prof_principal_nom} ${c.prof_principal_prenom || ''}` : 'Profs Secondaire'}>
+                              {c.prof_principal_nom ? `PP: ${c.prof_principal_nom} ${c.prof_principal_prenom || ''}`.trim() : 'Profs Secondaire'}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1149,14 +1160,14 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                           Ouvrir la classe
                         </button>
                         <button 
-                          onClick={() => navigate(isClassePrim(c) ? `/notes-primaire?classeId=${c.id}` : `/notes?classeId=${c.id}`)}
+                          onClick={() => navigate(isClassePrim(c) ? `/notes-primaire?classeId=${c.id}` : `/notes-secondaire?classeId=${c.id}`)}
                           className="p-2 bg-slate-50 text-slate-600 rounded-xl hover:bg-emerald-50 hover:text-emerald-600 transition-colors"
                           title="Notes & Bulletins"
                         >
                           <FileText size={16} />
                         </button>
                         <button 
-                          onClick={() => navigate(isClassePrim(c) ? `/emploi-du-temps-primaire?classeId=${c.id}` : `/emploi-du-temps?classeId=${c.id}`)}
+                          onClick={() => navigate(isClassePrim(c) ? `/emploi-du-temps-primaire?classeId=${c.id}` : `/emploi-du-temps-secondaire?classeId=${c.id}`)}
                           className="p-2 bg-slate-50 text-slate-600 rounded-xl hover:bg-purple-50 hover:text-purple-600 transition-colors"
                           title="Emploi du temps"
                         >
@@ -1354,7 +1365,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                     <span className="text-[11px] text-slate-500 font-medium">Max 3 classes / professeur</span>
                   </div>
                   <select 
-                    value={formData.enseignant_id || ''}
+                    value={formData.professeur_principal_id || ''}
                     onChange={e => {
                       const selId = e.target.value;
                       if (selId) {
@@ -1364,7 +1375,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                           return;
                         }
                       }
-                      setFormData(prev => ({...prev, enseignant_id: selId}));
+                      setFormData(prev => ({...prev, professeur_principal_id: selId}));
                     }}
                     className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500 font-medium"
                   >
@@ -1374,7 +1385,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                       return c === 'secondaire' || c === 'all' || !c;
                     }).map((ens: any) => {
                       const count = getTeacherPPClassCount(ens.id, editingClasse?.id);
-                      const isCurrent = String(formData.enseignant_id) === String(ens.id);
+                      const isCurrent = String(formData.professeur_principal_id) === String(ens.id);
                       const isFull = count >= 3 && !isCurrent;
                       return (
                         <option key={ens.id} value={ens.id} disabled={isFull}>
@@ -1605,7 +1616,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
             </div>
             <div className="flex items-center gap-4">
               <button 
-                onClick={() => navigate(isClassePrim(viewingClasse) ? `/emploi-du-temps-primaire?classeId=${viewingClasse.id}` : `/emploi-du-temps?classeId=${viewingClasse.id}`)}
+                onClick={() => navigate(isClassePrim(viewingClasse) ? `/emploi-du-temps-primaire?classeId=${viewingClasse.id}` : `/emploi-du-temps-secondaire?classeId=${viewingClasse.id}`)}
                 className="hidden sm:flex items-center gap-2 px-4 py-1.5 bg-purple-50 text-purple-600 rounded-xl text-sm font-bold hover:bg-purple-100 transition-colors"
               >
                 <Calendar size={16} />
@@ -1886,12 +1897,12 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                             Professeur Principal de la Classe (Secondaire)
                           </h3>
                           <p className="text-xs text-indigo-700 mt-0.5">
-                            Enseignant référent pour le suivi pédagogique et les bulletins de cette classe (max 3 classes / professeur).
+                            Enseignant référent pour le suivi pédagogique et les bulletins de cette classe (max 3 classes / professeur). Ne modifie pas les enseignants de chaque matière.
                           </p>
                         </div>
                         <div className="flex items-center gap-2 w-full sm:w-auto">
                           <select
-                            value={viewingClasse?.enseignant_id || ''}
+                            value={viewingClasse?.professeur_principal_id || ''}
                             onChange={async (e) => {
                               const newEnsId = e.target.value;
                               if (newEnsId) {
@@ -1901,15 +1912,24 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                                   return;
                                 }
                               }
-                              await apiFetch(`/api/classes/${viewingClasse.id}`, {
-                                method: 'PUT',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ ...viewingClasse, enseignant_id: newEnsId })
-                              });
-                              setViewingClasse((prev: any) => ({ ...prev, enseignant_id: newEnsId }));
-                              toast.success("Professeur principal mis à jour");
-                              fetchDetails(viewingClasse.id);
-                              fetchClasses();
+                              try {
+                                const res = await apiFetch(`/api/classes/${viewingClasse.id}/professeur-principal`, {
+                                  method: 'PUT',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ professeur_principal_id: newEnsId || null })
+                                });
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  toast.error(data.error || "Erreur lors de la mise à jour du professeur principal");
+                                  return;
+                                }
+                                setViewingClasse((prev: any) => ({ ...prev, professeur_principal_id: newEnsId ? Number(newEnsId) : null }));
+                                toast.success(data.message || "Professeur principal mis à jour");
+                                fetchDetails(viewingClasse.id);
+                                fetchClasses();
+                              } catch (err) {
+                                toast.error("Erreur lors de la mise à jour du professeur principal");
+                              }
                             }}
                             className="w-full sm:w-auto px-4 py-2 bg-white border border-indigo-300 rounded-xl text-sm font-bold text-indigo-900 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
                           >
@@ -1919,7 +1939,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                               return c === 'secondaire' || c === 'all' || !c;
                             }).map((ens: any) => {
                               const count = getTeacherPPClassCount(ens.id, viewingClasse.id);
-                              const isCurrent = String(viewingClasse?.enseignant_id) === String(ens.id);
+                              const isCurrent = String(viewingClasse?.professeur_principal_id) === String(ens.id);
                               const isFull = count >= 3 && !isCurrent;
                               return (
                                 <option key={ens.id} value={ens.id} disabled={isFull}>
