@@ -9234,7 +9234,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
     const elevesCount = db.prepare(`
-      SELECT COUNT(*) as count 
+      SELECT COUNT(DISTINCT e.id) as count 
       FROM eleves e 
       JOIN eleve_annees ea ON e.id = ea.eleve_id
       JOIN classes c ON ea.classe_id = c.id 
@@ -9245,7 +9245,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     `).get(yearId, req.schoolId).count;
 
     const abandonsCount = db.prepare(`
-      SELECT COUNT(*) as count 
+      SELECT COUNT(DISTINCT e.id) as count 
       FROM eleves e 
       JOIN eleve_annees ea ON e.id = ea.eleve_id
       JOIN classes c ON ea.classe_id = c.id 
@@ -12228,14 +12228,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           b.nom as batiment_nom,
           b.code as batiment_code,
           b.couleur as batiment_couleur,
-          (SELECT COUNT(*) FROM eleve_annees ea 
+          (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea 
            JOIN eleves e ON ea.eleve_id = e.id 
-           WHERE ea.classe_id = c.id AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
+           WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
            AND (e.statut_scolaire IS NULL OR e.statut_scolaire != 'Abandon')
            AND (e.est_abandonne IS NULL OR e.est_abandonne = 0)) as nombre_eleves,
-          (SELECT COUNT(*) FROM eleve_annees ea 
+          (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea 
            JOIN eleves e ON ea.eleve_id = e.id 
-           WHERE ea.classe_id = c.id AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
+           WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
            AND (e.statut_scolaire = 'Abandon' OR e.est_abandonne = 1)) as nombre_abandons
         FROM classes c 
         LEFT JOIN enseignants e ON c.enseignant_id = e.id
@@ -12522,7 +12522,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       
       // Fetch students associated with this class in its specific year via eleve_annees
       const eleves = db.prepare(`
-        SELECT e.* 
+        SELECT DISTINCT e.* 
         FROM eleves e
         JOIN eleve_annees ea ON e.id = ea.eleve_id
         WHERE ea.classe_id = ? AND ea.annee_id = ? AND e.school_id = ?
@@ -12568,13 +12568,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         ? `${classe.enseignant_nom || ''} ${classe.enseignant_prenom || ''}`.trim()
         : '');
 
+    const targetRosterYearId = classe?.annee_id || yearId || null;
     const eleves = db.prepare(`
-      SELECT e.* 
+      SELECT DISTINCT e.* 
       FROM eleves e 
       JOIN eleve_annees ea ON e.id = ea.eleve_id 
-      WHERE ea.classe_id = ? AND e.school_id = ? 
+      WHERE ea.classe_id = ? AND (ea.annee_id = ? OR ? IS NULL) AND e.school_id = ? 
       ORDER BY e.nom, e.prenom
-    `).all(id, req.schoolId);
+    `).all(id, targetRosterYearId, targetRosterYearId, req.schoolId);
     
     let matieres = db.prepare(`
       SELECT cm.*, cm.matiere_id as id, m.nom as matiere_nom, m.categorie, m.parent_id, m.est_disciplinaire,
@@ -12860,7 +12861,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           c.id as classe_attribuee_id,
           c.nom as classe_attribuee_nom,
           c.niveau as classe_attribuee_niveau,
-          (SELECT COUNT(*) FROM eleve_annees ea WHERE ea.classe_id = c.id AND ea.school_id = s.school_id) as classe_effectif,
+          (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea JOIN eleves el ON ea.eleve_id = el.id WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = s.school_id OR ea.school_id IS NULL) AND (el.statut_scolaire IS NULL OR el.statut_scolaire != 'Abandon') AND (el.est_abandonne IS NULL OR el.est_abandonne = 0)) as classe_effectif,
           (SELECT COUNT(*) FROM evenements_salles es WHERE es.salle_id = s.id AND es.school_id = s.school_id AND es.date_evenement >= date('now')) as upcoming_events_count
         FROM salles s
         LEFT JOIN batiments b ON s.batiment_id = b.id
@@ -15849,9 +15850,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         if (!teacherId) return [];
         return db.prepare(`
           SELECT DISTINCT c.id, c.nom, c.niveau, c.cycle, c.enseignant_id, c.professeur_principal_id,
-            (SELECT COUNT(*) FROM eleve_annees ea
+            (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea
              JOIN eleves el ON ea.eleve_id = el.id
-             WHERE ea.classe_id = c.id AND (ea.school_id = ? OR ea.school_id IS NULL)
+             WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = ? OR ea.school_id IS NULL)
                AND (el.statut_scolaire IS NULL OR el.statut_scolaire != 'Abandon')
                AND (el.est_abandonne IS NULL OR el.est_abandonne = 0)) as student_count
           FROM classes c
@@ -22012,9 +22013,9 @@ function executeYearTransition(
       // Fetch all classes for the school and year matching cycle
       const classesRaw = db.prepare(`
         SELECT c.*,
-          (SELECT COUNT(*) FROM eleve_annees ea 
+          (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea 
            JOIN eleves e ON ea.eleve_id = e.id 
-           WHERE ea.classe_id = c.id AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
+           WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = :schoolId OR ea.school_id IS NULL)
            AND (e.statut_scolaire IS NULL OR e.statut_scolaire != 'Abandon')
            AND (e.est_abandonne IS NULL OR e.est_abandonne = 0)) as nombre_eleves
         FROM classes c
@@ -23318,7 +23319,7 @@ function executeYearTransition(
 
       const classes = db.prepare(`
         SELECT c.id, c.nom, c.niveau, c.cycle, c.annee_id,
-          (SELECT COUNT(*) FROM eleve_annees ea WHERE ea.classe_id = c.id AND (ea.school_id = :schoolId OR ea.school_id IS NULL)) as nombre_eleves,
+          (SELECT COUNT(DISTINCT ea.eleve_id) FROM eleve_annees ea WHERE ea.classe_id = c.id AND (ea.annee_id = c.annee_id OR c.annee_id IS NULL) AND (ea.school_id = :schoolId OR ea.school_id IS NULL)) as nombre_eleves,
           (SELECT COUNT(*) FROM classe_matieres cm WHERE cm.classe_id = c.id AND (cm.school_id = :schoolId OR cm.school_id IS NULL)) as matieres_count
         FROM classes c
         WHERE (c.school_id = :schoolId OR c.school_id IS NULL)
