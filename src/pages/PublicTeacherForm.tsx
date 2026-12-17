@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
+import { parseTimeToMinutes, timeRangesOverlap, normalizeDayName } from '../utils/timeSlots';
 
 const JOURS_SEMAINE = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
 
@@ -50,7 +51,9 @@ export function detectTimetableConflicts(slots: TimeSlot[]): {
     const s1 = slots[i];
     if (!s1.jour || !s1.heure_debut || !s1.heure_fin) continue;
 
-    if (s1.heure_debut >= s1.heure_fin) {
+    const s1Start = parseTimeToMinutes(s1.heure_debut);
+    const s1End = parseTimeToMinutes(s1.heure_fin);
+    if (s1Start === null || s1End === null || s1Start >= s1End) {
       conflictingSlotIds.add(s1.id);
       conflicts.push({
         slot1: s1,
@@ -64,8 +67,8 @@ export function detectTimetableConflicts(slots: TimeSlot[]): {
       const s2 = slots[j];
       if (!s2.jour || !s2.heure_debut || !s2.heure_fin) continue;
 
-      if (s1.jour === s2.jour) {
-        if (s1.heure_debut < s2.heure_fin && s1.heure_fin > s2.heure_debut) {
+      if (normalizeDayName(s1.jour) === normalizeDayName(s2.jour)) {
+        if (timeRangesOverlap(s1.heure_debut, s1.heure_fin, s2.heure_debut, s2.heure_fin)) {
           conflictingSlotIds.add(s1.id);
           conflictingSlotIds.add(s2.id);
 

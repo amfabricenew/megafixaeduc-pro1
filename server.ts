@@ -57,12 +57,20 @@ import {
   STANDARDIZED_SUBJECTS_CATALOG, 
   SUBJECT_CATEGORIES,
   checkSubjectDuplicate, 
+  areSubjectsEquivalent,
+  isPrimarySubject,
+  getCanonicalSubjectBase,
   extractOrGenerateSigle, 
   generateSubjectCode, 
   findCatalogMatch,
   getCatalogByCycle,
   getCategoriesByCycle
 } from "./src/utils/subjectCatalog.ts";
+import {
+  parseTimeToMinutes,
+  timeRangesOverlap,
+  normalizeDayName
+} from "./src/utils/timeSlots.ts";
 import { 
   generateSubscriptionLicenseKey, 
   buildSubscriptionFiche, 
@@ -2611,6 +2619,12 @@ async function ensureCloudSqlHydrated(options: { forceMetaCheck?: boolean } = {}
           }
 
           ensureApprovedRequestsHaveSchools();
+          try {
+            const hydratedSchools = db.prepare("SELECT id FROM school_info").all() as any[];
+            for (const s of hydratedSchools) {
+              deduplicateEquivalentSubjectsForSchool(Number(s.id));
+            }
+          } catch {}
           try {
             db.prepare("INSERT OR IGNORE INTO super_admin_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
             db.prepare("INSERT OR IGNORE INTO saas_settings (key, value) VALUES ('anti_reset_protection_enabled', 'true')").run();
@@ -6576,12 +6590,11 @@ try {
           { nom: 'Sciences Économiques et Sociales (SES)', coef: 2, cat: 'Secondaire' }
         ];
 
-        const insertSubj = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, parent_id, school_id) VALUES (?, ?, ?, ?, ?)");
         defaultSecondarySubjects.forEach(s => {
-          const exists = db.prepare("SELECT id FROM matieres WHERE LOWER(nom) = LOWER(?) AND school_id = ?").get(s.nom, school.id);
-          if (!exists) {
-            insertSubj.run(s.nom, s.coef, s.cat, null, school.id);
-          }
+          resolveOrCreateStandardSubject(school.id, s.nom, 'secondaire', {
+            defaultCoef: s.coef,
+            defaultCategory: s.cat
+          });
         });
         console.log(`Default secondary subjects seeded for school ${school.id}`);
       }
@@ -6602,6 +6615,18 @@ try {
       try {
         db.prepare("INSERT OR REPLACE INTO super_admin_settings (key, value) VALUES (?, 'true')").run(schoolSeedKey);
       } catch {}
+    }
+  });
+
+  // 3b. Lossless automatic merge of equivalent subjects per school (e.g. "Anglais" <-> "Anglais (LV1)", "Espagnol" <-> "Espagnol (LV2)", "SVT", "PCT")
+  schoolsList.forEach(school => {
+    try {
+      const mergeStats = deduplicateEquivalentSubjectsForSchool(Number(school.id));
+      if (mergeStats.deletedCount > 0) {
+        console.log(`Auto-merged ${mergeStats.deletedCount} duplicate subject(s) losslessly for school ${school.id}.`);
+      }
+    } catch (mergeErr) {
+      console.warn(`Subject deduplication skipped for school ${school.id}:`, mergeErr);
     }
   });
 
@@ -6635,6 +6660,320 @@ try {
   if (!WAS_LOCAL_CACHE_MISSING_ON_BOOT || !isRemoteDatabaseConfigured() || OFFLINE_MODE || getDatabaseStats().hasRealData) {
     saveLocalCheckpointSync();
   }
+}
+
+function resolveExistingSubject(
+  schoolId: number,
+  inputNameOrSigle: string,
+  targetCycle: 'primaire' | 'secondaire' | 'all' = 'secondaire',
+  customSigle?: string,
+  existingList?: any[]
+): any | null {
+  const trimmed = (inputNameOrSigle || '').trim();
+  if (!trimmed) return null;
+  const existingSubjects = existingList || (
+    db.prepare("SELECT id, nom, code, sigle, categorie, coefficient, cycle, parent_id, description, color, est_disciplinaire, heures_hebdo FROM matieres WHERE school_id = ?")
+      .all(schoolId) as any[]
+  );
+  const dupCheck = checkSubjectDuplicate(
+    {
+      nom: trimmed,
+      sigle: customSigle,
+      cycle: targetCycle === 'all' ? undefined : targetCycle
+    },
+    existingSubjects,
+    null,
+    targetCycle
+  );
+  return dupCheck.matchedSubject || null;
+}
+
+function resolveOrCreateStandardSubject(
+  schoolId: number,
+  inputNameOrSigle: string,
+  targetCycle: 'primaire' | 'secondaire' = 'secondaire',
+  options?: {
+    defaultCoef?: number;
+    defaultCategory?: string;
+    customSigle?: string;
+    estDisciplinaire?: number;
+  }
+): { id: number; created: boolean; subject: any } {
+  const trimmed = (inputNameOrSigle || '').trim();
+  const existingSubjects = db
+    .prepare("SELECT id, nom, code, sigle, categorie, coefficient, cycle, parent_id, description, color, est_disciplinaire, heures_hebdo FROM matieres WHERE school_id = ?")
+    .all(schoolId) as any[];
+
+  const matched = resolveExistingSubject(schoolId, trimmed, targetCycle, options?.customSigle, existingSubjects);
+  if (matched) {
+    return { id: Number(matched.id), created: false, subject: matched };
+  }
+
+  const catalogMatch = findCatalogMatch(trimmed, targetCycle);
+  const resolvedNom = catalogMatch?.nom && trimmed.length <= 5 && extractOrGenerateSigle(trimmed, options?.customSigle, targetCycle) === catalogMatch.sigle
+    ? catalogMatch.nom
+    : trimmed;
+  const resolvedSigle = extractOrGenerateSigle(resolvedNom, options?.customSigle, targetCycle);
+  const resolvedCode = generateSubjectCode(resolvedNom, resolvedSigle, existingSubjects);
+  const resolvedCategory =
+    options?.defaultCategory ||
+    catalogMatch?.categorie ||
+    (targetCycle === 'primaire' ? 'Primaire & Maternelle' : 'Sciences & Technologies');
+  const resolvedCoef =
+    options?.defaultCoef !== undefined && options.defaultCoef > 0
+      ? options.defaultCoef
+      : (catalogMatch?.coefficient || 1);
+  const resolvedCycle = catalogMatch?.cycle || targetCycle;
+  const resolvedColor = catalogMatch?.color || null;
+  const resolvedDescription = catalogMatch?.description || null;
+  const resolvedDisciplinaire = options?.estDisciplinaire ?? (catalogMatch?.est_disciplinaire ? 1 : 0);
+
+  const ins = db.prepare(`
+    INSERT INTO matieres (nom, code, sigle, categorie, coefficient, parent_id, school_id, description, cycle, color, est_disciplinaire, heures_hebdo)
+    VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0)
+  `).run(
+    resolvedNom,
+    resolvedCode,
+    resolvedSigle,
+    resolvedCategory,
+    resolvedCoef,
+    schoolId,
+    resolvedDescription,
+    resolvedCycle,
+    resolvedColor,
+    resolvedDisciplinaire
+  );
+
+  const newId = Number(ins.lastInsertRowid);
+  return {
+    id: newId,
+    created: true,
+    subject: {
+      id: newId,
+      nom: resolvedNom,
+      code: resolvedCode,
+      sigle: resolvedSigle,
+      categorie: resolvedCategory,
+      coefficient: resolvedCoef,
+      cycle: resolvedCycle,
+      parent_id: null,
+      est_disciplinaire: resolvedDisciplinaire
+    }
+  };
+}
+
+function deduplicateEquivalentSubjectsForSchool(schoolId: number): { mergedGroups: number; deletedCount: number; remainingCount: number } {
+  const genericCategories = new Set(['', 'general', 'secondaire', 'primaire', 'primaire & maternelle']);
+
+  const mergePairLossless = (canonicalId: number, dupId: number) => {
+    if (canonicalId === dupId) return;
+
+    // 1. Teachers primary subject reference
+    try {
+      db.prepare("UPDATE enseignants SET matiere_principale_id = ? WHERE matiere_principale_id = ? AND school_id = ?").run(canonicalId, dupId, schoolId);
+    } catch {}
+
+    // 2. Child sub-subjects parent link
+    try {
+      db.prepare("UPDATE matieres SET parent_id = ? WHERE parent_id = ? AND school_id = ?").run(canonicalId, dupId, schoolId);
+    } catch {}
+
+    // 3. enseignant_matieres (PK: enseignant_id, matiere_id)
+    const emRows = db.prepare("SELECT enseignant_id, matiere_id, school_id, est_principale FROM enseignant_matieres WHERE matiere_id = ? AND (school_id = ? OR school_id IS NULL)").all(dupId, schoolId) as any[];
+    for (const r of emRows) {
+      const existingEm = db.prepare("SELECT est_principale FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ?").get(r.enseignant_id, canonicalId) as any;
+      if (existingEm) {
+        if (r.est_principale && !existingEm.est_principale) {
+          db.prepare("UPDATE enseignant_matieres SET est_principale = 1 WHERE enseignant_id = ? AND matiere_id = ?").run(r.enseignant_id, canonicalId);
+        }
+        db.prepare("DELETE FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ?").run(r.enseignant_id, dupId);
+      } else {
+        db.prepare("UPDATE enseignant_matieres SET matiere_id = ?, school_id = COALESCE(school_id, ?) WHERE enseignant_id = ? AND matiere_id = ?").run(canonicalId, schoolId, r.enseignant_id, dupId);
+      }
+    }
+
+    // 4. classe_matieres (PK: classe_id, matiere_id)
+    const cmRows = db.prepare("SELECT classe_id, matiere_id, enseignant_id, heures_hebdo, coefficient, school_id FROM classe_matieres WHERE matiere_id = ? AND (school_id = ? OR school_id IS NULL)").all(dupId, schoolId) as any[];
+    for (const r of cmRows) {
+      const existingCm = db.prepare("SELECT enseignant_id, heures_hebdo, coefficient FROM classe_matieres WHERE classe_id = ? AND matiere_id = ?").get(r.classe_id, canonicalId) as any;
+      if (existingCm) {
+        const mergedTeacher = existingCm.enseignant_id || r.enseignant_id || null;
+        const mergedHeures = Math.max(Number(existingCm.heures_hebdo || 0), Number(r.heures_hebdo || 0));
+        const mergedCoef = Math.max(Number(existingCm.coefficient || 1), Number(r.coefficient || 1));
+        db.prepare("UPDATE classe_matieres SET enseignant_id = ?, heures_hebdo = ?, coefficient = ?, school_id = COALESCE(school_id, ?) WHERE classe_id = ? AND matiere_id = ?")
+          .run(mergedTeacher, mergedHeures, mergedCoef, schoolId, r.classe_id, canonicalId);
+        db.prepare("DELETE FROM classe_matieres WHERE classe_id = ? AND matiere_id = ?").run(r.classe_id, dupId);
+      } else {
+        db.prepare("UPDATE classe_matieres SET matiere_id = ?, school_id = COALESCE(school_id, ?) WHERE classe_id = ? AND matiere_id = ?")
+          .run(canonicalId, schoolId, r.classe_id, dupId);
+      }
+    }
+
+    // 5. notes (UNIQUE index: eleve_id, matiere_id, type_evaluation, annee_id, trimestre, school_id)
+    const noteRows = db.prepare("SELECT id, eleve_id, type_evaluation, note, annee_id, trimestre, enseignant_id, school_id FROM notes WHERE matiere_id = ? AND (school_id = ? OR school_id IS NULL)").all(dupId, schoolId) as any[];
+    for (const n of noteRows) {
+      const existingNote = db.prepare(`
+        SELECT id, note, enseignant_id FROM notes
+        WHERE eleve_id IS ? AND matiere_id = ? AND type_evaluation IS ? AND annee_id IS ? AND trimestre IS ? AND school_id IS ?
+      `).get(n.eleve_id, canonicalId, n.type_evaluation, n.annee_id, n.trimestre, n.school_id) as any;
+      if (existingNote) {
+        if ((existingNote.note === null || existingNote.note === undefined) && n.note !== null && n.note !== undefined) {
+          db.prepare("UPDATE notes SET note = ?, enseignant_id = COALESCE(enseignant_id, ?) WHERE id = ?")
+            .run(n.note, n.enseignant_id, existingNote.id);
+        }
+        db.prepare("DELETE FROM notes WHERE id = ?").run(n.id);
+      } else {
+        db.prepare("UPDATE notes SET matiere_id = ? WHERE id = ?").run(canonicalId, n.id);
+      }
+    }
+
+    // 6. examen_notes (UNIQUE: session_id, eleve_id, matiere_id)
+    try {
+      const exRows = db.prepare("SELECT id, session_id, eleve_id, note FROM examen_notes WHERE matiere_id = ? AND (school_id = ? OR school_id IS NULL)").all(dupId, schoolId) as any[];
+      for (const en of exRows) {
+        const existingEn = db.prepare("SELECT id, note FROM examen_notes WHERE session_id = ? AND eleve_id = ? AND matiere_id = ?")
+          .get(en.session_id, en.eleve_id, canonicalId) as any;
+        if (existingEn) {
+          if ((existingEn.note === null || existingEn.note === undefined) && en.note !== null && en.note !== undefined) {
+            db.prepare("UPDATE examen_notes SET note = ? WHERE id = ?").run(en.note, existingEn.id);
+          }
+          db.prepare("DELETE FROM examen_notes WHERE id = ?").run(en.id);
+        } else {
+          db.prepare("UPDATE examen_notes SET matiere_id = ? WHERE id = ?").run(canonicalId, en.id);
+        }
+      }
+    } catch {}
+
+    // 7. Remaining tables referencing matiere_id without uniqueness conflicts
+    for (const tbl of ['emplois_du_temps', 'devoirs', 'evaluations', 'epreuves', 'ressources_bibliotheque', 'timetable_requests']) {
+      try {
+        db.prepare(`UPDATE ${tbl} SET matiere_id = ? WHERE matiere_id = ? AND (school_id = ? OR school_id IS NULL)`).run(canonicalId, dupId, schoolId);
+      } catch {}
+    }
+
+    // 8. Delete redundant duplicate subject record
+    db.prepare("DELETE FROM matieres WHERE id = ? AND school_id = ?").run(dupId, schoolId);
+  };
+
+  let mergedGroups = 0;
+  let deletedCount = 0;
+
+  const runMerge = () => {
+    const allSubjects = db.prepare("SELECT * FROM matieres WHERE school_id = ? ORDER BY id ASC").all(schoolId) as any[];
+    const topSubjects = allSubjects.filter(s => !s.parent_id);
+
+    const scoreSubject = (s: any): number => {
+      const cycleHint = isPrimarySubject(s) ? 'primaire' : 'secondaire';
+      const catMatch = findCatalogMatch(s.nom || '', cycleHint);
+      const childCount = allSubjects.filter(c => Number(c.parent_id) === Number(s.id)).length;
+      const cmCount = (db.prepare("SELECT COUNT(*) as c FROM classe_matieres WHERE matiere_id = ?").get(s.id) as any)?.c || 0;
+      const noteCount = (db.prepare("SELECT COUNT(*) as c FROM notes WHERE matiere_id = ?").get(s.id) as any)?.c || 0;
+      const ttCount = (db.prepare("SELECT COUNT(*) as c FROM emplois_du_temps WHERE matiere_id = ?").get(s.id) as any)?.c || 0;
+
+      let score = 0;
+      if (catMatch && getCanonicalSubjectBase(s.nom || '') === getCanonicalSubjectBase(catMatch.nom) && s.nom.trim().toLowerCase() === catMatch.nom.toLowerCase()) score += 100;
+      if (catMatch) score += 20;
+      if (s.categorie && !genericCategories.has(String(s.categorie).trim().toLowerCase())) score += 25;
+      if (s.cycle && s.cycle !== 'tous') score += 15;
+      if (s.code && String(s.code).trim()) score += 5;
+      if (s.sigle && String(s.sigle).trim()) score += 5;
+      score += childCount * 50 + cmCount * 3 + noteCount * 2 + ttCount * 2;
+      return score;
+    };
+
+    // Build equivalence clusters for top-level subjects (within same cycle isolation)
+    const clusters: any[][] = [];
+    for (const subj of topSubjects) {
+      let placed = false;
+      for (const cluster of clusters) {
+        if (areSubjectsEquivalent(cluster[0], subj)) {
+          cluster.push(subj);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) clusters.push([subj]);
+    }
+
+    for (const cluster of clusters) {
+      if (cluster.length <= 1) continue;
+      cluster.sort((a, b) => {
+        const diff = scoreSubject(b) - scoreSubject(a);
+        return diff !== 0 ? diff : Number(a.id) - Number(b.id);
+      });
+      const canonical = cluster[0];
+      const duplicates = cluster.slice(1);
+      mergedGroups++;
+
+      // Enrich canonical metadata from duplicates if canonical had generic metadata
+      let bestCat = canonical.categorie;
+      let bestSigle = canonical.sigle;
+      let bestCycle = canonical.cycle;
+      let bestDesc = canonical.description;
+      let bestColor = canonical.color;
+      let bestCoef = canonical.coefficient;
+
+      for (const dup of duplicates) {
+        if (genericCategories.has(String(bestCat || '').trim().toLowerCase()) && dup.categorie && !genericCategories.has(String(dup.categorie).trim().toLowerCase())) {
+          bestCat = dup.categorie;
+        }
+        if ((!bestSigle || !String(bestSigle).trim()) && dup.sigle) bestSigle = dup.sigle;
+        if ((!bestCycle || bestCycle === 'tous') && dup.cycle && dup.cycle !== 'tous') bestCycle = dup.cycle;
+        if (!bestDesc && dup.description) bestDesc = dup.description;
+        if (!bestColor && dup.color) bestColor = dup.color;
+        if ((!bestCoef || Number(bestCoef) <= 1) && Number(dup.coefficient) > 1) bestCoef = dup.coefficient;
+
+        mergePairLossless(Number(canonical.id), Number(dup.id));
+        deletedCount++;
+      }
+
+      const cycleHint = isPrimarySubject({ ...canonical, categorie: bestCat, cycle: bestCycle }) ? 'primaire' : 'secondaire';
+      const finalSigle = bestSigle && String(bestSigle).trim() ? String(bestSigle).trim().toUpperCase() : extractOrGenerateSigle(canonical.nom || '', undefined, cycleHint);
+      db.prepare(`
+        UPDATE matieres
+        SET categorie = COALESCE(?, categorie),
+            sigle = COALESCE(NULLIF(?, ''), sigle),
+            cycle = COALESCE(NULLIF(?, ''), cycle),
+            description = COALESCE(description, ?),
+            color = COALESCE(color, ?),
+            coefficient = CASE WHEN COALESCE(coefficient, 1) <= 1 AND ? > 1 THEN ? ELSE coefficient END
+        WHERE id = ? AND school_id = ?
+      `).run(bestCat, finalSigle, bestCycle, bestDesc, bestColor, Number(bestCoef || 1), Number(bestCoef || 1), canonical.id, schoolId);
+    }
+
+    // Second pass: deduplicate equivalent sub-subjects under the same parent_id
+    const subSubjects = db.prepare("SELECT * FROM matieres WHERE school_id = ? AND parent_id IS NOT NULL ORDER BY id ASC").all(schoolId) as any[];
+    const subClusters: any[][] = [];
+    for (const sub of subSubjects) {
+      let placed = false;
+      for (const sc of subClusters) {
+        if (Number(sc[0].parent_id) === Number(sub.parent_id) && areSubjectsEquivalent(sc[0], sub, 'secondaire')) {
+          sc.push(sub);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) subClusters.push([sub]);
+    }
+    for (const sc of subClusters) {
+      if (sc.length <= 1) continue;
+      mergedGroups++;
+      const canonicalSub = sc[0];
+      for (const dupSub of sc.slice(1)) {
+        mergePairLossless(Number(canonicalSub.id), Number(dupSub.id));
+        deletedCount++;
+      }
+    }
+  };
+
+  if (db.inTransaction) {
+    runMerge();
+  } else {
+    db.transaction(runMerge)();
+  }
+
+  const remainingCount = (db.prepare("SELECT COUNT(*) as c FROM matieres WHERE school_id = ?").get(schoolId) as any)?.c || 0;
+  return { mergedGroups, deletedCount, remainingCount };
 }
 
 function parsePlanLimitValue(val: any, fallback: number): number {
@@ -10565,17 +10904,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const resolvedSubjectIds: number[] = [];
 
         const resolveOrCreateSubject = (subName: string): number => {
-          const trimmed = subName.trim();
-          let mat = db.prepare("SELECT id FROM matieres WHERE LOWER(TRIM(nom)) = LOWER(?) AND school_id = ?").get(trimmed, schoolId) as any;
-          if (!mat) {
-            const insMat = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, cycle, school_id) VALUES (?, 2, 'Secondaire', 'secondaire', ?)").run(trimmed, schoolId);
-            mat = { id: insMat.lastInsertRowid };
-          }
-          const existsLink = db.prepare("SELECT 1 FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ?").get(teacherId, mat.id);
+          const targetCycle = (reponse.cycle === 'primaire' || reponse.cycle === 'maternelle') ? 'primaire' : 'secondaire';
+          const resolved = resolveOrCreateStandardSubject(schoolId, subName, targetCycle, { defaultCoef: 2 });
+          const existsLink = db.prepare("SELECT 1 FROM enseignant_matieres WHERE enseignant_id = ? AND matiere_id = ?").get(teacherId, resolved.id);
           if (!existsLink) {
-            db.prepare("INSERT OR IGNORE INTO enseignant_matieres (enseignant_id, matiere_id, school_id) VALUES (?, ?, ?)").run(teacherId, mat.id, schoolId);
+            db.prepare("INSERT OR IGNORE INTO enseignant_matieres (enseignant_id, matiere_id, school_id) VALUES (?, ?, ?)").run(teacherId, resolved.id, schoolId);
           }
-          return Number(mat.id);
+          return resolved.id;
         };
 
         for (const subName of subjectsToAdd) {
@@ -11045,13 +11380,15 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ error: "Veuillez configurer au moins un créneau d'emploi du temps pour vos classes." });
       }
 
-      // Check each slot and detect any overlap (same day, overlapping hours)
+      // Check each slot and detect any true overlap (same day, strictly overlapping minutes; adjacent end === start is allowed)
       for (let i = 0; i < edtSlots.length; i++) {
         const s1 = edtSlots[i];
         if (!s1.jour || !s1.heure_debut || !s1.heure_fin) {
           return res.status(400).json({ error: "Chaque créneau d'emploi du temps doit comporter un jour et des heures complètes." });
         }
-        if (s1.heure_debut >= s1.heure_fin) {
+        const s1Start = parseTimeToMinutes(s1.heure_debut);
+        const s1End = parseTimeToMinutes(s1.heure_fin);
+        if (s1Start === null || s1End === null || s1Start >= s1End) {
           return res.status(400).json({ 
             error: `Horaires invalides pour la classe ${s1.classe_nom || ''} : L'heure de début (${s1.heure_debut}) doit précéder l'heure de fin (${s1.heure_fin}).` 
           });
@@ -11059,9 +11396,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
         for (let j = i + 1; j < edtSlots.length; j++) {
           const s2 = edtSlots[j];
-          if (s1.jour === s2.jour) {
-            // Overlap condition: start1 < end2 && end1 > start2
-            if (s1.heure_debut < s2.heure_fin && s1.heure_fin > s2.heure_debut) {
+          if (normalizeDayName(s1.jour) === normalizeDayName(s2.jour)) {
+            if (timeRangesOverlap(s1.heure_debut, s1.heure_fin, s2.heure_debut, s2.heure_fin)) {
               const c1 = s1.classe_nom || 'Classe 1';
               const c2 = s2.classe_nom || 'Classe 2';
               return res.status(400).json({
@@ -13072,17 +13408,17 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ error: "La date et les créneaux horaires sont requis." });
       }
 
-      // Check conflict if not forced
+      // Check conflict if not forced (adjacent end === start is never a conflict)
       if (!force) {
-        const conflict = db.prepare(`
+        const roomEvents = db.prepare(`
           SELECT es.*, s.nom as salle_nom
           FROM evenements_salles es
           JOIN salles s ON es.salle_id = s.id
           WHERE es.salle_id = ? AND es.date_evenement = ? AND es.school_id = ?
             AND es.statut != 'annule'
-            AND ((es.heure_debut < ? AND es.heure_fin > ?) OR (es.heure_debut < ? AND es.heure_fin > ?) OR (? <= es.heure_debut AND ? >= es.heure_fin))
-        `).get(salle_id, date_evenement, req.schoolId, heure_fin, heure_debut, heure_debut, heure_debut, heure_debut, heure_fin) as any;
+        `).all(salle_id, date_evenement, req.schoolId) as any[];
 
+        const conflict = roomEvents.find(es => timeRangesOverlap(es.heure_debut, es.heure_fin, heure_debut, heure_fin));
         if (conflict) {
           return res.status(409).json({
             error: `Conflit d'horaire : La salle ${conflict.salle_nom || ''} est déjà réservée pour "${conflict.titre}" de ${conflict.heure_debut} à ${conflict.heure_fin}.`,
@@ -13129,17 +13465,17 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ error: "Le titre de l'événement est obligatoire." });
       }
 
-      // Check conflict if not forced
+      // Check conflict if not forced (adjacent end === start is never a conflict)
       if (!force) {
-        const conflict = db.prepare(`
+        const roomEvents = db.prepare(`
           SELECT es.*, s.nom as salle_nom
           FROM evenements_salles es
           JOIN salles s ON es.salle_id = s.id
           WHERE es.salle_id = ? AND es.date_evenement = ? AND es.id != ? AND es.school_id = ?
             AND es.statut != 'annule'
-            AND ((es.heure_debut < ? AND es.heure_fin > ?) OR (es.heure_debut < ? AND es.heure_fin > ?) OR (? <= es.heure_debut AND ? >= es.heure_fin))
-        `).get(salle_id, date_evenement, id, req.schoolId, heure_fin, heure_debut, heure_debut, heure_debut, heure_debut, heure_fin) as any;
+        `).all(salle_id, date_evenement, id, req.schoolId) as any[];
 
+        const conflict = roomEvents.find(es => timeRangesOverlap(es.heure_debut, es.heure_fin, heure_debut, heure_fin));
         if (conflict) {
           return res.status(409).json({
             error: `Conflit d'horaire : La salle ${conflict.salle_nom || ''} est déjà occupée par "${conflict.titre}" de ${conflict.heure_debut} à ${conflict.heure_fin}.`,
@@ -19923,14 +20259,12 @@ function executeYearTransition(
 
     const customText = (matiere_nom_custom || matiere_custom || (typeof matiere_id === 'string' && isNaN(Number(matiere_id)) ? matiere_id : ''))?.trim();
     if (customText) {
-      let existingMatiere = db.prepare("SELECT id FROM matieres WHERE LOWER(nom) = LOWER(?) AND school_id = ?").get(customText, req.schoolId) as any;
-      if (!existingMatiere) {
-        const cat = (cycle === 'primaire' || cycle === 'maternelle') ? 'Primaire & Maternelle' : 'Secondaire';
-        const insertRes = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, school_id) VALUES (?, 1, ?, ?)").run(customText, cat, req.schoolId);
-        resolvedMatiereIds.push(insertRes.lastInsertRowid as number);
-      } else {
-        resolvedMatiereIds.push(existingMatiere.id);
-      }
+      const targetCycle = (cycle === 'primaire' || cycle === 'maternelle') ? 'primaire' : 'secondaire';
+      const resolved = resolveOrCreateStandardSubject(req.schoolId, customText, targetCycle, {
+        defaultCoef: 1,
+        defaultCategory: targetCycle === 'primaire' ? 'Primaire & Maternelle' : 'Secondaire'
+      });
+      resolvedMatiereIds.push(resolved.id);
     } else if (matiere_id && !isNaN(Number(matiere_id)) && Number(matiere_id) > 0) {
       resolvedMatiereIds.push(Number(matiere_id));
     }
@@ -20062,14 +20396,12 @@ function executeYearTransition(
 
     const customText = (matiere_nom_custom || matiere_custom || (typeof matiere_id === 'string' && isNaN(Number(matiere_id)) ? matiere_id : ''))?.trim();
     if (customText) {
-      let existingMatiere = db.prepare("SELECT id FROM matieres WHERE LOWER(nom) = LOWER(?) AND school_id = ?").get(customText, req.schoolId) as any;
-      if (!existingMatiere) {
-        const cat = (cycle === 'primaire' || cycle === 'maternelle') ? 'Primaire & Maternelle' : 'Secondaire';
-        const insertRes = db.prepare("INSERT INTO matieres (nom, coefficient, categorie, school_id) VALUES (?, 1, ?, ?)").run(customText, cat, req.schoolId);
-        resolvedMatiereIds.push(insertRes.lastInsertRowid as number);
-      } else {
-        resolvedMatiereIds.push(existingMatiere.id);
-      }
+      const targetCycle = (cycle === 'primaire' || cycle === 'maternelle') ? 'primaire' : 'secondaire';
+      const resolved = resolveOrCreateStandardSubject(req.schoolId, customText, targetCycle, {
+        defaultCoef: 1,
+        defaultCategory: targetCycle === 'primaire' ? 'Primaire & Maternelle' : 'Secondaire'
+      });
+      resolvedMatiereIds.push(resolved.id);
     } else if (matiere_id && !isNaN(Number(matiere_id)) && Number(matiere_id) > 0) {
       resolvedMatiereIds.push(Number(matiere_id));
     }
@@ -22939,6 +23271,24 @@ function executeYearTransition(
     }
   });
 
+  // Lossless deduplication endpoint for administrators (merges duplicate subjects recognized by name/sigle regardless of category)
+  app.post("/api/matieres/deduplicate", authenticateToken, (req: any, res) => {
+    const allowedRoles = ['admin', 'fonde', 'super_admin', 'direction', 'censeur', 'proviseur', 'directeur_etudes'];
+    if (!allowedRoles.includes(req.user?.role)) {
+      return res.status(403).json({ error: "Accès refusé. Droits d'administration requis." });
+    }
+    try {
+      const stats = deduplicateEquivalentSubjectsForSchool(req.schoolId);
+      if (stats.deletedCount > 0) {
+        saveLocalCheckpointSync();
+        scheduleCheckpoint();
+      }
+      res.json({ success: true, ...stats });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
     app.post("/api/matieres", authenticateToken, (req: any, res) => {
     try {
       const { nom, code, sigle, categorie, coefficient, parent_id, description, cycle, color, est_disciplinaire, heures_hebdo } = req.body;
@@ -23357,27 +23707,28 @@ function executeYearTransition(
       WHERE ed.classe_id = ? AND ed.school_id = ?
     `).all(classeId, req.schoolId) as any[];
 
-    // Check for conflicts for each entry (enseignant busy in ANOTHER class at same time)
+    // Check for true time conflicts for each entry (enseignant busy in ANOTHER class at strictly overlapping minutes; end === start is allowed)
     const results = emplois.map(item => {
       if (item.final_enseignant_id) {
-        const conflict = db.prepare(`
-          SELECT ed.id, c.nom as classe_nom
+        const candidates = db.prepare(`
+          SELECT ed.id, ed.jour, ed.heure_debut, ed.heure_fin, c.nom as classe_nom
           FROM emplois_du_temps ed
           JOIN classes c ON ed.classe_id = c.id
           WHERE (ed.enseignant_id = ? OR EXISTS (
             SELECT 1 FROM classe_matieres cm2 
             WHERE cm2.classe_id = ed.classe_id AND cm2.matiere_id = ed.matiere_id AND cm2.enseignant_id = ?
           ))
-            AND ed.jour = ? 
+            AND LOWER(TRIM(ed.jour)) = LOWER(TRIM(?))
             AND ed.school_id = ?
             AND ed.classe_id != ?
-            AND ed.heure_debut < ? 
-            AND ? < ed.heure_fin
-          LIMIT 1
-        `).get(item.final_enseignant_id, item.final_enseignant_id, item.jour, req.schoolId, item.classe_id, item.heure_fin, item.heure_debut) as any;
+        `).all(item.final_enseignant_id, item.final_enseignant_id, item.jour, req.schoolId, item.classe_id) as any[];
+
+        const conflict = candidates.find(cand =>
+          timeRangesOverlap(item.heure_debut, item.heure_fin, cand.heure_debut, cand.heure_fin)
+        );
         
         if (conflict) {
-          return { ...item, conflict_info: conflict, enseignant_id: item.final_enseignant_id };
+          return { ...item, conflict_info: { id: conflict.id, classe_nom: conflict.classe_nom }, enseignant_id: item.final_enseignant_id };
         }
       }
       return { ...item, enseignant_id: item.final_enseignant_id };
@@ -23536,8 +23887,29 @@ function executeYearTransition(
         .run(targetTeacherId, classe_id, matiere_id, req.schoolId);
     }
 
+    const startMinutes = parseTimeToMinutes(heure_debut);
+    const endMinutes = parseTimeToMinutes(heure_fin);
+    if (startMinutes === null || endMinutes === null || startMinutes >= endMinutes) {
+      return res.status(400).json({ error: "L'heure de début doit être strictement antérieure à l'heure de fin." });
+    }
+
+    // Check same-class slot overlap (different teachers or same teacher; boundary end === start is explicitly allowed)
+    const sameClassSlots = db.prepare(`
+      SELECT ed.*, m.nom as matiere_nom
+      FROM emplois_du_temps ed
+      JOIN matieres m ON ed.matiere_id = m.id
+      WHERE ed.classe_id = ? AND LOWER(TRIM(ed.jour)) = LOWER(TRIM(?)) AND ed.school_id = ?
+    `).all(classe_id, jour, req.schoolId) as any[];
+
+    const classOverlap = sameClassSlots.find(s => timeRangesOverlap(heure_debut, heure_fin, s.heure_debut, s.heure_fin));
+    if (classOverlap) {
+      return res.status(409).json({
+        error: `Cette classe a déjà un cours de ${classOverlap.matiere_nom} programmé le ${jour} de ${classOverlap.heure_debut} à ${classOverlap.heure_fin}.`
+      });
+    }
+
     if (targetTeacherId) {
-      const conflict = db.prepare(`
+      const teacherSlots = db.prepare(`
         SELECT ed.*, c.nom as classe_nom, m.nom as matiere_nom
         FROM emplois_du_temps ed
         JOIN classes c ON ed.classe_id = c.id
@@ -23546,12 +23918,11 @@ function executeYearTransition(
           SELECT 1 FROM classe_matieres cm2 
           WHERE cm2.classe_id = ed.classe_id AND cm2.matiere_id = ed.matiere_id AND cm2.enseignant_id = ?
         ))
-          AND ed.jour = ? 
+          AND LOWER(TRIM(ed.jour)) = LOWER(TRIM(?))
           AND ed.school_id = ?
-          AND ed.heure_debut < ? 
-          AND ? < ed.heure_fin
-      `).get(targetTeacherId, targetTeacherId, jour, req.schoolId, heure_fin, heure_debut) as any;
+      `).all(targetTeacherId, targetTeacherId, jour, req.schoolId) as any[];
 
+      const conflict = teacherSlots.find(s => timeRangesOverlap(heure_debut, heure_fin, s.heure_debut, s.heure_fin));
       if (conflict) {
         return res.status(409).json({ 
           error: `Cet enseignant est déjà programmé pour un cours de ${conflict.matiere_nom} en classe de ${conflict.classe_nom} le ${jour} de ${conflict.heure_debut} à ${conflict.heure_fin}.` 
@@ -23613,11 +23984,32 @@ function executeYearTransition(
       }
     }
 
+    const startMinutes = parseTimeToMinutes(heure_debut);
+    const endMinutes = parseTimeToMinutes(heure_fin);
+    if (startMinutes === null || endMinutes === null || startMinutes >= endMinutes) {
+      return res.status(400).json({ error: "L'heure de début doit être strictement antérieure à l'heure de fin." });
+    }
+
+    // Check same-class slot overlap excluding current row (boundary end === start is explicitly allowed)
+    const sameClassSlots = db.prepare(`
+      SELECT ed.*, m.nom as matiere_nom
+      FROM emplois_du_temps ed
+      JOIN matieres m ON ed.matiere_id = m.id
+      WHERE ed.classe_id = ? AND LOWER(TRIM(ed.jour)) = LOWER(TRIM(?)) AND ed.school_id = ? AND ed.id != ?
+    `).all(existing.classe_id, jour, req.schoolId, id) as any[];
+
+    const classOverlap = sameClassSlots.find(s => timeRangesOverlap(heure_debut, heure_fin, s.heure_debut, s.heure_fin));
+    if (classOverlap) {
+      return res.status(409).json({
+        error: `Cette classe a déjà un cours de ${classOverlap.matiere_nom} programmé le ${jour} de ${classOverlap.heure_debut} à ${classOverlap.heure_fin}.`
+      });
+    }
+
     const effectiveBodyTeacherId = (enseignant_id === '' || enseignant_id === 0 || enseignant_id === '0') ? null : (enseignant_id || null);
     const targetTeacherId = effectiveBodyTeacherId || existing.enseignant_id || existing.matiere_enseignant_id;
 
     if (targetTeacherId) {
-      const conflict = db.prepare(`
+      const teacherSlots = db.prepare(`
         SELECT ed.*, c.nom as classe_nom, m.nom as matiere_nom
         FROM emplois_du_temps ed
         JOIN classes c ON ed.classe_id = c.id
@@ -23626,13 +24018,12 @@ function executeYearTransition(
           SELECT 1 FROM classe_matieres cm2 
           WHERE cm2.classe_id = ed.classe_id AND cm2.matiere_id = ed.matiere_id AND cm2.enseignant_id = ?
         ))
-          AND ed.jour = ? 
+          AND LOWER(TRIM(ed.jour)) = LOWER(TRIM(?))
           AND ed.school_id = ?
-          AND ed.heure_debut < ? 
-          AND ? < ed.heure_fin
           AND ed.id != ?
-      `).get(targetTeacherId, targetTeacherId, jour, req.schoolId, heure_fin, heure_debut, id) as any;
+      `).all(targetTeacherId, targetTeacherId, jour, req.schoolId, id) as any[];
 
+      const conflict = teacherSlots.find(s => timeRangesOverlap(heure_debut, heure_fin, s.heure_debut, s.heure_fin));
       if (conflict) {
         return res.status(409).json({ 
           error: `Cet enseignant est déjà programmé pour un cours de ${conflict.matiere_nom} en classe de ${conflict.classe_nom} le ${jour} de ${conflict.heure_debut} à ${conflict.heure_fin}.` 
@@ -37688,25 +38079,15 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         if (Array.isArray(matieres)) {
           for (const mat of matieres) {
             if (!mat?.nom) continue;
-            const existing = db.prepare(
-              "SELECT id FROM matieres WHERE LOWER(TRIM(nom)) = LOWER(?) AND school_id = ?"
-            ).get(String(mat.nom), schoolId) as any;
-            if (existing) {
-              if (mat.id != null) subjectIdMap.set(Number(mat.id), Number(existing.id));
-              continue;
-            }
-            const info = db.prepare(`
-              INSERT INTO matieres (nom, coefficient, categorie, school_id, est_disciplinaire)
-              VALUES (?, ?, ?, ?, ?)
-            `).run(
-              String(mat.nom),
-              Number(mat.coefficient || 1),
-              mat.categorie ?? null,
-              schoolId,
-              Number(mat.est_disciplinaire || 0)
-            );
-            if (mat.id != null) subjectIdMap.set(Number(mat.id), Number(info.lastInsertRowid));
-            counts.matieres++;
+            const matCycle = isPrimarySubject(mat) ? 'primaire' : 'secondaire';
+            const resolved = resolveOrCreateStandardSubject(schoolId, String(mat.nom), matCycle, {
+              defaultCoef: Number(mat.coefficient || 1),
+              defaultCategory: mat.categorie ?? undefined,
+              customSigle: mat.sigle ?? undefined,
+              estDisciplinaire: Number(mat.est_disciplinaire || 0)
+            });
+            if (mat.id != null) subjectIdMap.set(Number(mat.id), resolved.id);
+            if (resolved.created) counts.matieres++;
           }
         }
 

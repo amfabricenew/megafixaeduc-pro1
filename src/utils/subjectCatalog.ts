@@ -145,7 +145,20 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Sciences & Technologies',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['pct', 'pc', 'physique chimie', 'physique-chimie', 'sciences physiques', 'sp', 'physique', 'chimie', 'technologie physique'],
+    aliases: [
+      'pct',
+      'pc',
+      'physique chimie et technologie',
+      'physique-chimie et technologie',
+      'physique chimie technologie',
+      'physique chimie',
+      'physique-chimie',
+      'sciences physiques',
+      'sp',
+      'physique',
+      'chimie',
+      'technologie physique'
+    ],
     description: 'Étude des phénomènes physiques, chimie générale et organique, mécanique et électricité.',
     color: '#0d9488'
   },
@@ -156,7 +169,21 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Sciences & Technologies',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['svt', 'science de la vie et de la terre', 'sciences de la vie et de la terre', 'science et vie de la terre', 'biologie', 'biologie-geologie', 'sciences naturelles', 'sn', 'bio', 'geologie', 'botanique'],
+    aliases: [
+      'svt',
+      'science de la vie et de la terre',
+      'sciences de la vie et de la terre',
+      'science de la vie et de la terre svt',
+      'sciences de la vie et de la terre svt',
+      'science et vie de la terre',
+      'biologie',
+      'biologie-geologie',
+      'sciences naturelles',
+      'sn',
+      'bio',
+      'geologie',
+      'botanique'
+    ],
     description: 'Biologie cellulaire, génétique, géologie, écologie et fonctionnement du corps humain.',
     color: '#10b981'
   },
@@ -201,7 +228,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Sciences & Technologies',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['ses', 'sciences economiques et sociales', 'sciences eco', 'sciences economiques'],
+    aliases: ['ses', 'sciences economiques et sociales', 'sciences eco', 'sciences economiques', 'economie'],
     description: 'Mécanismes macroéconomiques, monnaie, sociologie et politiques publiques.',
     color: '#14b8a6'
   },
@@ -225,7 +252,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Lettres & Langues',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['anglais', 'ang', 'english', 'lv1 anglais', 'langue anglaise', 'en'],
+    aliases: ['anglais', 'ang', 'angl', 'english', 'lv1 anglais', 'anglais lv1', 'anglais lv2', 'langue anglaise', 'en'],
     description: 'Grammaire anglaise, expression écrite et orale, civilisation anglophone.',
     color: '#6366f1'
   },
@@ -236,7 +263,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Lettres & Langues',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['espagnol', 'esp', 'spanish', 'espanol', 'lv2 espagnol', 'es'],
+    aliases: ['espagnol', 'esp', 'spanish', 'espanol', 'lv2 espagnol', 'espagnol lv2', 'espagnol lv1', 'es'],
     description: 'Langue vivante 2 : vocabulaire, conversation et civilisation hispanique.',
     color: '#3b82f6'
   },
@@ -247,7 +274,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Lettres & Langues',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['allemand', 'all', 'german', 'deutsch', 'lv2 allemand', 'de'],
+    aliases: ['allemand', 'all', 'german', 'deutsch', 'lv2 allemand', 'allemand lv2', 'allemand lv1', 'de'],
     description: 'Langue vivante 2 : grammaire, expression et culture germanophone.',
     color: '#4338ca'
   },
@@ -271,7 +298,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Sciences Humaines & Sociales',
     coefficient: 2,
     cycle: 'secondaire',
-    aliases: ['histoire-geographie', 'histoire geographie', 'hg', 'histoire-geo', 'histoire geo', 'hist-geo', 'histoire', 'geographie', 'geo'],
+    aliases: ['histoire-geographie', 'histoire geographie', 'hg', 'histoire-geo', 'histoire geo', 'hist-geo', 'hist geo', 'histoire', 'geographie', 'geo'],
     description: 'Grandes périodes historiques nationales et mondiales, géopolitique et cartographie.',
     color: '#d97706'
   },
@@ -306,7 +333,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Arts, Culture & Sports',
     coefficient: 1,
     cycle: 'secondaire',
-    aliases: ['eps', 'education physique et sportive', 'éducation physique et sportive', 'sport', 'gymnastique', 'athletisme', 'eps/sport', 'football'],
+    aliases: ['eps', 'education physique et sportive', 'éducation physique et sportive', 'education physique', 'sport', 'gymnastique', 'athletisme', 'eps/sport', 'football'],
     description: 'Athlétisme, sports collectifs, gymnastique, endurance et arbitrage sportif.',
     color: '#e11d48'
   },
@@ -424,7 +451,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Langage, Lecture & Français (Primaire)',
     coefficient: 3,
     cycle: 'primaire',
-    aliases: ['lecture', 'lec', 'ecriture', 'écriture', 'graphisme', 'apprentissage de la lecture', 'sons et lettres', 'alphabetisation', 'lecture courante'],
+    aliases: ['lecture', 'lec', 'ecriture', 'écriture', 'graphisme', 'apprentissage de la lecture', 'sons et lettres', 'alphabetisation', 'lecture courante', "comprehension de l'ecrit", 'cel'],
     description: 'Décodage phonétique, syllabique, fluidité de lecture, tracé des lettres et calligraphie.',
     color: '#7e22ce'
   },
@@ -470,7 +497,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Calcul & Mathématiques (Primaire)',
     coefficient: 3,
     cycle: 'primaire',
-    aliases: ['calcul', 'mathematiques primaire', 'maths primaire', 'operations', 'numeration', 'calcul mental', 'geometrie primaire', 'mesures', 'problemes'],
+    aliases: ['calcul', 'mathematiques', 'maths', 'mathematiques primaire', 'maths primaire', 'operations', 'numeration', 'calcul mental', 'geometrie primaire', 'mesures', 'problemes'],
     description: 'Numération, 4 opérations de base, calcul mental, géométrie intuitive et résolution de problèmes de la vie quotidienne.',
     color: '#4338ca'
   },
@@ -483,7 +510,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Éveil Scientifique & Social (Primaire)',
     coefficient: 2,
     cycle: 'primaire',
-    aliases: ['est', 'eveil scientifique et technologique', 'éveil scientifique et technologique', 'sciences d observation', 'hygiene', 'environnement primaire', 'lecons de choses', 'sciences naturelles primaire'],
+    aliases: ['est', 'eveil scientifique et technologique', 'éveil scientifique et technologique', 'education scientifique et technologique', 'sciences d observation', 'hygiene', 'environnement primaire', 'lecons de choses', 'sciences naturelles primaire'],
     description: 'Observation de la nature, hygiène corporelle, saisons, nutrition et manipulation de petits objets techniques.',
     color: '#0d9488'
   },
@@ -529,7 +556,7 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
     categorie: 'Arts, Motricité & Développement (Primaire)',
     coefficient: 1,
     cycle: 'primaire',
-    aliases: ['eps primaire', 'sport primaire', 'jeux collectifs', 'gymnastique primaire', 'motricite'],
+    aliases: ['eps', 'eps primaire', 'education physique et sportive', 'sport primaire', 'jeux collectifs', 'gymnastique primaire', 'motricite'],
     description: 'Jeux de course, motricité globale, équilibre, rondes et coordination motrice.',
     color: '#e11d48'
   },
@@ -581,6 +608,14 @@ export const STANDARDIZED_SUBJECTS_CATALOG: StandardSubject[] = [
   }
 ];
 
+const IGNORED_PAREN_QUALIFIERS = new Set([
+  'lv1', 'lv2', 'lv3', 'lv 1', 'lv 2', 'lv 3',
+  'primaire', 'secondaire', 'maternelle', 'college', 'lycee',
+  'option', 'optionnel', 'optionnelle', 'facultatif', 'facultative',
+  'tronc commun', 'initiation', 'general', 'generale', 'technique',
+  'spe', 'specialite', 'complementaire', 'obligatoire'
+]);
+
 /**
  * Normalizes text for robust comparisons: removes accents, lowers case, strips punctuation and spaces.
  */
@@ -592,6 +627,67 @@ export function normalizeString(str: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '') // keep only alphanumeric
     .trim();
+}
+
+/**
+ * Strips parenthesized qualifiers like (LV1), (LV2), (SVT), (PCT), (Primaire),
+ * as well as trailing LV1/LV2 tokens, so "Anglais (LV1)" and "Anglais" share a clean base.
+ */
+export function stripSubjectQualifiers(name: string): string {
+  if (!name) return '';
+  let cleaned = name.trim();
+
+  // Strip parenthesized tags if they are level qualifiers or short acronyms (2-7 chars) when prefix exists
+  cleaned = cleaned.replace(/\(([^)]+)\)/g, (full, inner) => {
+    const innerNorm = inner
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (IGNORED_PAREN_QUALIFIERS.has(innerNorm)) return ' ';
+    // Strip trailing/short acronym parentheses like (SVT), (PCT), (EPS), (ECM), (ES), (EST), (EA), (SES)
+    if (/^[a-z0-9\s/-]{1,8}$/i.test(innerNorm) && !/^(dessin|couture|chant|histoire|geographie)/i.test(innerNorm)) {
+      const remainder = cleaned.replace(full, '').trim();
+      if (remainder.length >= 3) return ' ';
+    }
+    return ` ${inner} `;
+  });
+
+  // Strip trailing LV1 / LV2 / LV3 / Langue Vivante 1..3 tokens
+  cleaned = cleaned
+    .replace(/\b(lv\s*[123]|langue\s+vivante\s*[123])\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned;
+}
+
+/**
+ * Builds a canonical base key for a subject name (handles singular/plural French nouns & stripped qualifiers).
+ */
+export function getCanonicalSubjectBase(name: string): string {
+  if (!name) return '';
+  const stripped = stripSubjectQualifiers(name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\bsciences\b/g, 'science')
+    .replace(/\bmathematiques\b/g, 'mathematique')
+    .replace(/\bmaths\b/g, 'mathematique')
+    .replace(/\bmath\b/g, 'mathematique')
+    .replace(/\blangues\b/g, 'langue')
+    .replace(/\btechnologies\b/g, 'technologie')
+    .replace(/\btechniques\b/g, 'technique')
+    .replace(/\bsociales\b/g, 'sociale')
+    .replace(/\bphysiques\b/g, 'physique')
+    .replace(/\barts\b/g, 'art')
+    .replace(/\blettres\b/g, 'lettre')
+    .replace(/\s+/g, '')
+    .trim();
+
+  return stripped;
 }
 
 /**
@@ -621,47 +717,55 @@ export function getCategoriesByCycle(cycle: 'primaire' | 'secondaire' | 'all' = 
 }
 
 /**
- * Matches an input text against the standardized catalog, optionally restricted to a specific cycle.
+ * Matches an input text (full name, base name, or sigle/abbreviation) against the standardized catalog.
  */
 export function findCatalogMatch(inputText: string, targetCycle?: 'primaire' | 'secondaire' | 'all'): StandardSubject | null {
   if (!inputText || !inputText.trim()) return null;
   const cleanInput = normalizeString(inputText);
-  if (!cleanInput) return null;
+  const baseInput = getCanonicalSubjectBase(inputText);
+  if (!cleanInput && !baseInput) return null;
 
   const catalog = targetCycle && targetCycle !== 'all' ? getCatalogByCycle(targetCycle) : STANDARDIZED_SUBJECTS_CATALOG;
 
   // 1. Direct code/sigle match
   for (const item of catalog) {
-    if (normalizeString(item.sigle) === cleanInput || normalizeString(item.code) === cleanInput) {
+    const sigleNorm = normalizeString(item.sigle);
+    const codeNorm = normalizeString(item.code);
+    if ((cleanInput && (sigleNorm === cleanInput || codeNorm === cleanInput)) || (baseInput && sigleNorm === baseInput)) {
       return item;
     }
   }
 
-  // 2. Direct name match
+  // 2. Direct name or canonical base name match
   for (const item of catalog) {
-    if (normalizeString(item.nom) === cleanInput) {
+    const nomNorm = normalizeString(item.nom);
+    const nomBase = getCanonicalSubjectBase(item.nom);
+    if ((cleanInput && (nomNorm === cleanInput || nomBase === cleanInput)) || (baseInput && (nomNorm === baseInput || nomBase === baseInput))) {
       return item;
     }
   }
 
-  // 3. Aliases match
+  // 3. Aliases match (both raw normalized and canonical base)
   for (const item of catalog) {
     for (const alias of item.aliases) {
-      if (normalizeString(alias) === cleanInput) {
+      const aliasNorm = normalizeString(alias);
+      const aliasBase = getCanonicalSubjectBase(alias);
+      if ((cleanInput && (aliasNorm === cleanInput || aliasBase === cleanInput)) || (baseInput && (aliasNorm === baseInput || aliasBase === baseInput))) {
         return item;
       }
     }
   }
 
-  // 4. Substring / fuzzy match
-  for (const item of catalog) {
-    const normNom = normalizeString(item.nom);
-    if (cleanInput.length >= 3 && (normNom.includes(cleanInput) || cleanInput.includes(normNom))) {
-      return item;
+  // 4. Substring / fuzzy match (skip composite slash items like EA/Dessin to keep them distinct)
+  if (!inputText.includes('/') && baseInput.length >= 4) {
+    for (const item of catalog) {
+      const baseNom = getCanonicalSubjectBase(item.nom);
+      if (baseNom.length >= 4 && (baseNom.includes(baseInput) || baseInput.includes(baseNom))) {
+        return item;
+      }
     }
   }
 
-  // If not found in cycle-specific catalog, do not fallback to conflicting cycles
   return null;
 }
 
@@ -673,21 +777,25 @@ export function extractOrGenerateSigle(name: string, customSigle?: string, targe
     return customSigle.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   }
 
-  // Check if there is a parenthesized acronym in the name: e.g. "Science de la Vie et de la Terre (SVT)"
-  const parenMatch = name.match(/\(([^)]+)\)/);
-  if (parenMatch && parenMatch[1] && parenMatch[1].trim().length <= 6) {
-    return parenMatch[1].trim().toUpperCase();
-  }
-
-  // Check catalog match first
+  // Check catalog match first so "Anglais (LV1)" -> "ANG", "Espagnol (LV2)" -> "ESP", etc.
   const catalogMatch = findCatalogMatch(name, targetCycle);
   if (catalogMatch) {
     return catalogMatch.sigle;
   }
 
-  // Stop words in French
+  // Check if there is a parenthesized acronym (excluding qualifiers like LV1, LV2, Primaire, Secondaire)
+  const parenMatch = name.match(/\(([^)]+)\)/);
+  if (parenMatch && parenMatch[1]) {
+    const innerRaw = parenMatch[1].trim();
+    const innerNorm = innerRaw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    if (!IGNORED_PAREN_QUALIFIERS.has(innerNorm) && innerRaw.length >= 2 && innerRaw.length <= 6) {
+      return innerRaw.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    }
+  }
+
+  const strippedName = stripSubjectQualifiers(name) || name;
   const stopWords = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'au', 'aux', 'd', 'l', 'un', 'une', 'sur', 'pour', 'a', 'à']);
-  const words = name
+  const words = strippedName
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
@@ -706,7 +814,7 @@ export function extractOrGenerateSigle(name: string, customSigle?: string, targe
     }
   }
 
-  return name.substring(0, 4).toUpperCase();
+  return strippedName.substring(0, 4).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'MAT';
 }
 
 /**
@@ -828,15 +936,58 @@ export function isPrimarySubject(s: any): boolean {
   const cat = (s.categorie || '').toLowerCase();
   if (cat.includes('primaire') || cat.includes('maternelle')) return true;
   const nom = (s.nom || '').toLowerCase();
-  if (['expression écrite', 'calcul', 'éveil', 'eveil', 'communication orale', 'dictée', 'dictee', 'es -', 'est -', 'ea/'].some(k => nom.includes(k))) {
+  if (['expression écrite', 'calcul', 'éveil', 'eveil', 'communication orale', 'dictée', 'dictee', 'es -', 'est -', 'ea/', "compréhension de l'écrit"].some(k => nom.includes(k))) {
     return true;
   }
   return false;
 }
 
 /**
+ * Checks whether two subjects represent the same subject by name, stripped base name (e.g. Anglais = Anglais (LV1)),
+ * sigle/abbreviation, or standardized catalog mapping—completely ignoring categories or abbreviation differences.
+ */
+export function areSubjectsEquivalent(
+  a: { nom?: string; sigle?: string; code?: string; cycle?: string; categorie?: string; parent_id?: string | number | null },
+  b: { nom?: string; sigle?: string; code?: string; cycle?: string; categorie?: string; parent_id?: string | number | null },
+  targetCycle: 'primaire' | 'secondaire' | 'all' = 'all'
+): boolean {
+  if (!a || !b) return false;
+  const aParent = a.parent_id ? Number(a.parent_id) : null;
+  const bParent = b.parent_id ? Number(b.parent_id) : null;
+  if ((aParent && !bParent) || (!aParent && bParent)) return false;
+  if (aParent && bParent && aParent !== bParent) return false;
+
+  const aIsPrim = targetCycle === 'primaire' ? true : (targetCycle === 'secondaire' ? false : isPrimarySubject(a));
+  const bIsPrim = isPrimarySubject(b);
+  if (aIsPrim !== bIsPrim) return false;
+
+  const cycleHint = aIsPrim ? 'primaire' : 'secondaire';
+  const aNomNorm = normalizeString(a.nom || '');
+  const bNomNorm = normalizeString(b.nom || '');
+  const aBaseNorm = getCanonicalSubjectBase(a.nom || '');
+  const bBaseNorm = getCanonicalSubjectBase(b.nom || '');
+  const aSigleNorm = normalizeString(a.sigle || extractOrGenerateSigle(a.nom || '', a.sigle, cycleHint));
+  const bSigleNorm = normalizeString(b.sigle || extractOrGenerateSigle(b.nom || '', b.sigle, cycleHint));
+
+  if (aNomNorm && bNomNorm && aNomNorm === bNomNorm) return true;
+  if (aBaseNorm && bBaseNorm && aBaseNorm === bBaseNorm) return true;
+  if (aSigleNorm && bSigleNorm && aSigleNorm.length >= 2 && aSigleNorm === bSigleNorm) return true;
+  if (aNomNorm && bSigleNorm && bSigleNorm.length >= 2 && (aNomNorm === bSigleNorm || aBaseNorm === bSigleNorm)) return true;
+  if (bNomNorm && aSigleNorm && aSigleNorm.length >= 2 && (bNomNorm === aSigleNorm || bBaseNorm === aSigleNorm)) return true;
+
+  if (!aParent && !bParent) {
+    const aCat = findCatalogMatch(a.nom || '', cycleHint) || (a.sigle ? findCatalogMatch(a.sigle, cycleHint) : null);
+    const bCat = findCatalogMatch(b.nom || '', cycleHint) || (b.sigle ? findCatalogMatch(b.sigle, cycleHint) : null);
+    if (aCat && bCat && aCat.code === bCat.code) return true;
+  }
+
+  return false;
+}
+
+/**
  * Checks if a proposed subject is a duplicate of any existing subject in the school,
- * taking cycle into account and allowing sub-subjects under parent subjects.
+ * matching across names, canonical base names (e.g. Anglais = Anglais (LV1)),
+ * abbreviations/sigles, and catalog aliases—regardless of category.
  */
 export function checkSubjectDuplicate(
   candidate: { nom: string; code?: string; sigle?: string; id?: number; cycle?: string; categorie?: string; parent_id?: string | number | null },
@@ -848,12 +999,23 @@ export function checkSubjectDuplicate(
     return { isDuplicate: false };
   }
 
+  const resolvedCycleHint: 'primaire' | 'secondaire' | undefined =
+    targetCycle && targetCycle !== 'all'
+      ? targetCycle
+      : (candidate.cycle === 'primaire' ? 'primaire' : (candidate.cycle === 'secondaire' || candidate.cycle === 'technique' ? 'secondaire' : undefined));
+
   const candidateNomNorm = normalizeString(candidate.nom);
-  const candidateSigleNorm = normalizeString(candidate.sigle || extractOrGenerateSigle(candidate.nom, candidate.sigle, targetCycle));
+  const candidateBaseNorm = getCanonicalSubjectBase(candidate.nom);
+  const candidateSigleNorm = normalizeString(candidate.sigle || extractOrGenerateSigle(candidate.nom, candidate.sigle, resolvedCycleHint));
   const candidateCodeNorm = normalizeString(candidate.code || '');
   const candidateParentId = candidate.parent_id ? Number(candidate.parent_id) : null;
-  const candidateCatalogMatch = findCatalogMatch(candidate.nom, targetCycle) || (candidate.sigle ? findCatalogMatch(candidate.sigle, targetCycle) : null);
-  const candidateIsPrimary = candidate.cycle === 'primaire' || isPrimarySubject(candidate) || (targetCycle === 'primaire');
+  const candidateCatalogMatch =
+    findCatalogMatch(candidate.nom, resolvedCycleHint) ||
+    (candidate.sigle ? findCatalogMatch(candidate.sigle, resolvedCycleHint) : null);
+  const candidateIsPrimary =
+    candidateParentId
+      ? false
+      : (candidate.cycle === 'primaire' || targetCycle === 'primaire' || isPrimarySubject(candidate));
 
   const filteredExisting = existingSubjects.filter((s: any) => {
     if (!s) return false;
@@ -865,19 +1027,9 @@ export function checkSubjectDuplicate(
   for (const existing of filteredExisting) {
     const existingIsPrimary = isPrimarySubject(existing);
     const existingParentId = existing.parent_id ? Number(existing.parent_id) : null;
-    
-    // Cycle separation: If candidate is primary and existing is secondary (or vice-versa), allow distinct records
-    if (targetCycle && targetCycle !== 'all') {
-      if (targetCycle === 'primaire' && !existingIsPrimary) continue;
-      if (targetCycle === 'secondaire' && existingIsPrimary) continue;
-    }
-
-    const existingNomNorm = normalizeString(existing.nom || '');
-    const existingSigleNorm = normalizeString(existing.sigle || extractOrGenerateSigle(existing.nom || ''));
     const existingCodeNorm = normalizeString(existing.code || '');
-    const existingCatalogMatch = findCatalogMatch(existing.nom || '', existingIsPrimary ? 'primaire' : 'secondaire');
 
-    // 1. Code collision is always strictly forbidden across the whole school
+    // 1. Code collision is strictly forbidden across the whole school
     if (candidateCodeNorm && candidateCodeNorm === existingCodeNorm) {
       return {
         isDuplicate: true,
@@ -887,11 +1039,28 @@ export function checkSubjectDuplicate(
       };
     }
 
-    // 2. Sub-subject specific duplicate check:
+    // Cycle separation: Primary & Maternelle vs Secondary remain strictly isolated
+    if (targetCycle && targetCycle !== 'all') {
+      if (targetCycle === 'primaire' && !existingIsPrimary) continue;
+      if (targetCycle === 'secondaire' && existingIsPrimary) continue;
+    } else if (candidateIsPrimary !== existingIsPrimary) {
+      continue;
+    }
+
+    const existingNomNorm = normalizeString(existing.nom || '');
+    const existingBaseNorm = getCanonicalSubjectBase(existing.nom || '');
+    const existingSigleNorm = normalizeString(existing.sigle || extractOrGenerateSigle(existing.nom || '', existing.sigle, existingIsPrimary ? 'primaire' : 'secondaire'));
+    const existingCatalogMatch =
+      findCatalogMatch(existing.nom || '', existingIsPrimary ? 'primaire' : 'secondaire') ||
+      (existing.sigle ? findCatalogMatch(existing.sigle, existingIsPrimary ? 'primaire' : 'secondaire') : null);
+
+    // 2. Sub-subject duplicate check (under the same parent subject)
     if (candidateParentId) {
-      // If candidate is a sub-subject of candidateParentId:
-      // A duplicate only occurs if another sub-subject under the SAME parent has the exact same name
-      if (existingParentId === candidateParentId && candidateNomNorm === existingNomNorm) {
+      if (existingParentId === candidateParentId && (
+        candidateNomNorm === existingNomNorm ||
+        (candidateBaseNorm && candidateBaseNorm === existingBaseNorm) ||
+        (candidateSigleNorm && existingSigleNorm && candidateSigleNorm === existingSigleNorm && candidateSigleNorm.length >= 2)
+      )) {
         return {
           isDuplicate: true,
           reason: `La sous-matière "${existing.nom}" est déjà enregistrée sous cette discipline parente.`,
@@ -899,37 +1068,38 @@ export function checkSubjectDuplicate(
           standardCatalogMatch: null
         };
       }
-      // Continue checking other existing items for code collisions
       continue;
     }
 
-    // 3. Top-level subjects (no parent_id):
-    // Only compare against other top-level subjects (or sub-subjects if same cycle)
-    if (candidateNomNorm === existingNomNorm && !existingParentId) {
-      if (candidateIsPrimary === existingIsPrimary || !targetCycle || targetCycle === 'all') {
-        return {
-          isDuplicate: true,
-          reason: `Une matière portant exactement ce nom existe déjà dans ce cycle : "${existing.nom}" (ID: ${existing.code || existing.id}).`,
-          matchedSubject: existing,
-          standardCatalogMatch: candidateCatalogMatch
-        };
-      }
+    // Skip sub-subjects when checking top-level subjects
+    if (existingParentId) continue;
+
+    // 3. Exact or canonical base name match (categories never differentiate same-named subjects)
+    if (candidateNomNorm === existingNomNorm || (candidateBaseNorm && existingBaseNorm && candidateBaseNorm === existingBaseNorm)) {
+      return {
+        isDuplicate: true,
+        reason: `Une matière équivalente existe déjà dans ce cycle : "${existing.nom}" (${existing.sigle || existing.code || existing.id}).`,
+        matchedSubject: existing,
+        standardCatalogMatch: candidateCatalogMatch
+      };
     }
 
-    // 4. Check sigle collision for top-level subjects if both have explicit sigles and they are identical in the same cycle
-    if (!candidateParentId && !existingParentId && candidateSigleNorm && existingSigleNorm && candidateSigleNorm === existingSigleNorm && candidateSigleNorm.length >= 2) {
-      if (candidateIsPrimary === existingIsPrimary) {
-        return {
-          isDuplicate: true,
-          reason: `Le sigle "${candidate.sigle || candidateSigleNorm.toUpperCase()}" correspond déjà à la matière "${existing.nom}" (${existing.sigle || ''}) dans ce cycle.`,
-          matchedSubject: existing,
-          standardCatalogMatch: candidateCatalogMatch
-        };
-      }
+    // 4. Sigle/abbreviation match or cross name<->sigle match (categories never differentiate)
+    if (
+      (candidateSigleNorm && existingSigleNorm && candidateSigleNorm.length >= 2 && candidateSigleNorm === existingSigleNorm) ||
+      (candidateNomNorm && existingSigleNorm && existingSigleNorm.length >= 2 && (candidateNomNorm === existingSigleNorm || candidateBaseNorm === existingSigleNorm)) ||
+      (existingNomNorm && candidateSigleNorm && candidateSigleNorm.length >= 2 && (existingNomNorm === candidateSigleNorm || existingBaseNorm === candidateSigleNorm))
+    ) {
+      return {
+        isDuplicate: true,
+        reason: `Le nom ou l'abréviation "${candidate.sigle || candidate.nom}" correspond déjà à la matière "${existing.nom}" (${existing.sigle || ''}).`,
+        matchedSubject: existing,
+        standardCatalogMatch: candidateCatalogMatch
+      };
     }
 
-    // 5. Check equivalence through standard catalog for top-level subjects within the same cycle
-    if (!candidateParentId && !existingParentId && candidateCatalogMatch && existingCatalogMatch && candidateCatalogMatch.code === existingCatalogMatch.code) {
+    // 5. Standard catalog equivalence (e.g. Anglais = Anglais (LV1), Espagnol = Espagnol (LV2), SVT, PCT)
+    if (candidateCatalogMatch && existingCatalogMatch && candidateCatalogMatch.code === existingCatalogMatch.code) {
       return {
         isDuplicate: true,
         reason: `Cette discipline correspond à la matière déjà enregistrée : "${existing.nom}" (${candidateCatalogMatch.sigle} = ${candidateCatalogMatch.nom}).`,
@@ -944,3 +1114,4 @@ export function checkSubjectDuplicate(
     standardCatalogMatch: candidateParentId ? null : candidateCatalogMatch
   };
 }
+

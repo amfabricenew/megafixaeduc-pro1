@@ -18,6 +18,12 @@ import {
   matchesCycleSubject,
   withCycleQuery
 } from '../utils/cycleScope';
+import {
+  parseTimeToMinutes,
+  timeRangesOverlap,
+  normalizeDayName,
+  formatToTimetableHour
+} from '../utils/timeSlots';
 
 const JOURS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
 const HEURES = [
@@ -411,26 +417,28 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
   };
 
   const checkConflict = (jour: string, debut: string, fin: string, excludeId?: number) => {
-    const start = parseInt(debut.split('h')[0]);
-    const end = parseInt(fin.split('h')[0]);
-
+    const targetDay = normalizeDayName(jour);
     return emplois.some((e: any) => {
-      if (excludeId && e.id === excludeId) return false;
-      if (e.jour !== jour) return false;
+      if (excludeId && Number(e.id) === Number(excludeId)) return false;
+      if (normalizeDayName(e.jour) !== targetDay) return false;
 
-      const eStart = parseInt(e.heure_debut.split('h')[0]);
-      const eEnd = parseInt(e.heure_fin.split('h')[0]);
-
-      // Overlap check: (start < eEnd) && (end > eStart)
-      return (start < eEnd) && (end > eStart);
+      // Strict overlap in minutes: adjacent boundary (end1 === start2, e.g. 10h00 -> 10h00) returns false
+      return timeRangesOverlap(debut, fin, e.heure_debut, e.heure_fin);
     });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    const startMin = parseTimeToMinutes(formData.heure_debut);
+    const endMin = parseTimeToMinutes(formData.heure_fin);
+    if (startMin === null || endMin === null || startMin >= endMin) {
+      toast.error("L'heure de début doit être strictement antérieure à l'heure de fin.");
+      return;
+    }
+
     if (checkConflict(formData.jour, formData.heure_debut, formData.heure_fin, editingId || undefined)) {
-      toast.error("Attention : Ce créneau horaire est déjà occupé par un autre cours !");
+      toast.error("Attention : Ce créneau horaire chevauche un autre cours déjà programmé dans cette classe !");
       return;
     }
 
@@ -471,8 +479,8 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
     setFormData({
       classe_id: course.classe_id.toString(),
       jour: course.jour || '',
-      heure_debut: course.heure_debut || '',
-      heure_fin: course.heure_fin || '',
+      heure_debut: formatToTimetableHour(course.heure_debut) || course.heure_debut || '',
+      heure_fin: formatToTimetableHour(course.heure_fin) || course.heure_fin || '',
       matiere_id: course.matiere_id.toString(),
       enseignant_id: (course.enseignant_id || '').toString()
     });
@@ -665,6 +673,8 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
   };
 
   const parseHour = (val: string | number): number => {
+    const mins = parseTimeToMinutes(val);
+    if (mins !== null) return Math.floor(mins / 60);
     if (typeof val === 'number') return val;
     if (!val) return -1;
     const match = String(val).match(/\d+/);
@@ -1541,6 +1551,9 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                   >
                     <option value="">Début</option>
                     {HEURES.map(h => h.split(' - ')[0]).map(h => <option key={h} value={h}>{h}</option>)}
+                    {formData.heure_debut && !HEURES.map(h => h.split(' - ')[0]).includes(formData.heure_debut) && (
+                      <option value={formData.heure_debut}>{formData.heure_debut}</option>
+                    )}
                   </select>
                 </div>
                 <div className="space-y-2">
@@ -1553,6 +1566,9 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                   >
                     <option value="">Fin</option>
                     {HEURES.map(h => h.split(' - ')[1]).map(h => <option key={h} value={h}>{h}</option>)}
+                    {formData.heure_fin && !HEURES.map(h => h.split(' - ')[1]).includes(formData.heure_fin) && (
+                      <option value={formData.heure_fin}>{formData.heure_fin}</option>
+                    )}
                   </select>
                 </div>
               </div>

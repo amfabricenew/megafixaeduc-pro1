@@ -257,23 +257,41 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
     setDuplicateWarning(result);
   }, [formData.nom, formData.code, formData.sigle, formData.cycle, formData.categorie, formData.parent_id, matieres, editingMatiere]);
 
-  // Auto-fill / update helpers when candidate changes
+  // Auto-fill / update helpers when candidate changes (auto-recognizes names & abbreviations)
   const handleNomChange = (newNom: string) => {
-    const isSub = !!formData.parent_id;
-    const targetCycle = isSub ? 'secondaire' : (formData.cycle === 'primaire' ? 'primaire' : 'secondaire');
-    const catalogMatch = isSub ? null : findCatalogMatch(newNom, targetCycle);
-    const generatedSigle = extractOrGenerateSigle(newNom, formData.sigle, targetCycle);
-    const generatedCode = generateSubjectCode(newNom, generatedSigle, matieres, editingMatiere?.id);
+    setFormData(prev => {
+      const isSub = !!prev.parent_id;
+      const targetCycle = isSub ? 'secondaire' : (prev.cycle === 'primaire' ? 'primaire' : 'secondaire');
+      const prevAutoSigle = prev.nom.trim() ? extractOrGenerateSigle(prev.nom, undefined, targetCycle) : '';
+      const isSigleManuallyEdited = !!(prev.sigle && prev.sigle.trim() && prev.sigle !== prevAutoSigle);
+      const nextAutoSigle = newNom.trim() ? extractOrGenerateSigle(newNom, undefined, targetCycle) : '';
+      const nextSigle = isSigleManuallyEdited ? prev.sigle : nextAutoSigle;
 
-    setFormData(prev => ({
-      ...prev,
-      nom: newNom,
-      sigle: prev.sigle && prev.sigle !== extractOrGenerateSigle(prev.nom) ? prev.sigle : generatedSigle,
-      code: prev.code && prev.code !== generateSubjectCode(prev.nom, prev.sigle, matieres, editingMatiere?.id) ? prev.code : generatedCode,
-      categorie: catalogMatch && (!prev.categorie || prev.categorie === 'Sciences & Technologies' || prev.categorie === 'Langage, Lecture & Français (Primaire)') ? catalogMatch.categorie : (prev.categorie || (targetCycle === 'primaire' ? 'Langage, Lecture & Français (Primaire)' : 'Sciences & Technologies')),
-      coefficient: catalogMatch && prev.coefficient === 2 ? catalogMatch.coefficient : prev.coefficient,
-      cycle: prev.parent_id ? 'secondaire' : (catalogMatch ? catalogMatch.cycle : prev.cycle)
-    }));
+      const prevAutoCode = prev.nom.trim()
+        ? generateSubjectCode(prev.nom, prevAutoSigle || prev.sigle, matieres, editingMatiere?.id)
+        : '';
+      const isCodeManuallyEdited = !!(prev.code && prev.code.trim() && prev.code !== prevAutoCode);
+      const nextCode = isCodeManuallyEdited
+        ? prev.code
+        : (newNom.trim() ? generateSubjectCode(newNom, nextSigle, matieres, editingMatiere?.id) : '');
+
+      const catalogMatch = isSub ? null : findCatalogMatch(newNom, targetCycle);
+      const defaultCat = targetCycle === 'primaire' ? 'Langage, Lecture & Français (Primaire)' : 'Sciences & Technologies';
+
+      return {
+        ...prev,
+        nom: newNom,
+        sigle: nextSigle,
+        code: nextCode,
+        categorie: !editingMatiere && catalogMatch && (!prev.categorie || prev.categorie === defaultCat)
+          ? catalogMatch.categorie
+          : (prev.categorie || defaultCat),
+        coefficient: !editingMatiere && catalogMatch && prev.coefficient === 2
+          ? catalogMatch.coefficient
+          : prev.coefficient,
+        cycle: prev.parent_id ? 'secondaire' : (!editingMatiere && catalogMatch ? catalogMatch.cycle : prev.cycle)
+      };
+    });
   };
 
   // Add sub-subject directly for a given parent subject
@@ -425,7 +443,8 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
       cycle: isSub ? 'secondaire' : (mIsPrimary ? 'primaire' : 'secondaire'),
       description: m.description ?? '',
       color: m.color ?? (parentSubject?.color || '#4f46e5'),
-      est_disciplinaire: m.est_disciplinaire || false
+      est_disciplinaire: m.est_disciplinaire || false,
+      heures_hebdo: m.heures_hebdo ?? 0
     });
     setModalTab('custom');
     setShowAddModal(true);
@@ -537,7 +556,8 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
       cycle: effectiveCycle === 'primaire' ? 'primaire' : 'secondaire',
       description: '',
       color: effectiveCycle === 'primaire' ? '#9333ea' : '#4f46e5',
-      est_disciplinaire: false
+      est_disciplinaire: false,
+      heures_hebdo: 0
     });
     setDuplicateWarning(null);
     setModalTab('propositions');
@@ -1262,13 +1282,24 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
                   {duplicateWarning?.isDuplicate && (
                     <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-rose-800 animate-fade-in">
                       <ShieldAlert size={18} className="text-rose-600 shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        <span className="font-bold block">Conflit ou doublon détecté :</span>
+                      <div className="space-y-1.5 flex-1">
+                        <span className="font-bold block">Matière déjà reconnue (doublon bloqué) :</span>
                         <p>{duplicateWarning.reason}</p>
                         {duplicateWarning.matchedSubject && (
-                          <p className="text-[11px] text-rose-600 font-medium">
-                            Correspondance trouvée avec : <strong>{duplicateWarning.matchedSubject.nom}</strong> ({duplicateWarning.matchedSubject.code || `ID: ${duplicateWarning.matchedSubject.id}`})
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <p className="text-[11px] text-rose-700 font-medium">
+                              Correspondance : <strong>{duplicateWarning.matchedSubject.nom}</strong> ({duplicateWarning.matchedSubject.sigle || duplicateWarning.matchedSubject.code || `ID: ${duplicateWarning.matchedSubject.id}`})
+                            </p>
+                            {!editingMatiere && (
+                              <button
+                                type="button"
+                                onClick={() => handleEdit(duplicateWarning.matchedSubject)}
+                                className="px-2.5 py-1 bg-white border border-rose-200 hover:bg-rose-100 rounded-lg text-[11px] font-bold text-rose-700 transition-colors"
+                              >
+                                Ouvrir la matière existante
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

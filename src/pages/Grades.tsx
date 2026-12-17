@@ -15,6 +15,7 @@ import { useNotifications } from '../contexts/NotificationContext';
 import BulletinHeaderModal from '../components/BulletinHeaderModal';
 import { generateQRCodeDataUrl } from '../utils/qrAuth';
 import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
+import { findCatalogMatch, getCanonicalSubjectBase } from '../utils/subjectCatalog';
 
 interface GradesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -51,20 +52,33 @@ export const normalizeSubjectName = (name: string): string => {
 };
 
 export const matchSubject = (classSubject: any, excelSubjectName: string): boolean => {
-  const cName = normalizeSubjectName(classSubject?.matiere_nom || classSubject?.nom || '');
+  const cRaw = classSubject?.matiere_nom || classSubject?.nom || '';
+  const cSigle = classSubject?.sigle || classSubject?.matiere_sigle || '';
+  const cName = normalizeSubjectName(cRaw);
+  const cBase = getCanonicalSubjectBase(cRaw);
   const eName = normalizeSubjectName(excelSubjectName || '');
+  const eBase = getCanonicalSubjectBase(excelSubjectName || '');
   if (!cName || !eName) return false;
-  if (cName === eName) return true;
+  if (cName === eName || (cBase && eBase && cBase === eBase)) return true;
+
+  const cSigleNorm = normalizeSubjectName(cSigle);
+  if (cSigleNorm && (cSigleNorm === eName || cSigleNorm === eBase)) return true;
+
+  const cCat = findCatalogMatch(cRaw) || (cSigle ? findCatalogMatch(cSigle) : null);
+  const eCat = findCatalogMatch(excelSubjectName || '');
+  if (cCat && eCat && cCat.code === eCat.code) return true;
 
   const aliases: Record<string, string[]> = {
     'francais': ['fr', 'francais'],
     'lectureetudetexte': ['lecture', 'etudetexte', 'lec', 'comprehension', 'lectureetudetexte'],
     'communicationecrite': ['expressionecrite', 'communicationecrite', 'redaction', 'ce', 'communication'],
     'mathematiques': ['maths', 'math', 'mathematique', 'mathematiques'],
-    'anglais': ['ang', 'angl', 'anglais'],
+    'anglais': ['ang', 'angl', 'anglais', 'anglaislv1'],
+    'espagnol': ['esp', 'espagnol', 'espagnollv2'],
+    'allemand': ['all', 'allemand', 'allemandlv2'],
     'histoiregeographie': ['hg', 'histgeo', 'histoiregeo', 'histoiregeographie'],
-    'physiquechimietechnologie': ['pct', 'physiquechimie', 'physique', 'chimie', 'pctphysiquechimie'],
-    'sciencesdelavieetdelaterre': ['svt', 'sciencesvieeterre', 'biologie', 'svtsciences'],
+    'physiquechimietechnologie': ['pct', 'physiquechimie', 'physique', 'chimie', 'pctphysiquechimie', 'physiquechimieettechnologie'],
+    'sciencesdelavieetdelaterre': ['svt', 'sciencesvieeterre', 'sciencedelavieetdelaterre', 'biologie', 'svtsciences'],
     'educationphysiqueetsportive': ['eps', 'sport', 'educationphysique'],
     'philosophie': ['philo', 'philosophie'],
     'conduite': ['comportement', 'discipline', 'civisme', 'moral', 'conduct']
@@ -72,13 +86,13 @@ export const matchSubject = (classSubject: any, excelSubjectName: string): boole
 
   for (const [key, list] of Object.entries(aliases)) {
     const listNorm = [key, ...list].map(normalizeSubjectName);
-    if (listNorm.includes(cName) && listNorm.includes(eName)) {
+    if ((listNorm.includes(cName) || listNorm.includes(cBase)) && (listNorm.includes(eName) || listNorm.includes(eBase))) {
       return true;
     }
   }
 
-  if (cName.length >= 4 && eName.length >= 4) {
-    if (cName.includes(eName) || eName.includes(cName)) return true;
+  if (cBase.length >= 4 && eBase.length >= 4) {
+    if (cBase.includes(eBase) || eBase.includes(cBase)) return true;
   }
 
   return false;
