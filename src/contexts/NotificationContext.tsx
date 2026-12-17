@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { useNavigate, useLocation } from 'react-router-dom';
 import { apiFetch, isRateLimited } from '../utils/api';
 import { useAuth } from './AuthContext';
+import { CycleScope, getActiveSpaceFromBrowser, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 
 export interface AppNotification {
   id: number;
@@ -13,6 +14,7 @@ export interface AppNotification {
   lien?: string | null;
   date_creation: string;
   school_id?: number;
+  cycle?: string | null;
 }
 
 export interface NotificationContextType {
@@ -33,8 +35,29 @@ export interface NotificationContextType {
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
+export function matchesNotificationCycle(notif: AppNotification, cycle: CycleScope): boolean {
+  if (cycle === 'all') return true;
+  const explicitCycle = normalizeCycleScope(notif.cycle);
+  if (explicitCycle !== 'all') {
+    return explicitCycle === cycle;
+  }
+  const lien = (notif.lien || '').toLowerCase();
+  if (lien) {
+    const hasPrim = lien.includes('primaire') || lien.includes('maternelle') || lien.includes('cycle=primaire');
+    const hasSec = lien.includes('secondaire') || lien.includes('cycle=secondaire') || lien.includes('collecte-enseignants');
+    if (hasPrim && !hasSec) return cycle === 'primaire';
+    if (hasSec && !hasPrim) return cycle === 'secondaire';
+  }
+  const text = `${notif.titre || ''} ${notif.message || ''}`.toLowerCase();
+  const textPrim = /\b(maternelle|primaire|maternelle\s*&\s*primaire|cp|ce1|ce2|cm1|cm2)\b/.test(text) && !text.includes('secondaire');
+  const textSec = /\b(secondaire|collège|college|lycée|lycee|6ème|6eme|5ème|5eme|4ème|4eme|3ème|3eme|2nde|1ère|terminale)\b/.test(text) && !text.includes('primaire') && !text.includes('maternelle');
+  if (textPrim) return cycle === 'primaire';
+  if (textSec) return cycle === 'secondaire';
+  return true;
+}
+
 // Helper function to resolve target route from a notification
-export function getNotificationTargetRoute(notif: AppNotification): string | null {
+export function getNotificationTargetRoute(notif: AppNotification, cycle: CycleScope = getActiveSpaceFromBrowser()): string | null {
   if (notif.lien) {
     const raw = notif.lien.trim();
     const clean = raw.split('?')[0].split('#')[0].toLowerCase();
@@ -48,7 +71,13 @@ export function getNotificationTargetRoute(notif: AppNotification): string | nul
     if (clean === '/alertes' || clean.includes('alerte')) return '/alertes';
     if (clean === '/emploi-du-temps' || clean.includes('emploi-du-temps')) return '/emploi-du-temps';
     if (clean === '/bibliotheque' || clean.includes('bibliotheque')) return '/bibliotheque';
-    if (clean === '/paiements' || clean.includes('paiement') || clean.includes('scolarite')) return '/paiements';
+    if (clean === '/paiements-primaire') return '/paiements-primaire';
+    if (clean === '/paiements-secondaire') return '/paiements-secondaire';
+    if (clean === '/paiements' || clean.includes('paiement') || clean.includes('scolarite')) {
+      if (cycle === 'primaire') return '/paiements-primaire';
+      if (cycle === 'secondaire') return '/paiements-secondaire';
+      return '/paiements';
+    }
     if (clean.startsWith('/')) return clean;
   }
 
@@ -125,12 +154,24 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [selectedDetailNotif, setSelectedDetailNotif] = useState<AppNotification | null>(null);
 
   const userId = user?.id ?? null;
+  const [activeCycle, setActiveCycle] = useState<CycleScope>(() => getActiveSpaceFromBrowser());
   const knownNotifIdsRef = useRef<Set<number>>(new Set());
   const initialLoadRef = useRef<boolean>(true);
   const notificationsRef = useRef<AppNotification[]>([]);
   const lastSignatureRef = useRef<string>('');
   const lastFetchAtRef = useRef<number>(0);
   const fetchInFlightRef = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    const syncCycle = () => setActiveCycle(getActiveSpaceFromBrowser());
+    syncCycle();
+    window.addEventListener('activeSpaceChanged', syncCycle);
+    window.addEventListener('popstate', syncCycle);
+    return () => {
+      window.removeEventListener('activeSpaceChanged', syncCycle);
+      window.removeEventListener('popstate', syncCycle);
+    };
+  }, [location.pathname]);
 
   useEffect(() => {
     notificationsRef.current = notifications;
@@ -156,13 +197,16 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const promise = (async () => {
       try {
-        const res = await apiFetch('/api/notifications', {
+        const res = await apiFetch(withCycleQuery('/api/notifications', activeCycle), {
           headers: { 'X-Background-Poll': '1' }
         });
         if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            const signature = data.map((n: AppNotification) => `${n.id}:${n.lu}`).join('|');
+          const rawData = await res.json();
+          if (Array.isArray(rawData)) {
+            const data = activeCycle === 'all'
+              ? rawData
+              : rawData.filter((n: AppNotification) => matchesNotificationCycle(n, activeCycle));
+            const signature = `${activeCycle}|` + data.map((n: AppNotification) => `${n.id}:${n.lu}`).join('|');
             const unread = data.filter((n: AppNotification) => !n.lu);
 
             const newIncoming = unread.filter(n => !knownNotifIdsRef.current.has(n.id));
@@ -195,11 +239,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     fetchInFlightRef.current = promise;
     return promise;
-  }, [userId]);
+  }, [userId, activeCycle]);
 
   useEffect(() => {
     if (!userId) return;
 
+    lastFetchAtRef.current = 0;
+    lastSignatureRef.current = '';
     fetchNotifications();
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -226,7 +272,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       window.removeEventListener('refresh_notifications', handleRefresh);
       window.removeEventListener('storage', handleStorage);
     };
-  }, [userId, fetchNotifications]);
+  }, [userId, activeCycle, fetchNotifications]);
 
   // Mark notification as read in the backend
   const markAsRead = useCallback(async (id: number) => {
@@ -248,7 +294,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     return notifications.filter(notif => {
       if (notif.lu) return false;
-      const t = getNotificationTargetRoute(notif);
+      const t = getNotificationTargetRoute(notif, activeCycle);
       if (!t) return false;
       if (t === normTarget) return true;
       if (
@@ -259,7 +305,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       return false;
     }).length;
-  }, [notifications]);
+  }, [notifications, activeCycle]);
 
   // Mark all unread notifications for a specific route as read (e.g. upon opening the page)
   const markPathNotificationsAsRead = useCallback(async (targetPath: string) => {
@@ -268,7 +314,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     
     const matchingNotifs = notificationsRef.current.filter(notif => {
       if (notif.lu) return false;
-      const t = getNotificationTargetRoute(notif);
+      const t = getNotificationTargetRoute(notif, activeCycle);
       if (!t) return false;
       if (t === normTarget) return true;
       if (
@@ -298,7 +344,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     } catch (err) {
       console.error("Error marking path notifications as read:", err);
     }
-  }, []);
+  }, [activeCycle]);
 
   const lastMarkedPathRef = useRef<string>('');
 

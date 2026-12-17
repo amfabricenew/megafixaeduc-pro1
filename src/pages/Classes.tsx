@@ -10,6 +10,7 @@ import StudentAbandonModal from '../components/StudentAbandonModal';
 import { ClassDuplicateModal } from '../components/ClassDuplicateModal';
 
 import { isPrimarySubject } from '../utils/subjectCatalog';
+import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
 
 const NIVEAU_TYPES = ["Maternelle", "Primaire", "Secondaire"];
 
@@ -31,29 +32,33 @@ interface ClassesProps {
 }
 
 export default function Classes({ cycle = 'all' }: ClassesProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const navigate = useNavigate();
   const confirm = useConfirm();
   const [classes, setClasses] = React.useState([]);
   const [view, setView] = React.useState<'main' | 'mat_primaire' | 'secondaire'>(
-    cycle === 'primaire' ? 'mat_primaire' : cycle === 'secondaire' ? 'secondaire' : 'main'
+    effectiveCycle === 'primaire' ? 'mat_primaire' : effectiveCycle === 'secondaire' ? 'secondaire' : 'main'
   );
   const [showModal, setShowModal] = React.useState(false);
   const [allowedNiveaux, setAllowedNiveaux] = React.useState<string[]>(
-    cycle === 'primaire' ? ["Maternelle", "Primaire"] : cycle === 'secondaire' ? ["Secondaire"] : []
+    effectiveCycle === 'primaire' ? ["Maternelle", "Primaire"] : effectiveCycle === 'secondaire' ? ["Secondaire"] : []
   );
 
   React.useEffect(() => {
-    if (cycle === 'primaire') {
+    if (effectiveCycle === 'primaire') {
       setView('mat_primaire');
       setAllowedNiveaux(["Maternelle", "Primaire"]);
-    } else if (cycle === 'secondaire') {
+    } else if (effectiveCycle === 'secondaire') {
       setView('secondaire');
       setAllowedNiveaux(["Secondaire"]);
+    } else {
+      setView('main');
+      setAllowedNiveaux([]);
     }
-  }, [cycle]);
+  }, [effectiveCycle]);
 
   const isClassePrim = (c: any) => {
-    if (!c) return cycle === 'primaire' || view === 'mat_primaire';
+    if (!c) return effectiveCycle === 'primaire' || view === 'mat_primaire';
     const cyc = (c.cycle || '').toLowerCase();
     if (cyc === 'secondaire') return false;
     if (cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle') return true;
@@ -116,7 +121,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
     apiFetch(`/api/enseignants/par-matiere/${matiereId}?cycle=${cycleParam}`)
       .then(res => res.json())
       .then(data => {
-        setTeachersByMatiere(prev => ({ ...prev, [matiereId]: data }));
+        const list = Array.isArray(data) ? data.filter((t: any) => matchesCycleTeacher(t, cycleParam)) : [];
+        setTeachersByMatiere(prev => ({ ...prev, [matiereId]: list }));
       });
   };
 
@@ -171,11 +177,12 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
     const groups: Record<string, any[]> = {};
     const isPrimaryViewing = viewingClasse 
       ? ["Maternelle", "Maternelle I", "Maternelle II", "Primaire", "CI", "CP", "CE1", "CE2", "CM1", "CM2"].some(lvl => (viewingClasse?.niveau || '').toLowerCase().includes(lvl.toLowerCase()))
-      : (cycle === 'primaire' || view === 'mat_primaire');
+      : (effectiveCycle === 'primaire' || view === 'mat_primaire');
 
     const filteredMatieres = allMatieres.filter((m: any) => {
+      const targetCycle = isPrimaryViewing ? 'primaire' : 'secondaire';
       const isPrimarySubj = isPrimarySubject(m);
-      return isPrimaryViewing ? isPrimarySubj : !isPrimarySubj;
+      return isPrimaryViewing ? (isPrimarySubj && matchesCycleSubject(m, targetCycle)) : (!isPrimarySubj && matchesCycleSubject(m, targetCycle));
     });
 
     filteredMatieres.forEach((m: any) => {
@@ -184,7 +191,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       groups[cat].push(m);
     });
     return groups;
-  }, [allMatieres, cycle, view, viewingClasse]) as Record<string, any[]>;
+  }, [allMatieres, effectiveCycle, view, viewingClasse]) as Record<string, any[]>;
 
   const [selectedClasse, setSelectedClasse] = React.useState("");
   const [selectedCycle, setSelectedCycle] = React.useState("");
@@ -213,10 +220,12 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
   });
 
   const filteredClasses = React.useMemo(() => {
-    const activeView = cycle === 'primaire' ? 'mat_primaire' : cycle === 'secondaire' ? 'secondaire' : view;
+    const activeView = effectiveCycle === 'primaire' ? 'mat_primaire' : effectiveCycle === 'secondaire' ? 'secondaire' : view;
     if (activeView === 'main') return [];
+    const targetCycle = activeView === 'mat_primaire' ? 'primaire' : 'secondaire';
     
     return classes.filter((c: any) => {
+      if (!matchesCycleClass(c, targetCycle)) return false;
       const niveau = c.niveau || "";
       const nom = c.nom || "";
       const niveauLower = (niveau + " " + nom).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -227,16 +236,16 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       if (activeView === 'mat_primaire') {
         const isInMatList = CLASSES_BY_NIVEAU["Maternelle"].some(m => niveau.includes(m) || nom.includes(m));
         const isInPrimList = CLASSES_BY_NIVEAU["Primaire"].some(p => niveau.includes(p) || nom.includes(p));
-        return (isMatOrPrimKeywords || isInMatList || isInPrimList) && !isSecKeywords;
+        return (isMatOrPrimKeywords || isInMatList || isInPrimList || (c.cycle || '').toLowerCase() === 'primaire') && !isSecKeywords;
       } else if (activeView === 'secondaire') {
         const isInPremCycle = CLASSES_BY_NIVEAU["Premier Cycle"].some(pc => niveau.includes(pc) || nom.includes(pc));
         const isInSecCycle = CLASSES_BY_NIVEAU["Second Cycle"].some(sc => niveau.includes(sc) || nom.includes(sc));
         const isInTech = CLASSES_BY_NIVEAU["Technique"].some(t => niveau.includes(t) || nom.includes(t));
-        return (isSecKeywords || isInPremCycle || isInSecCycle || isInTech) && !isMatOrPrimKeywords;
+        return (isSecKeywords || isInPremCycle || isInSecCycle || isInTech || (c.cycle || '').toLowerCase() === 'secondaire') && !isMatOrPrimKeywords;
       }
       return false;
     });
-  }, [classes, view, cycle]);
+  }, [classes, view, effectiveCycle]);
 
   const sortClasses = (a: any, b: any) => {
     const allNiveaux = [
@@ -263,7 +272,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
   };
 
   const groupedClasses = React.useMemo(() => {
-    const activeView = cycle === 'primaire' ? 'mat_primaire' : cycle === 'secondaire' ? 'secondaire' : view;
+    const activeView = effectiveCycle === 'primaire' ? 'mat_primaire' : effectiveCycle === 'secondaire' ? 'secondaire' : view;
     if (activeView === 'main') return [];
     
     const groups: { title: string, classes: any[] }[] = [];
@@ -300,10 +309,10 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
     }
 
     return groups.filter(g => (g?.classes || []).length > 0);
-  }, [filteredClasses, view, cycle]);
+  }, [filteredClasses, view, effectiveCycle]);
 
   const fetchClasses = () => {
-    const url = cycle && cycle !== 'all' ? `/api/classes?cycle=${cycle}` : '/api/classes';
+    const url = withCycleQuery('/api/classes', effectiveCycle);
     apiFetch(url)
       .then(res => {
         if (!res.ok) throw new Error("Erreur chargement classes");
@@ -311,7 +320,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       })
       .then(data => {
         if (Array.isArray(data)) {
-          setClasses(data);
+          setClasses(data.filter((c: any) => matchesCycleClass(c, effectiveCycle)));
         } else {
           setClasses([]);
         }
@@ -337,14 +346,14 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
 
   React.useEffect(() => {
     fetchClasses();
-    apiFetch('/api/matieres')
+    apiFetch(withCycleQuery('/api/matieres', effectiveCycle))
       .then(res => {
         if (!res.ok) throw new Error("Erreur chargement matières");
         return res.json();
       })
       .then(data => {
         if (Array.isArray(data)) {
-          setAllMatieres(data);
+          setAllMatieres(data.filter((m: any) => matchesCycleSubject(m, effectiveCycle)));
         } else {
           setAllMatieres([]);
         }
@@ -353,14 +362,14 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
         console.error("fetchMatieres error:", err);
         setAllMatieres([]);
       });
-    apiFetch('/api/enseignants')
+    apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
       .then(res => {
         if (!res.ok) throw new Error("Erreur chargement enseignants");
         return res.json();
       })
       .then(data => {
         if (Array.isArray(data)) {
-          setAllEnseignants(data);
+          setAllEnseignants(data.filter((t: any) => matchesCycleTeacher(t, effectiveCycle)));
         } else {
           setAllEnseignants([]);
         }
@@ -369,7 +378,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
         console.error("fetchEnseignants error:", err);
         setAllEnseignants([]);
       });
-    apiFetch('/api/salles')
+    apiFetch(withCycleQuery('/api/salles', effectiveCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) setSalles(data);
@@ -381,7 +390,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
         if (Array.isArray(data)) setBatiments(data);
       })
       .catch(err => console.error("fetchBatiments error:", err));
-  }, []);
+  }, [effectiveCycle]);
 
   // Update final class name and level whenever selections change
   React.useEffect(() => {
@@ -1003,7 +1012,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
 
   return (
     <div className="space-y-6">
-      {view === 'main' && cycle === 'all' ? (
+      {view === 'main' && effectiveCycle === 'all' ? (
         <div className="flex flex-col items-center justify-center min-h-[60vh] gap-6">
           <h1 className="text-3xl font-bold text-slate-900 mb-8">Gestion des Classes</h1>
           <button onClick={() => setView('mat_primaire')} className="w-full max-w-md p-8 bg-white border border-slate-200 rounded-3xl shadow-sm hover:shadow-lg transition-all text-center text-xl font-bold text-slate-900">
@@ -1017,28 +1026,28 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
         <>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-4">
-              {cycle === 'all' && (
+              {effectiveCycle === 'all' && (
                 <button onClick={() => setView('main')} className="p-2 hover:bg-slate-100 rounded-full">
                   <ChevronLeft size={24} />
                 </button>
               )}
               <div>
                 <h1 className="text-2xl font-bold text-slate-900">
-                  {cycle === 'primaire' ? 'Classes Maternelle & Primaire' : cycle === 'secondaire' ? 'Classes Secondaire' : (view === 'mat_primaire' ? 'Maternelle & Primaire' : 'Secondaire')}
+                  {effectiveCycle === 'primaire' ? 'Classes Maternelle & Primaire' : effectiveCycle === 'secondaire' ? 'Classes Secondaire' : (view === 'mat_primaire' ? 'Maternelle & Primaire' : 'Secondaire')}
                 </h1>
                 <p className="text-slate-500">
-                  {cycle === 'primaire' || view === 'mat_primaire' ? 'Gérez les classes de la Maternelle et du Primaire.' : 'Gérez les classes du Collège et du Lycée.'}
+                  {effectiveCycle === 'primaire' || view === 'mat_primaire' ? 'Gérez les classes de la Maternelle et du Primaire.' : 'Gérez les classes du Collège et du Lycée.'}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              {canWrite && (cycle === 'primaire' || (cycle === 'all' && view === 'mat_primaire')) && (
+              {canWrite && (effectiveCycle === 'primaire' || (effectiveCycle === 'all' && view === 'mat_primaire')) && (
                 <>
                   <button onClick={() => handleGenerateClasses("Maternelle", CLASSES_BY_NIVEAU["Maternelle"])} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors">Générer Maternelle</button>
                   <button onClick={() => handleGenerateClasses("Primaire", CLASSES_BY_NIVEAU["Primaire"])} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors">Générer Primaire</button>
                 </>
               )}
-              {canWrite && (cycle === 'secondaire' || (cycle === 'all' && view === 'secondaire')) && (
+              {canWrite && (effectiveCycle === 'secondaire' || (effectiveCycle === 'all' && view === 'secondaire')) && (
                 <>
                   <button onClick={() => handleGenerateClasses("Premier Cycle", CLASSES_BY_NIVEAU["Premier Cycle"])} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors">1er Cycle</button>
                   <button onClick={() => handleGenerateClasses("Second Cycle", CLASSES_BY_NIVEAU["Second Cycle"])} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors">2nd Cycle</button>
@@ -1049,8 +1058,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                 <button 
                   onClick={() => {
                     resetForm();
-                    const isPrim = cycle === 'primaire' || (cycle === 'all' && view === 'mat_primaire');
-                    const isSec = cycle === 'secondaire' || (cycle === 'all' && view === 'secondaire');
+                    const isPrim = effectiveCycle === 'primaire' || (effectiveCycle === 'all' && view === 'mat_primaire');
+                    const isSec = effectiveCycle === 'secondaire' || (effectiveCycle === 'all' && view === 'secondaire');
                     setAllowedNiveaux(isPrim ? ["Maternelle", "Primaire"] : isSec ? ["Secondaire"] : []);
                     if (isSec) {
                       setNiveauType("Secondaire");
@@ -1220,8 +1229,8 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                 >
                   <option value="">Sélectionner un niveau</option>
                   {NIVEAU_TYPES.filter(n => {
-                    if (cycle === 'primaire') return n === 'Maternelle' || n === 'Primaire';
-                    if (cycle === 'secondaire') return n === 'Secondaire';
+                    if (effectiveCycle === 'primaire' || (effectiveCycle === 'all' && view === 'mat_primaire')) return n === 'Maternelle' || n === 'Primaire';
+                    if (effectiveCycle === 'secondaire' || (effectiveCycle === 'all' && view === 'secondaire')) return n === 'Secondaire';
                     return allowedNiveaux.length === 0 || allowedNiveaux.includes(n);
                   }).map(n => <option key={n} value={n}>{n}</option>)}
                 </select>
@@ -1348,10 +1357,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                     className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500 font-medium"
                   >
                     <option value="">Sélectionner un enseignant...</option>
-                    {allEnseignants.filter((e: any) => {
-                      const c = (e.cycle || 'secondaire').toLowerCase();
-                      return c === 'primaire' || c === 'maternelle';
-                    }).map((ens: any) => (
+                    {allEnseignants.filter((e: any) => matchesCycleTeacher(e, 'primaire')).map((ens: any) => (
                       <option key={ens.id} value={ens.id}>{ens.nom} {ens.prenom}</option>
                     ))}
                   </select>
@@ -1380,10 +1386,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                     className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500 font-medium"
                   >
                     <option value="">Sélectionner un professeur principal...</option>
-                    {allEnseignants.filter((e: any) => {
-                      const c = (e.cycle || 'secondaire').toLowerCase();
-                      return c === 'secondaire' || c === 'all' || !c;
-                    }).map((ens: any) => {
+                    {allEnseignants.filter((e: any) => matchesCycleTeacher(e, 'secondaire')).map((ens: any) => {
                       const count = getTeacherPPClassCount(ens.id, editingClasse?.id);
                       const isCurrent = String(formData.professeur_principal_id) === String(ens.id);
                       const isFull = count >= 3 && !isCurrent;
@@ -1880,10 +1883,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                             className="w-full sm:w-auto px-4 py-2 bg-white border border-primary-300 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-primary-500 shadow-sm"
                           >
                             <option value="">Sélectionner un enseignant...</option>
-                            {allEnseignants.filter((e: any) => {
-                              const c = (e.cycle || 'secondaire').toLowerCase();
-                              return c === 'primaire' || c === 'maternelle';
-                            }).map((ens: any) => (
+                            {allEnseignants.filter((e: any) => matchesCycleTeacher(e, 'primaire')).map((ens: any) => (
                               <option key={ens.id} value={ens.id}>{ens.nom} {ens.prenom}</option>
                             ))}
                           </select>
@@ -1934,10 +1934,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                             className="w-full sm:w-auto px-4 py-2 bg-white border border-indigo-300 rounded-xl text-sm font-bold text-indigo-900 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
                           >
                             <option value="">Sélectionner un professeur principal...</option>
-                            {allEnseignants.filter((e: any) => {
-                              const c = (e.cycle || 'secondaire').toLowerCase();
-                              return c === 'secondaire' || c === 'all' || !c;
-                            }).map((ens: any) => {
+                            {allEnseignants.filter((e: any) => matchesCycleTeacher(e, 'secondaire')).map((ens: any) => {
                               const count = getTeacherPPClassCount(ens.id, viewingClasse.id);
                               const isCurrent = String(viewingClasse?.professeur_principal_id) === String(ens.id);
                               const isFull = count >= 3 && !isCurrent;

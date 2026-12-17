@@ -8,6 +8,7 @@ import { jsPDF } from '../utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { getPrimaryColor, hexToRgb } from '../utils/theme';
 import { toast } from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface StudentMonthlyReportProps {
   classes: any[];
@@ -16,6 +17,7 @@ interface StudentMonthlyReportProps {
 }
 
 export default function StudentMonthlyReport({ classes, schoolInfo, cycle = 'all' }: StudentMonthlyReportProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const [selectedClasseId, setSelectedClasseId] = React.useState<string>('');
   const [selectedMonth, setSelectedMonth] = React.useState<string>(() => {
     const d = new Date();
@@ -27,26 +29,19 @@ export default function StudentMonthlyReport({ classes, schoolInfo, cycle = 'all
 
   // Filter classes according to cycle safely
   const availableClasses = React.useMemo(() => {
-    return (Array.isArray(classes) ? classes : []).filter((c: any) => {
-      if (!c) return false;
-      const niveau = (c.niveau || '').toLowerCase();
-      const nom = (c.nom || '').toLowerCase();
-      const isPrimaire = (
-        niveau.includes('maternelle') ||
-        niveau.includes('primaire') ||
-        nom.includes('maternelle') ||
-        nom.includes('ci') || nom.includes('cp') ||
-        nom.includes('ce1') || nom.includes('ce2') ||
-        nom.includes('cm1') || nom.includes('cm2')
-      );
-      if (cycle === 'primaire') return isPrimaire;
-      if (cycle === 'secondaire') return !isPrimaire;
-      return true;
-    });
-  }, [classes, cycle]);
+    return (Array.isArray(classes) ? classes : []).filter((c: any) =>
+      matchesCycleClass(c, effectiveCycle)
+    );
+  }, [classes, effectiveCycle]);
 
   React.useEffect(() => {
-    if (availableClasses.length > 0 && !selectedClasseId) {
+    if (availableClasses.length === 0) {
+      if (selectedClasseId) setSelectedClasseId('');
+      setReportData(null);
+      return;
+    }
+    const stillValid = availableClasses.some((c: any) => String(c.id) === String(selectedClasseId));
+    if (!selectedClasseId || !stillValid) {
       setSelectedClasseId(String(availableClasses[0].id));
     }
   }, [availableClasses, selectedClasseId]);
@@ -56,7 +51,7 @@ export default function StudentMonthlyReport({ classes, schoolInfo, cycle = 'all
     setIsLoading(true);
 
     try {
-      const res = await apiFetch(`/api/suivi-eleves/bilan-mensuel?classe_id=${selectedClasseId}&mois=${selectedMonth}`);
+      const res = await apiFetch(withCycleQuery(`/api/suivi-eleves/bilan-mensuel?classe_id=${selectedClasseId}&mois=${selectedMonth}`, effectiveCycle));
       const data = await res.json();
       if (res.ok) {
         setReportData(data);
@@ -69,7 +64,7 @@ export default function StudentMonthlyReport({ classes, schoolInfo, cycle = 'all
     } finally {
       setIsLoading(false);
     }
-  }, [selectedClasseId, selectedMonth]);
+  }, [selectedClasseId, selectedMonth, effectiveCycle]);
 
   React.useEffect(() => {
     fetchMonthlyReport();

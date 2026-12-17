@@ -26,6 +26,7 @@ import {
 import { useConfirm } from '../contexts/ConfirmContext';
 import { toast } from 'react-hot-toast';
 import { formatClassName } from '../utils/format';
+import { useEffectiveCycle, matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 
 const JOURS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
 const HEURES_DEBUT = ['07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
@@ -34,6 +35,7 @@ const EVAL_TYPES = ['Toutes les évaluations', 'Interrogation 1', 'Interrogation
 
 export default function TimetableRequests() {
   const { years } = useAuth();
+  const effectiveCycle = useEffectiveCycle();
   const [selectedYearId, setSelectedYearId] = React.useState<string | number>('all');
   const confirm = useConfirm();
   const [requests, setRequests] = React.useState<any[]>([]);
@@ -69,10 +71,19 @@ export default function TimetableRequests() {
   const fetchRequests = () => {
     setLoading(true);
     const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-    apiFetch(`/api/timetable-requests${yearParam}`)
+    apiFetch(withCycleQuery(`/api/timetable-requests${yearParam}`, effectiveCycle))
       .then(res => res.json())
       .then(data => {
-        setRequests(Array.isArray(data) ? data : []);
+        const list = Array.isArray(data) ? data : [];
+        const scopedList = effectiveCycle === 'all'
+          ? list
+          : list.filter((req: any) => {
+              if (req.classe_id || req.classe_nom || req.classe_niveau || req.classe_cycle) {
+                return matchesCycleClass({ nom: req.classe_nom, niveau: req.classe_niveau, cycle: req.classe_cycle }, effectiveCycle);
+              }
+              return matchesCycleTeacher({ cycle: req.enseignant_cycle || req.cycle, classes_noms: req.classe_nom }, effectiveCycle);
+            });
+        setRequests(scopedList);
         setLoading(false);
       })
       .catch(err => {
@@ -84,10 +95,15 @@ export default function TimetableRequests() {
 
   React.useEffect(() => {
     fetchRequests();
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   React.useEffect(() => {
+    setReqClasseId('');
+    setReqMatiereId('');
     const token = localStorage.getItem('token');
+    const filterClassesByCycle = (rows: any[]) =>
+      effectiveCycle === 'all' ? rows : rows.filter((c: any) => matchesCycleClass(c, effectiveCycle));
+
     if (token) {
       apiFetch('/api/auth/me', { headers: { 'Authorization': `Bearer ${token}` } })
         .then(res => res.json())
@@ -95,24 +111,33 @@ export default function TimetableRequests() {
           setCurrentUser(u);
           if (u.role === 'enseignant' && u.enseignant_id) {
             // Load classes where teacher intervenes
-            apiFetch('/api/teacher-classes', { headers: { 'Authorization': `Bearer ${token}` } })
+            apiFetch(withCycleQuery('/api/teacher-classes', effectiveCycle), { headers: { 'Authorization': `Bearer ${token}` } })
               .then(r => r.json())
-              .then(data => setClassesList(Array.isArray(data) ? data : []))
+              .then(data => setClassesList(filterClassesByCycle(Array.isArray(data) ? data : [])))
               .catch(() => {
-                apiFetch('/api/classes').then(r => r.json()).then(setClassesList).catch(() => setClassesList([]));
+                apiFetch(withCycleQuery('/api/classes', effectiveCycle))
+                  .then(r => r.json())
+                  .then(data => setClassesList(filterClassesByCycle(Array.isArray(data) ? data : [])))
+                  .catch(() => setClassesList([]));
               });
           } else {
-            apiFetch('/api/classes').then(r => r.json()).then(setClassesList).catch(() => setClassesList([]));
+            apiFetch(withCycleQuery('/api/classes', effectiveCycle))
+              .then(r => r.json())
+              .then(data => setClassesList(filterClassesByCycle(Array.isArray(data) ? data : [])))
+              .catch(() => setClassesList([]));
           }
         })
         .catch(console.error);
     }
 
-    apiFetch('/api/matieres')
+    apiFetch(withCycleQuery('/api/matieres', effectiveCycle))
       .then(r => r.json())
-      .then(data => setMatieresList(Array.isArray(data) ? data : []))
+      .then(data => {
+        const list = Array.isArray(data) ? data : [];
+        setMatieresList(effectiveCycle === 'all' ? list : list.filter((m: any) => matchesCycleSubject(m, effectiveCycle)));
+      })
       .catch(() => setMatieresList([]));
-  }, []);
+  }, [effectiveCycle]);
 
   const staffRoles = ['super_admin', 'admin', 'direction', 'censeur', 'secretariat', 'secretaire', 'surveillant'];
   const isAuthorizedStaff = currentUser && (

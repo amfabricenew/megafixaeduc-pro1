@@ -14,6 +14,7 @@ import { useConfirm } from '../contexts/ConfirmContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import BulletinHeaderModal from '../components/BulletinHeaderModal';
 import { generateQRCodeDataUrl } from '../utils/qrAuth';
+import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 
 interface GradesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -233,22 +234,22 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [publishAllowDownload, setPublishAllowDownload] = React.useState<boolean>(true);
   const [isPublishing, setIsPublishing] = React.useState(false);
   const [pubCenterCycleTab, setPubCenterCycleTab] = React.useState<'primaire' | 'secondaire'>(
-    cycle === 'primaire' ? 'primaire' : 'secondaire'
+    effectiveCycle === 'primaire' ? 'primaire' : 'secondaire'
   );
 
   React.useEffect(() => {
-    if (cycle === 'primaire') {
+    if (effectiveCycle === 'primaire') {
       setPubCenterCycleTab('primaire');
-    } else if (cycle === 'secondaire') {
+    } else if (effectiveCycle === 'secondaire') {
       setPubCenterCycleTab('secondaire');
     } else if (classeDetails) {
       setPubCenterCycleTab(isPrimary(classeDetails) ? 'primaire' : 'secondaire');
     }
-  }, [cycle, classeDetails]);
+  }, [effectiveCycle, classeDetails]);
 
   const fetchPublications = React.useCallback(async () => {
     try {
-      const cycleQuery = cycle !== 'all' ? `?cycle=${cycle}` : '';
+      const cycleQuery = effectiveCycle !== 'all' ? `?cycle=${effectiveCycle}` : '';
       const res = await apiFetch(`/api/publications${cycleQuery}`);
       if (res.ok) {
         const data = await res.json();
@@ -257,7 +258,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
     } catch (e) {
       console.error("Erreur lors de la récupération des publications:", e);
     }
-  }, [cycle]);
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
     fetchPublications();
@@ -382,14 +383,14 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   };
 
   const activeCycleKey = React.useMemo(() => {
-    if (cycle === 'secondaire') return 'secondaire';
-    if (cycle === 'primaire') return 'primaire_maternelle';
+    if (effectiveCycle === 'secondaire') return 'secondaire';
+    if (effectiveCycle === 'primaire') return 'primaire_maternelle';
     if (selectedClasse && classes.length > 0) {
       const cls = classes.find((c: any) => c.id === parseInt(selectedClasse));
       if (cls && !isPrimary(cls)) return 'secondaire';
     }
     return 'primaire_maternelle';
-  }, [cycle, selectedClasse, classes]);
+  }, [effectiveCycle, selectedClasse, classes]);
 
   const fetchActiveBulletinHeader = React.useCallback(async () => {
     try {
@@ -746,28 +747,40 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
     
     if (savedUser.role === 'enseignant' && savedUser.enseignant_id) {
       const token = localStorage.getItem('token');
-      apiFetch('/api/teacher-classes', {
+      apiFetch(withCycleQuery('/api/teacher-classes', effectiveCycle), {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       })
         .then(res => res.json())
-        .then(data => setClasses(Array.isArray(data) ? data : []))
+        .then(data => {
+          const list = Array.isArray(data) ? data.filter((c: any) => matchesCycleClass(c, effectiveCycle)) : [];
+          setClasses(list);
+          if (selectedClasse && !list.some((c: any) => String(c.id) === String(selectedClasse))) {
+            setSelectedClasse('');
+          }
+        })
         .catch(() => setClasses([]));
     } else {
-      const classUrl = effectiveCycle !== 'all' ? `/api/classes?cycle=${effectiveCycle}` : '/api/classes';
+      const classUrl = withCycleQuery('/api/classes', effectiveCycle);
       apiFetch(classUrl)
         .then(res => res.json())
-        .then(data => setClasses(Array.isArray(data) ? data : []))
+        .then(data => {
+          const list = Array.isArray(data) ? data.filter((c: any) => matchesCycleClass(c, effectiveCycle)) : [];
+          setClasses(list);
+          if (selectedClasse && !list.some((c: any) => String(c.id) === String(selectedClasse))) {
+            setSelectedClasse('');
+          }
+        })
         .catch(() => setClasses([]));
     }
-    apiFetch('/api/matieres')
+    apiFetch(withCycleQuery('/api/matieres', effectiveCycle))
       .then(res => res.json())
       .then(allMatieres => {
-        const matieresArray = Array.isArray(allMatieres) ? allMatieres : [];
+        const matieresArray = (Array.isArray(allMatieres) ? allMatieres : []).filter((m: any) => matchesCycleSubject(m, effectiveCycle));
         if (savedUser.role === 'enseignant' && savedUser.enseignant_id) {
-          apiFetch('/api/enseignants')
+          apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
             .then(res => res.json())
             .then(enseignants => {
-              const enseignantsArray = Array.isArray(enseignants) ? enseignants : [];
+              const enseignantsArray = (Array.isArray(enseignants) ? enseignants : []).filter((t: any) => matchesCycleTeacher(t, effectiveCycle));
               const teacher = enseignantsArray.find((e: any) => e.id === savedUser.enseignant_id);
               if (teacher && teacher.matieres_ids) {
                 const ids = teacher.matieres_ids.split(',').map((id: string) => parseInt(id.trim()));
@@ -782,7 +795,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         }
       })
       .catch(() => setMatieres([]));
-    apiFetch('/api/eleves')
+    apiFetch(withCycleQuery('/api/eleves', effectiveCycle))
       .then(res => res.json())
       .then(data => setEleves(Array.isArray(data) ? data : []))
       .catch(() => setEleves([]));
@@ -801,7 +814,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         }
       })
       .catch(err => console.error(err));
-  }, []);
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
     if (selectedClasse) {
@@ -7491,7 +7504,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       <BulletinHeaderModal
         isOpen={showBulletinHeaderModal}
         onClose={() => setShowBulletinHeaderModal(false)}
-        defaultCycle={cycle === 'secondaire' ? 'secondaire' : cycle === 'primaire' ? 'primaire' : (activeCycleKey === 'secondaire' ? 'secondaire' : 'all')}
+        defaultCycle={effectiveCycle === 'secondaire' ? 'secondaire' : effectiveCycle === 'primaire' ? 'primaire' : (activeCycleKey === 'secondaire' ? 'secondaire' : 'all')}
         schoolInfo={schoolInfo}
         onSaved={(newHeader) => setBulletinHeaderData(newHeader)}
       />
@@ -7898,8 +7911,8 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               </button>
             </div>
 
-            {/* In cycle === 'all' context: Two explicit tabs to strictly avoid mixing */}
-            {cycle === 'all' && (
+            {/* In effectiveCycle === 'all' context: Two explicit tabs to strictly avoid mixing */}
+            {effectiveCycle === 'all' && (
               <div className="p-4 bg-slate-50/70 border-b border-slate-200">
                 <div className="grid grid-cols-2 gap-2 bg-slate-200/70 p-1.5 rounded-2xl">
                   <button

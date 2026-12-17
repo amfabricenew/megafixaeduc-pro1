@@ -28,6 +28,7 @@ import { formatClassName } from '../utils/format';
 import toast from 'react-hot-toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import DeviceClockAlert, { useSchoolClock } from '../components/DeviceClockAlert';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface ActiveSession {
   id: number;
@@ -55,6 +56,7 @@ interface ActiveSession {
 
 export default function AdminActiveSessions() {
   const { user } = useAuth();
+  const effectiveCycle = useEffectiveCycle();
   const { clockInfo } = useSchoolClock();
   const [loading, setLoading] = useState(true);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -85,10 +87,19 @@ export default function AdminActiveSessions() {
   const fetchSessions = async (isManual = false, dateToQuery = selectedDate) => {
     if (isManual) setRefreshing(true);
     try {
-      const res = await apiFetch(`/api/admin/sessions-actives?date=${dateToQuery}`);
+      const res = await apiFetch(withCycleQuery(`/api/admin/sessions-actives?date=${dateToQuery}`, effectiveCycle));
       if (res.ok) {
         const data = await res.json();
-        setSessions(data);
+        const rows = Array.isArray(data) ? data : [];
+        const scopedRows = effectiveCycle === 'all'
+          ? rows
+          : rows.filter((s: any) =>
+              matchesCycleClass(
+                { nom: s.classe_nom, classe_nom: s.classe_nom, niveau: s.classe_niveau, cycle: s.cycle || s.classe_cycle },
+                effectiveCycle
+              )
+            );
+        setSessions(scopedRows);
       }
     } catch (err) {
       console.error('Error fetching active sessions:', err);
@@ -107,7 +118,7 @@ export default function AdminActiveSessions() {
       fetchSessions(false, selectedDate);
     }, 30000);
     return () => clearInterval(interval);
-  }, [selectedDate]);
+  }, [selectedDate, effectiveCycle]);
 
   const handleDateChange = (newDate: string) => {
     setSelectedDate(newDate);

@@ -22,6 +22,7 @@ import {
 import toast from 'react-hot-toast';
 import { apiFetch, notifyAppUpdate } from '../utils/api';
 import { generateReceiptPDF, downloadReceiptPDF, printReceiptPDF } from '../utils/receipt';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface ScolaritePaymentModalProps {
   isOpen: boolean;
@@ -48,6 +49,7 @@ export default function ScolaritePaymentModal({
   initialAnneeConcerneeId,
   initialAnneeConcerneeLibelle
 }: ScolaritePaymentModalProps) {
+  const effectiveCycle = useEffectiveCycle(initialCycle);
   // Classes list
   const [classes, setClasses] = useState<any[]>(propClasses || []);
   const [loadingClasses, setLoadingClasses] = useState(false);
@@ -85,10 +87,16 @@ export default function ScolaritePaymentModal({
   // Direct student load when preselectedEleveId is provided
   useEffect(() => {
     if (isOpen && preselectedEleveId) {
-      apiFetch(`/api/eleves/${preselectedEleveId}`)
+      apiFetch(withCycleQuery(`/api/eleves/${preselectedEleveId}`, effectiveCycle))
         .then(res => res.json())
         .then(st => {
           if (st && st.id) {
+            if (
+              effectiveCycle !== 'all' &&
+              !matchesCycleClass({ nom: st.classe_nom, niveau: st.classe_niveau, cycle: st.classe_cycle }, effectiveCycle)
+            ) {
+              return;
+            }
             setSelectedStudent(st);
             setStudentSearch(`${st.nom} ${st.prenom}`);
             if (st.classe_id) {
@@ -102,20 +110,11 @@ export default function ScolaritePaymentModal({
         })
         .catch(err => console.error("Erreur chargement élève préselectionné:", err));
     }
-  }, [isOpen, preselectedEleveId, initialIsArrieres]);
+  }, [isOpen, preselectedEleveId, initialIsArrieres, effectiveCycle]);
 
   const filterClassesByCycle = (list: any[]) => {
-    const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
-    const effCycle = initialCycle !== 'all' ? initialCycle : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
-    if (effCycle === 'all') return list;
-    return list.filter((c: any) => {
-      const cyc = String(c.cycle || '').toLowerCase();
-      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
-        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
-        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
-      return effCycle === 'primaire' ? isPrim : !isPrim;
-    });
+    if (effectiveCycle === 'all') return list;
+    return list.filter((c: any) => matchesCycleClass(c, effectiveCycle));
   };
 
   // Load classes if not provided or empty
@@ -123,10 +122,7 @@ export default function ScolaritePaymentModal({
     if (isOpen) {
       if (!propClasses || propClasses.length === 0) {
         setLoadingClasses(true);
-        const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
-        const effCycle = initialCycle !== 'all' ? initialCycle : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
-        const cycleQuery = effCycle !== 'all' ? `?cycle=${effCycle}` : '';
-        apiFetch(`/api/classes${cycleQuery}`)
+        apiFetch(withCycleQuery('/api/classes', effectiveCycle))
           .then(res => res.json())
           .then(data => {
             if (Array.isArray(data)) setClasses(filterClassesByCycle(data));
@@ -137,7 +133,7 @@ export default function ScolaritePaymentModal({
         setClasses(filterClassesByCycle(propClasses));
       }
     }
-  }, [isOpen, propClasses, initialCycle]);
+  }, [isOpen, propClasses, effectiveCycle]);
 
   // Fetch arrears breakdown per year whenever selected student changes
   useEffect(() => {

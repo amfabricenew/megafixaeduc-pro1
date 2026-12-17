@@ -34,6 +34,13 @@ import { useAuth } from '../contexts/AuthContext';
 import { exportExamResultsToPDF, exportBulletinPDF } from '../utils/pdfExport';
 import * as XLSX from 'xlsx';
 import { toast } from 'react-hot-toast';
+import {
+  useEffectiveCycle,
+  matchesCycleClass,
+  matchesCycleSubject,
+  normalizeCycleScope,
+  withCycleQuery
+} from '../utils/cycleScope';
 
 interface ExamSession {
   id: number;
@@ -95,6 +102,8 @@ interface ExamensProps {
 }
 
 const Examens: React.FC<ExamensProps> = ({ cycle }) => {
+  const effectiveCycle = useEffectiveCycle(cycle);
+  const resolvedCycle: 'primaire' | 'secondaire' = effectiveCycle === 'primaire' ? 'primaire' : 'secondaire';
   const { t } = useTranslation();
   const { user } = useAuth();
   const [sessions, setSessions] = useState<ExamSession[]>([]);
@@ -130,23 +139,32 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
 
   // Fetch initial data
   useEffect(() => {
+    setSelectedSession(null);
+    setSelectedClassFilter('');
+    setSelectedClassForSelection(null);
+    setStudentsInClass([]);
+    setSelectedStudentIds([]);
     fetchSessions();
     if (isAdmin) {
       fetchClasses();
       fetchMatieres();
     }
-  }, [cycle, user]);
+  }, [resolvedCycle, user]);
 
   const fetchSessions = async () => {
     try {
-      const res = await apiFetch(`/api/examen/sessions?cycle=${cycle}`);
+      const res = await apiFetch(withCycleQuery('/api/examen/sessions', resolvedCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
+          const cycleFiltered = data.filter(s => {
+            const c = normalizeCycleScope(s?.cycle);
+            return c === 'all' || c === resolvedCycle;
+          });
           // If parent, student, or teacher, only show published sessions
-          const visibleSessions = (isParentOrStudent || isTeacher) 
-            ? data.filter(s => s.est_publie === 1)
-            : data;
+          const visibleSessions = (isParentOrStudent || isTeacher)
+            ? cycleFiltered.filter(s => s.est_publie === 1)
+            : cycleFiltered;
           setSessions(visibleSessions);
         } else {
           setSessions([]);
@@ -159,11 +177,11 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
 
   const fetchClasses = async () => {
     try {
-      const res = await apiFetch(`/api/classes?cycle=${cycle}`);
+      const res = await apiFetch(withCycleQuery('/api/classes', resolvedCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setClasses(data);
+          setClasses(data.filter((c: any) => matchesCycleClass(c, resolvedCycle)));
         } else {
           setClasses([]);
         }
@@ -175,10 +193,14 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
 
   const fetchAllEpreuves = async () => {
     try {
-      const res = await apiFetch(`/api/epreuves?cycle=${cycle}`);
+      const res = await apiFetch(withCycleQuery('/api/epreuves', resolvedCycle));
       if (res.ok) {
         const data = await res.json();
-        setAllEpreuves(Array.isArray(data) ? data : []);
+        setAllEpreuves(
+          Array.isArray(data)
+            ? data.filter((ep: any) => normalizeCycleScope(ep?.cycle) === resolvedCycle)
+            : []
+        );
       } else {
         setAllEpreuves([]);
       }
@@ -205,11 +227,11 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
 
   const fetchMatieres = async () => {
     try {
-      const res = await apiFetch(`/api/matieres`);
+      const res = await apiFetch(withCycleQuery('/api/matieres', resolvedCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setMatieres(data);
+          setMatieres(data.filter((m: any) => matchesCycleSubject(m, resolvedCycle)));
         } else {
           setMatieres([]);
         }
@@ -227,7 +249,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
     try {
       const res = await apiFetch('/api/examen/sessions', {
         method: 'POST',
-        body: JSON.stringify({ ...newSession, cycle })
+        body: JSON.stringify({ ...newSession, cycle: resolvedCycle })
       });
       if (res.ok) {
         setShowNewSessionModal(false);
@@ -297,7 +319,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
     try {
       const res = await apiFetch(`/api/examen/sessions/${selectedSession.id}/generate-numbers`, {
         method: 'POST',
-        body: JSON.stringify({ prefix: cycle === 'primaire' ? 'P' : 'S', startAt: 1 })
+        body: JSON.stringify({ prefix: resolvedCycle === 'primaire' ? 'P' : 'S', startAt: 1 })
       });
       if (res.ok) {
         fetchCandidates(selectedSession.id);
@@ -338,10 +360,10 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
 
   const fetchStudentsByClass = async (classId: number) => {
     try {
-      const res = await apiFetch(`/api/eleves?classeId=${classId}`);
+      const res = await apiFetch(withCycleQuery(`/api/eleves?classeId=${classId}`, resolvedCycle));
       if (res.ok) {
         const data = await res.json();
-        setStudentsInClass(Array.isArray(data) ? data : []);
+        setStudentsInClass(Array.isArray(data) ? data.filter((s: any) => matchesCycleClass(s, resolvedCycle)) : []);
       } else {
         setStudentsInClass([]);
       }
@@ -606,7 +628,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <ClipboardCheck className="w-8 h-8 text-indigo-600" />
-            Espace Examen — {cycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'}
+            Espace Examen — {resolvedCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'}
           </h1>
           <p className="text-slate-500">
             {isParentOrStudent 
@@ -1113,7 +1135,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
                                     <td className="p-3 text-right">
                                       {isAdmin ? (
                                         <button 
-                                          onClick={() => exportBulletinPDF(selectedSession.nom, r, cycle)}
+                                          onClick={() => exportBulletinPDF(selectedSession.nom, r, resolvedCycle)}
                                           className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition ml-auto"
                                           title="Télécharger le relevé (Admin)"
                                         >
@@ -1123,7 +1145,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
                                       ) : isParentOrStudent ? (
                                         selectedSession.bulletin_telechargeable === 1 ? (
                                           <button 
-                                            onClick={() => exportBulletinPDF(selectedSession.nom, r, cycle)}
+                                            onClick={() => exportBulletinPDF(selectedSession.nom, r, resolvedCycle)}
                                             className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition ml-auto"
                                           >
                                             <FileText className="w-3.5 h-3.5" />
@@ -1271,7 +1293,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
             >
               <div className="p-6 border-b border-slate-100 bg-indigo-600">
                 <h3 className="text-xl font-bold text-white">Nouvelle Session d'Examen</h3>
-                <p className="text-indigo-100 text-xs">Configurez les détails de la session pour {cycle}</p>
+                <p className="text-indigo-100 text-xs">Configurez les détails de la session pour {resolvedCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'}</p>
               </div>
               <form onSubmit={handleCreateSession} className="p-6 space-y-4">
                 <div className="space-y-1">
@@ -1376,16 +1398,9 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
               <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-6 overflow-hidden flex-1">
                 {/* Classes Column */}
                 <div className="border-r border-slate-100 pr-4 overflow-y-auto max-h-[200px] md:max-h-full">
-                  <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Classes ({cycle})</p>
+                  <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Classes ({resolvedCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'})</p>
                   <div className="space-y-1">
-                    {classes.filter(c => {
-                      const cyc = String(c.cycle || '').toLowerCase();
-                      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-                      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
-                        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
-                        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
-                      return cycle === 'primaire' ? isPrim : !isPrim;
-                    }).map(c => (
+                    {classes.filter(c => matchesCycleClass(c, resolvedCycle)).map(c => (
                       <button
                         key={c.id}
                         onClick={() => {
@@ -1511,7 +1526,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
                   <div>
                     <h3 className="text-xl font-bold text-slate-900">Publier les résultats</h3>
                     <p className="text-xs text-slate-500">
-                      Cycle {cycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'} • {selectedSession.nom}
+                      Cycle {resolvedCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'} • {selectedSession.nom}
                     </p>
                   </div>
                 </div>
@@ -1529,7 +1544,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
                   <ul className="list-disc pl-4 space-y-1">
                     <li>Les parents pourront consulter en direct les notes et moyennes de leur enfant.</li>
                     <li>Les enseignants pourront consulter la liste globale et les moyennes sans droit de modification ou de téléchargement.</li>
-                    <li>Cette publication s'applique uniquement à l'espace <strong>{cycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'}</strong>.</li>
+                    <li>Cette publication s'applique uniquement à l'espace <strong>{resolvedCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire'}</strong>.</li>
                   </ul>
                 </div>
 

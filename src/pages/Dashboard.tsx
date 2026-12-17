@@ -75,7 +75,8 @@ export default function Dashboard({ cycle = 'all' }: DashboardProps) {
   const [showDetailModal, setShowDetailModal] = React.useState(false);
 
   const fetchAlertes = () => {
-    apiFetch('/api/alertes')
+    const cycleParam = cycle && cycle !== 'all' ? `?cycle=${cycle}` : '';
+    apiFetch(`/api/alertes${cycleParam}`)
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
@@ -248,42 +249,34 @@ export default function Dashboard({ cycle = 'all' }: DashboardProps) {
           </p>
         </div>
 
-        {/* Quick Cycle Navigation Tabs */}
-        <div className="flex items-center bg-slate-100/80 p-1.5 rounded-2xl shrink-0 gap-1 self-start md:self-auto">
-          <Link
-            to="/tableau-de-bord"
-            className={cn(
-              "px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
-              cycle === 'all' 
-                ? "bg-white text-slate-900 shadow-sm" 
-                : "text-slate-600 hover:text-slate-900"
-            )}
-          >
-            Tous les Cycles
-          </Link>
-          <Link
-            to="/tableau-de-bord-primaire"
-            className={cn(
-              "px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
-              cycle === 'primaire' 
-                ? "bg-emerald-600 text-white shadow-sm" 
-                : "text-slate-600 hover:text-slate-900"
-            )}
-          >
-            Maternelle & Primaire
-          </Link>
-          <Link
-            to="/tableau-de-bord-secondaire"
-            className={cn(
-              "px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
-              cycle === 'secondaire' 
-                ? "bg-blue-600 text-white shadow-sm" 
-                : "text-slate-600 hover:text-slate-900"
-            )}
-          >
-            Secondaire
-          </Link>
-        </div>
+        {/* Quick Cycle Navigation Tabs (Visible only in General view so Primaire/Secondaire remain strictly isolated) */}
+        {cycle === 'all' && (
+          <div className="flex items-center bg-slate-100/80 p-1.5 rounded-2xl shrink-0 gap-1 self-start md:self-auto">
+            <Link
+              to="/tableau-de-bord"
+              className={cn(
+                "px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+                cycle === 'all' 
+                  ? "bg-white text-slate-900 shadow-sm" 
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              Tous les Cycles
+            </Link>
+            <Link
+              to="/tableau-de-bord-primaire"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold transition-all text-slate-600 hover:text-slate-900"
+            >
+              Maternelle & Primaire
+            </Link>
+            <Link
+              to="/tableau-de-bord-secondaire"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold transition-all text-slate-600 hover:text-slate-900"
+            >
+              Secondaire
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* Stats Grid */}

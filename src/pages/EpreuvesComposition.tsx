@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../utils/api';
+import { useEffectiveCycle, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 import { useAuth } from '../contexts/AuthContext';
 import {
   BookOpenCheck,
@@ -81,13 +82,14 @@ interface BankEpreuve {
 
 export const EpreuvesComposition: React.FC = () => {
   const { user, years } = useAuth();
+  const effectiveCycle = useEffectiveCycle();
   const [compositions, setCompositions] = useState<EpreuveComposition[]>([]);
   const [bankEpreuves, setBankEpreuves] = useState<BankEpreuve[]>([]);
   const [loading, setLoading] = useState(true);
   const [bankLoading, setBankLoading] = useState(false);
   
   // Filters
-  const [selectedCycle, setSelectedCycle] = useState<'all' | 'primaire' | 'secondaire'>('all');
+  const [selectedCycle, setSelectedCycle] = useState<'all' | 'primaire' | 'secondaire'>(effectiveCycle);
   const [selectedSession, setSelectedSession] = useState<string>('all');
   const [selectedStatutImpression, setSelectedStatutImpression] = useState<string>('all');
   const [selectedYearIdFilter, setSelectedYearIdFilter] = useState<string | number>('all');
@@ -117,22 +119,36 @@ export const EpreuvesComposition: React.FC = () => {
 
   // Bank search & filter in modal
   const [bankSearch, setBankSearch] = useState('');
-  const [bankCycleFilter, setBankCycleFilter] = useState<'all' | 'primaire' | 'secondaire'>('all');
+  const [bankCycleFilter, setBankCycleFilter] = useState<'all' | 'primaire' | 'secondaire'>(effectiveCycle);
+
+  useEffect(() => {
+    setSelectedCycle(effectiveCycle);
+    setBankCycleFilter(effectiveCycle);
+    setSelectedSession('all');
+  }, [effectiveCycle]);
+
+  const activeQueryCycle = effectiveCycle !== 'all' ? effectiveCycle : selectedCycle;
+  const activeBankCycle = effectiveCycle !== 'all' ? effectiveCycle : bankCycleFilter;
 
   const fetchCompositions = async () => {
     try {
       setLoading(true);
       let url = `/api/epreuves-composition?`;
-      if (selectedCycle !== 'all') url += `cycle=${selectedCycle}&`;
+      if (activeQueryCycle !== 'all') url += `cycle=${activeQueryCycle}&`;
       if (selectedSession !== 'all') url += `session=${encodeURIComponent(selectedSession)}&`;
       if (selectedStatutImpression !== 'all') url += `statut_impression=${selectedStatutImpression}&`;
       if (selectedYearIdFilter !== 'all') url += `annee_id=${selectedYearIdFilter}&`;
       if (searchTerm.trim()) url += `search=${encodeURIComponent(searchTerm.trim())}&`;
 
-      const res = await apiFetch(url);
+      const res = await apiFetch(withCycleQuery(url, activeQueryCycle));
       if (res.ok) {
         const data = await res.json();
-        setCompositions(Array.isArray(data) ? data : []);
+        const items = Array.isArray(data) ? data : [];
+        setCompositions(
+          activeQueryCycle !== 'all'
+            ? items.filter((item: any) => normalizeCycleScope(item?.cycle) === activeQueryCycle)
+            : items
+        );
       } else {
         setCompositions([]);
       }
@@ -147,10 +163,15 @@ export const EpreuvesComposition: React.FC = () => {
   const fetchBankEpreuves = async () => {
     try {
       setBankLoading(true);
-      const res = await apiFetch(`/api/epreuves?statut=validee&filter=bank`);
+      const res = await apiFetch(withCycleQuery('/api/epreuves?statut=validee&filter=bank', activeBankCycle));
       if (res.ok) {
         const data = await res.json();
-        setBankEpreuves(Array.isArray(data) ? data : []);
+        const items = Array.isArray(data) ? data : [];
+        setBankEpreuves(
+          activeBankCycle !== 'all'
+            ? items.filter((item: any) => normalizeCycleScope(item?.cycle) === activeBankCycle)
+            : items
+        );
       }
     } catch (err) {
       console.error('Error fetching bank exams:', err);
@@ -161,7 +182,7 @@ export const EpreuvesComposition: React.FC = () => {
 
   useEffect(() => {
     fetchCompositions();
-  }, [selectedCycle, selectedSession, selectedStatutImpression, selectedYearIdFilter]);
+  }, [effectiveCycle, selectedCycle, selectedSession, selectedStatutImpression, selectedYearIdFilter]);
 
   // Extract unique sessions for filter
   const uniqueSessions = Array.from(new Set(compositions.map(c => c.session_nom).filter(Boolean)));
@@ -283,7 +304,7 @@ export const EpreuvesComposition: React.FC = () => {
 
   // Filtered bank exams in selection modal
   const filteredBank = bankEpreuves.filter(b => {
-    if (bankCycleFilter !== 'all' && b.cycle !== bankCycleFilter) return false;
+    if (activeBankCycle !== 'all' && normalizeCycleScope(b.cycle) !== activeBankCycle) return false;
     if (bankSearch.trim()) {
       const q = bankSearch.toLowerCase();
       return (
@@ -422,16 +443,22 @@ export const EpreuvesComposition: React.FC = () => {
               ))}
             </select>
 
-            {/* Cycle Selector */}
-            <select
-              value={selectedCycle}
-              onChange={(e) => setSelectedCycle(e.target.value as any)}
-              className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="all">Tous les cycles (Primaire & Secondaire)</option>
-              <option value="primaire">🌿 Maternelle & Primaire</option>
-              <option value="secondaire">🎓 Secondaire (Collège/Lycée)</option>
-            </select>
+            {/* Cycle Selector (masqué si espace cycle verrouillé) */}
+            {effectiveCycle === 'all' ? (
+              <select
+                value={selectedCycle}
+                onChange={(e) => setSelectedCycle(e.target.value as any)}
+                className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="all">Tous les cycles (Primaire & Secondaire)</option>
+                <option value="primaire">🌿 Maternelle & Primaire</option>
+                <option value="secondaire">🎓 Secondaire (Collège/Lycée)</option>
+              </select>
+            ) : (
+              <span className="px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs font-bold text-indigo-800">
+                {effectiveCycle === 'primaire' ? '🌿 Maternelle & Primaire uniquement' : '🎓 Secondaire uniquement'}
+              </span>
+            )}
 
             {/* Session Selector */}
             <select
@@ -659,15 +686,21 @@ export const EpreuvesComposition: React.FC = () => {
                     1. Choisir le sujet dans la banque validée *
                   </label>
                   <div className="flex items-center gap-2">
-                    <select
-                      value={bankCycleFilter}
-                      onChange={(e) => setBankCycleFilter(e.target.value as any)}
-                      className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
-                    >
-                      <option value="all">Tous cycles</option>
-                      <option value="primaire">Primaire</option>
-                      <option value="secondaire">Secondaire</option>
-                    </select>
+                    {effectiveCycle === 'all' ? (
+                      <select
+                        value={bankCycleFilter}
+                        onChange={(e) => setBankCycleFilter(e.target.value as any)}
+                        className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
+                      >
+                        <option value="all">Tous cycles</option>
+                        <option value="primaire">Primaire</option>
+                        <option value="secondaire">Secondaire</option>
+                      </select>
+                    ) : (
+                      <span className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-xs font-bold text-indigo-700">
+                        {effectiveCycle === 'primaire' ? 'Primaire uniquement' : 'Secondaire uniquement'}
+                      </span>
+                    )}
                   </div>
                 </div>
 

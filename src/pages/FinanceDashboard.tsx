@@ -52,6 +52,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { getPageAccessMode } from '../utils/permissions';
 import ArrieresAnterieursStats from '../components/ArrieresAnterieursStats';
 import { PrevisionsRecettesTab } from '../components/finance/PrevisionsRecettesTab';
+import { useEffectiveCycle, withCycleQuery } from '../utils/cycleScope';
 
 interface FinanceOverview {
   summary: {
@@ -167,8 +168,13 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
   const accessMode = getPageAccessMode(user?.permissions, '/finances', user?.role);
   const canWrite = accessMode === 'read_write';
 
-  const [activeCycle, setActiveCycle] = useState<'all' | 'primaire' | 'secondaire'>(cycleProp);
+  const effectiveCycle = useEffectiveCycle(cycleProp);
+  const [activeCycle, setActiveCycle] = useState<'all' | 'primaire' | 'secondaire'>(effectiveCycle);
   const [activeTab, setActiveTab] = useState<'overview' | 'previsions' | 'journal' | 'depenses' | 'recettes' | 'reconciliation' | 'arrieres'>('overview');
+
+  useEffect(() => {
+    setActiveCycle(effectiveCycle);
+  }, [effectiveCycle]);
   
   const [overview, setOverview] = useState<FinanceOverview | null>(null);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
@@ -196,7 +202,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
     beneficiaire: '',
     reference_facture: '',
     description: '',
-    cycle: cycleProp === 'all' ? 'tous' : cycleProp
+    cycle: effectiveCycle === 'all' ? 'tous' : effectiveCycle
   });
 
   const [showRecetteModal, setShowRecetteModal] = useState(false);
@@ -210,7 +216,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
     source_payeur: '',
     reference: '',
     description: '',
-    cycle: cycleProp === 'all' ? 'tous' : cycleProp
+    cycle: effectiveCycle === 'all' ? 'tous' : effectiveCycle
   });
 
   // Receipt Modal
@@ -220,13 +226,13 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
   const fetchFinanceData = async () => {
     try {
       setLoading(true);
-      const cycleParam = activeCycle === 'all' ? '' : `?cycle=${activeCycle}`;
+      const targetCycle = effectiveCycle !== 'all' ? effectiveCycle : activeCycle;
 
       const [overviewRes, journalRes, depensesRes, recettesRes, schoolRes] = await Promise.all([
-        apiFetch(`/api/finances/overview${cycleParam}`),
-        apiFetch(`/api/finances/journal${cycleParam}`),
-        apiFetch(`/api/depenses${cycleParam}`),
-        apiFetch(`/api/autres-recettes${cycleParam}`),
+        apiFetch(withCycleQuery('/api/finances/overview', targetCycle)),
+        apiFetch(withCycleQuery('/api/finances/journal', targetCycle)),
+        apiFetch(withCycleQuery('/api/depenses', targetCycle)),
+        apiFetch(withCycleQuery('/api/autres-recettes', targetCycle)),
         apiFetch('/api/school-info')
       ]);
 
@@ -260,7 +266,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
 
   useEffect(() => {
     fetchFinanceData();
-  }, [activeCycle]);
+  }, [activeCycle, effectiveCycle]);
 
   // Handle Depense Save
   const handleSaveDepense = async (e: React.FormEvent) => {
@@ -273,6 +279,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
     try {
       const payload = {
         ...depenseForm,
+        cycle: effectiveCycle !== 'all' ? effectiveCycle : depenseForm.cycle,
         montant: Number(depenseForm.montant)
       };
 
@@ -328,6 +335,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
     try {
       const payload = {
         ...recetteForm,
+        cycle: effectiveCycle !== 'all' ? effectiveCycle : recetteForm.cycle,
         montant: Number(recetteForm.montant)
       };
 
@@ -561,39 +569,49 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Cycle Switcher */}
-            <div className="inline-flex rounded-xl p-1 bg-slate-100 border border-slate-200">
-              <button
-                onClick={() => setActiveCycle('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  activeCycle === 'all'
-                    ? 'bg-white text-slate-800 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Général
-              </button>
-              <button
-                onClick={() => setActiveCycle('primaire')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  activeCycle === 'primaire'
-                    ? 'bg-white text-emerald-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Primaire
-              </button>
-              <button
-                onClick={() => setActiveCycle('secondaire')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  activeCycle === 'secondaire'
-                    ? 'bg-white text-indigo-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Secondaire
-              </button>
-            </div>
+            {/* Cycle Switcher — uniquement en Espace Général */}
+            {effectiveCycle === 'all' ? (
+              <div className="inline-flex rounded-xl p-1 bg-slate-100 border border-slate-200">
+                <button
+                  onClick={() => setActiveCycle('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    activeCycle === 'all'
+                      ? 'bg-white text-slate-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Général
+                </button>
+                <button
+                  onClick={() => setActiveCycle('primaire')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    activeCycle === 'primaire'
+                      ? 'bg-white text-emerald-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Primaire
+                </button>
+                <button
+                  onClick={() => setActiveCycle('secondaire')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    activeCycle === 'secondaire'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Secondaire
+                </button>
+              </div>
+            ) : (
+              <span className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
+                effectiveCycle === 'primaire'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-blue-50 text-blue-700 border-blue-200'
+              }`}>
+                {effectiveCycle === 'primaire' ? 'Espace Maternelle & Primaire' : 'Espace Secondaire'}
+              </span>
+            )}
 
             <button
               onClick={handlePrintFullReport}
@@ -608,6 +626,17 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
                 <button
                   onClick={() => {
                     setEditingRecette(null);
+                    setRecetteForm({
+                      titre: '',
+                      categorie: 'Activités Périscolaires & Clubs',
+                      montant: '',
+                      date_recette: new Date().toISOString().split('T')[0],
+                      mode_paiement: 'Espèces',
+                      source_payeur: '',
+                      reference: '',
+                      description: '',
+                      cycle: effectiveCycle === 'all' ? (activeCycle === 'all' ? 'tous' : activeCycle) : effectiveCycle
+                    });
                     setShowRecetteModal(true);
                   }}
                   className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors"
@@ -618,6 +647,17 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
                 <button
                   onClick={() => {
                     setEditingDepense(null);
+                    setDepenseForm({
+                      titre: '',
+                      categorie: 'Maintenance & Travaux',
+                      montant: '',
+                      date_depense: new Date().toISOString().split('T')[0],
+                      mode_paiement: 'Espèces',
+                      beneficiaire: '',
+                      reference_facture: '',
+                      description: '',
+                      cycle: effectiveCycle === 'all' ? (activeCycle === 'all' ? 'tous' : activeCycle) : effectiveCycle
+                    });
                     setShowDepenseModal(true);
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition-all"
@@ -785,7 +825,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
 
         {/* TAB PREVISIONS: APERÇU RECETTES PAR TRANCHE & CLASSE */}
         {activeTab === 'previsions' && (
-          <PrevisionsRecettesTab initialCycle={activeCycle} schoolCurrency="FCFA" />
+          <PrevisionsRecettesTab initialCycle={effectiveCycle !== 'all' ? effectiveCycle : activeCycle} schoolCurrency="FCFA" />
         )}
 
         {/* TAB 1: OVERVIEW & CHARTS */}
@@ -1414,7 +1454,7 @@ export default function FinanceDashboard({ cycleProp = 'all' }: Props) {
         {/* ONGLET 6: ARRIÉRÉS ANNÉES ANTÉRIEURES */}
         {activeTab === 'arrieres' && (
           <div className="space-y-6">
-            <ArrieresAnterieursStats cycle={activeCycle} />
+            <ArrieresAnterieursStats cycle={effectiveCycle !== 'all' ? effectiveCycle : activeCycle} />
           </div>
         )}
       </div>

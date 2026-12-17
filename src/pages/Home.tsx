@@ -58,12 +58,14 @@ import toast from 'react-hot-toast';
 import HomeTeacher from './HomeTeacher';
 import HomeParent from './HomeParent';
 import SchoolCarousel from '../components/SchoolCarousel';
+import { useEffectiveCycle } from '../utils/cycleScope';
 
 interface HomeProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export default function Home({ cycle = 'all' }: HomeProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const { user } = useAuth();
   const navigate = useNavigate();
 
@@ -214,7 +216,7 @@ export default function Home({ cycle = 'all' }: HomeProps) {
     }
   ];
 
-  if (cycle === 'primaire') {
+  if (effectiveCycle === 'primaire') {
     if (isPrimaireLocked) {
       return (
         <div className="max-w-2xl mx-auto my-12 p-8 bg-white rounded-3xl border border-rose-200 shadow-xl text-center space-y-6">
@@ -344,7 +346,7 @@ export default function Home({ cycle = 'all' }: HomeProps) {
     );
   }
 
-  if (cycle === 'secondaire') {
+  if (effectiveCycle === 'secondaire') {
     if (isSecondaireLocked) {
       return (
         <div className="max-w-2xl mx-auto my-12 p-8 bg-white rounded-3xl border border-rose-200 shadow-xl text-center space-y-6">

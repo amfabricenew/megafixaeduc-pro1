@@ -10,6 +10,7 @@ import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { QRCodeSVG } from 'qrcode.react';
 import { useConfirm } from '../contexts/ConfirmContext';
+import { useEffectiveCycle, matchesCycleClass, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 
 interface CollectionForm {
   id: number;
@@ -62,6 +63,7 @@ interface TeacherResponse {
 
 export default function TeacherCollectionManagement() {
   const confirm = useConfirm();
+  const effectiveCycle = useEffectiveCycle();
 
   const [activeTab, setActiveTab] = useState<'formulaires' | 'reponses' | 'bloques'>('reponses');
   const [loading, setLoading] = useState(false);
@@ -91,25 +93,15 @@ export default function TeacherCollectionManagement() {
   const [formSelectedClasses, setFormSelectedClasses] = useState<number[]>([]);
   const [formExpiration, setFormExpiration] = useState('');
 
-  // Load secondary classes
+  // Load cycle classes
   const fetchClasses = async () => {
     try {
-      const res = await apiFetch('/api/classes');
+      const targetCycle = effectiveCycle === 'primaire' ? 'primaire' : 'secondaire';
+      const res = await apiFetch(withCycleQuery('/api/classes', targetCycle));
       const data = await res.json();
       if (Array.isArray(data)) {
-        // Filter secondary classes
-        const secClasses = data.filter((c: any) => {
-          const niveau = (c.niveau || '').toLowerCase();
-          const isPrim = (
-            niveau.includes('maternelle') ||
-            niveau.includes('primaire') ||
-            niveau.includes('ci') || niveau.includes('cp') ||
-            niveau.includes('ce1') || niveau.includes('ce2') ||
-            niveau.includes('cm1') || niveau.includes('cm2')
-          );
-          return !isPrim;
-        });
-        setClassesList(secClasses);
+        const scopedClasses = data.filter((c: any) => matchesCycleClass(c, targetCycle));
+        setClassesList(scopedClasses);
       }
     } catch (e) {
       console.error(e);
@@ -119,10 +111,13 @@ export default function TeacherCollectionManagement() {
   // Fetch all collection campaigns
   const fetchForms = async () => {
     try {
-      const res = await apiFetch('/api/collecte-enseignants/formulaires');
+      const res = await apiFetch(withCycleQuery('/api/collecte-enseignants/formulaires', effectiveCycle));
       const data = await res.json();
       if (Array.isArray(data)) {
-        setForms(data);
+        const scoped = effectiveCycle === 'all'
+          ? data
+          : data.filter((f: any) => normalizeCycleScope(f.cycle) === 'all' || normalizeCycleScope(f.cycle) === effectiveCycle);
+        setForms(scoped);
       }
     } catch (e) {
       console.error(e);
@@ -133,10 +128,20 @@ export default function TeacherCollectionManagement() {
   const fetchResponses = async () => {
     setLoading(true);
     try {
-      const res = await apiFetch('/api/collecte-enseignants/reponses');
+      const res = await apiFetch(withCycleQuery('/api/collecte-enseignants/reponses', effectiveCycle));
       const data = await res.json();
       if (Array.isArray(data)) {
-        setResponses(data);
+        const scoped = effectiveCycle === 'all'
+          ? data
+          : data.filter((r: any) => {
+              const fCycle = normalizeCycleScope(r.formulaire_cycle || r.cycle);
+              if (fCycle !== 'all') return fCycle === effectiveCycle;
+              if (Array.isArray(r.classes_tenues) && r.classes_tenues.length > 0) {
+                return r.classes_tenues.some((c: any) => matchesCycleClass(c, effectiveCycle));
+              }
+              return effectiveCycle === 'secondaire';
+            });
+        setResponses(scoped);
       }
     } catch (e) {
       console.error(e);
@@ -148,7 +153,7 @@ export default function TeacherCollectionManagement() {
   // Fetch blocked respondents
   const fetchBlocked = async () => {
     try {
-      const res = await apiFetch('/api/collecte-enseignants/bloques');
+      const res = await apiFetch(withCycleQuery('/api/collecte-enseignants/bloques', effectiveCycle));
       const data = await res.json();
       if (Array.isArray(data)) {
         setBlockedList(data);
@@ -163,7 +168,7 @@ export default function TeacherCollectionManagement() {
     fetchForms();
     fetchResponses();
     fetchBlocked();
-  }, []);
+  }, [effectiveCycle]);
 
   // Filtered responses
   const filteredResponses = useMemo(() => {
@@ -232,7 +237,7 @@ export default function TeacherCollectionManagement() {
           titre: formTitre.trim(),
           description: formDescription.trim(),
           classes_proposees: formSelectedClasses,
-          cycle: 'secondaire',
+          cycle: effectiveCycle === 'primaire' ? 'primaire' : 'secondaire',
           date_expiration: formExpiration || null
         })
       });

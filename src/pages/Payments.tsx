@@ -36,6 +36,7 @@ import { buildVerificationUrl } from '../utils/qrAuth';
 import toast from 'react-hot-toast';
 import ScolaritePaymentModal from '../components/ScolaritePaymentModal';
 import ArrieresAnterieursStats from '../components/ArrieresAnterieursStats';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface PaymentsProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -110,48 +111,42 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   const [classes, setClasses] = React.useState<any[]>([]);
   const [stats, setStats] = React.useState<any>(null);
 
-  const [activeSpaceState, setActiveSpaceState] = React.useState<string>(() =>
-    typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : ''
-  );
-
-  React.useEffect(() => {
-    const handler = () => {
-      if (typeof window !== 'undefined') {
-        setActiveSpaceState(localStorage.getItem('activeSpace') || '');
-      }
-    };
-    window.addEventListener('activeSpaceChanged', handler);
-    window.addEventListener('storage', handler);
-    return () => {
-      window.removeEventListener('activeSpaceChanged', handler);
-      window.removeEventListener('storage', handler);
-    };
-  }, []);
-
-  const effectiveCycle = React.useMemo<'all' | 'primaire' | 'secondaire'>(() => {
-    if (cycle === 'primaire' || cycle === 'secondaire') return cycle;
-    const path = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
-    if (path.includes('primaire') || path.includes('maternelle')) return 'primaire';
-    if (path.includes('secondaire')) return 'secondaire';
-    const space = activeSpaceState.toLowerCase();
-    if (space.includes('primaire') || space.includes('maternelle')) return 'primaire';
-    if (space.includes('secondaire')) return 'secondaire';
-    return 'all';
-  }, [cycle, activeSpaceState]);
+  const effectiveCycle = useEffectiveCycle(cycle);
 
   const filteredClasses = React.useMemo(() => {
     if (effectiveCycle === 'all') return classes;
-    return classes.filter((c: any) => {
-      const cyc = String(c.cycle || '').toLowerCase();
-      const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
-        ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
-        /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
-      return effectiveCycle === 'primaire' ? isPrim : !isPrim;
-    });
+    return classes.filter((c: any) => matchesCycleClass(c, effectiveCycle));
   }, [classes, effectiveCycle]);
 
-  const cycleParam = effectiveCycle && effectiveCycle !== 'all' ? `?cycle=${effectiveCycle}` : '';
+  const cycleClassIds = React.useMemo(() => new Set(filteredClasses.map((c: any) => String(c.id))), [filteredClasses]);
+
+  const cycleEleves = React.useMemo(() => {
+    if (effectiveCycle === 'all') return eleves;
+    return eleves.filter((e: any) => {
+      if (e.classe_id && cycleClassIds.size > 0 && cycleClassIds.has(String(e.classe_id))) return true;
+      return matchesCycleClass({ nom: e.classe_nom, niveau: e.classe_niveau, cycle: e.classe_cycle || e.cycle }, effectiveCycle);
+    });
+  }, [eleves, effectiveCycle, cycleClassIds]);
+
+  const cycleClassStats = React.useMemo(() => {
+    if (effectiveCycle === 'all') return classStats;
+    return classStats.filter((c: any) => matchesCycleClass(c, effectiveCycle));
+  }, [classStats, effectiveCycle]);
+
+  const cyclePaiements = React.useMemo(() => {
+    if (effectiveCycle === 'all') return paiements;
+    return paiements.filter((p: any) => {
+      if (!p.classe_nom && !p.classe_id && !p.classe_cycle) return true;
+      if (p.classe_id && cycleClassIds.size > 0 && cycleClassIds.has(String(p.classe_id))) return true;
+      return matchesCycleClass({ nom: p.classe_nom, niveau: p.classe_niveau, cycle: p.classe_cycle || p.cycle }, effectiveCycle);
+    });
+  }, [paiements, effectiveCycle, cycleClassIds]);
+
+  React.useEffect(() => {
+    setSelectedClassId('');
+    setSelectedClassDetails(null);
+    setLibraryClassFilter('');
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
     apiFetch('/api/annees')
@@ -163,14 +158,14 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   }, []);
 
   const fetchPaiements = () => {
-    apiFetch(`/api/paiements${cycleParam}`)
+    apiFetch(withCycleQuery('/api/paiements', effectiveCycle))
       .then(res => res.json())
       .then(data => setPaiements(Array.isArray(data) ? data : []))
       .catch(() => setPaiements([]));
   };
 
   const fetchClassStats = () => {
-    apiFetch(`/api/stats/paiements-par-classe${cycleParam}`)
+    apiFetch(withCycleQuery('/api/stats/paiements-par-classe', effectiveCycle))
       .then(res => res.json())
       .then(data => setClassStats(Array.isArray(data) ? data : []))
       .catch(() => setClassStats([]));
@@ -194,21 +189,21 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   };
 
   const fetchClasses = () => {
-    apiFetch(`/api/classes${cycleParam}`)
+    apiFetch(withCycleQuery('/api/classes', effectiveCycle))
       .then(res => res.json())
       .then(data => setClasses(Array.isArray(data) ? data : []))
       .catch(() => setClasses([]));
   };
 
   const fetchEleves = () => {
-    apiFetch(`/api/eleves${cycleParam}`)
+    apiFetch(withCycleQuery('/api/eleves', effectiveCycle))
       .then(res => res.json())
       .then(data => setEleves(Array.isArray(data) ? data : []))
       .catch(() => setEleves([]));
   };
 
   const fetchStats = () => {
-    apiFetch(`/api/stats${cycleParam}`)
+    apiFetch(withCycleQuery('/api/stats', effectiveCycle))
       .then(res => res.json())
       .then(data => setStats(data))
       .catch(err => console.error(err));
@@ -224,10 +219,10 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   }, [effectiveCycle]);
 
   const totalEncaisse = React.useMemo(() => {
-    return paiements
+    return cyclePaiements
       .filter((p: any) => p.status === 'Terminé' || p.status === 'completed')
       .reduce((sum, p: any) => sum + Number(p.montant || 0), 0);
-  }, [paiements]);
+  }, [cyclePaiements]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -410,7 +405,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
     }
   };
 
-  const filteredEleves = eleves
+  const filteredEleves = cycleEleves
     .filter((e: any) => {
       const matchesSearch = ((e.nom || '') + ' ' + (e.prenom || '')).toLowerCase().includes(studentSearch.toLowerCase()) ||
         (e.matricule || '').toLowerCase().includes(studentSearch.toLowerCase());
@@ -419,7 +414,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
     })
     .sort((a: any, b: any) => (a.nom || '').localeCompare(b.nom || ''));
 
-  const filteredPaiements = paiements.filter((p: any) => {
+  const filteredPaiements = cyclePaiements.filter((p: any) => {
     const matchesSearch = searchTerm === '' || 
       `${p.nom || ''} ${p.prenom || ''}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (p.classe_nom || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -451,7 +446,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
       badgeColor: "bg-blue-50 text-blue-700 border-blue-200",
       colorTheme: "blue"
     }
-  }[cycle] || {
+  }[effectiveCycle] || {
     title: "Gestion des Paiements Scolaires",
     subtitle: "Suivi des frais de scolarité et reçus.",
     badge: "Espace Scolarité",
@@ -468,9 +463,9 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
             <span className={`px-3 py-1 text-xs font-black uppercase tracking-wider rounded-full border ${headerConfig.badgeColor}`}>
               {headerConfig.badge}
             </span>
-            {cycle !== 'all' && (
+            {effectiveCycle !== 'all' && (
               <span className="text-xs text-slate-400 font-medium flex items-center gap-1">
-                <Sparkles size={13} className="text-amber-500" /> Données filtrées
+                <Sparkles size={13} className="text-amber-500" /> Données isolées
               </span>
             )}
           </div>
@@ -483,33 +478,29 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
         </div>
 
         <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
-          {/* Quick Cycle Switcher */}
-          <div className="flex items-center bg-slate-100/80 p-1.5 rounded-2xl gap-1">
-            <Link
-              to="/paiements"
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all ${
-                cycle === 'all' ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              Tous
-            </Link>
-            <Link
-              to="/paiements-primaire"
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all ${
-                cycle === 'primaire' ? "bg-emerald-600 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              Primaire
-            </Link>
-            <Link
-              to="/paiements-secondaire"
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all ${
-                cycle === 'secondaire' ? "bg-blue-600 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              Secondaire
-            </Link>
-          </div>
+          {/* Quick Cycle Switcher (Espace Général uniquement) */}
+          {effectiveCycle === 'all' && (
+            <div className="flex items-center bg-slate-100/80 p-1.5 rounded-2xl gap-1">
+              <Link
+                to="/paiements"
+                className="px-3 py-2 rounded-xl text-xs font-bold transition-all bg-white text-slate-900 shadow-sm"
+              >
+                Tous
+              </Link>
+              <Link
+                to="/paiements-primaire"
+                className="px-3 py-2 rounded-xl text-xs font-bold transition-all text-slate-600 hover:text-slate-900"
+              >
+                Primaire
+              </Link>
+              <Link
+                to="/paiements-secondaire"
+                className="px-3 py-2 rounded-xl text-xs font-bold transition-all text-slate-600 hover:text-slate-900"
+              >
+                Secondaire
+              </Link>
+            </div>
+          )}
 
           {canWrite && (
             <div className="flex flex-wrap items-center gap-2.5">
@@ -611,7 +602,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
 
       {viewMode === 'arrieres' ? (
         <ArrieresAnterieursStats 
-          cycle={cycle}
+          cycle={effectiveCycle}
           onEncaisserArriere={(el) => {
             setScolaritePreselectedEleveId(el.eleve_id || el.id);
             setScolariteInitialIsArrieres(true);
@@ -671,7 +662,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
           <div>
             <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">Solde Incomplet</p>
             <h4 className="text-2xl font-black text-rose-600 tracking-tight my-0.5">
-              {eleves.filter((e: any) => ((e.frais_scolarite || 0) + (e.frais_inscription || 0)) > ((e.total_paye_scolarite || 0) + (e.total_paye_inscription || 0))).length} <span className="text-xs font-medium text-slate-400">Élèves</span>
+              {cycleEleves.filter((e: any) => ((e.frais_scolarite || 0) + (e.frais_inscription || 0)) > ((e.total_paye_scolarite || 0) + (e.total_paye_inscription || 0))).length} <span className="text-xs font-medium text-slate-400">Élèves</span>
             </h4>
             <p className="text-xs text-slate-500 font-medium">Reste à solder</p>
           </div>
@@ -689,7 +680,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
         
         {/* Mobile view for class stats */}
         <div className="md:hidden divide-y divide-slate-50">
-          {classStats.map((c: any) => {
+          {cycleClassStats.map((c: any) => {
             const totalAttendu = c.nombre_eleves * ((c.frais_scolarite || 0) + (c.frais_inscription || 0));
             const totalEncaisse = (c.total_encaisse_scolarite || 0) + (c.total_encaisse_inscription || 0);
             const reste = totalAttendu - totalEncaisse;
@@ -720,7 +711,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
               </div>
             );
           })}
-          {classStats.length === 0 && (
+          {cycleClassStats.length === 0 && (
             <div className="p-8 text-center text-slate-400 italic text-sm">
               Aucune classe trouvée pour ce cycle.
             </div>
@@ -741,7 +732,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50 text-sm">
-              {classStats.map((c: any) => {
+              {cycleClassStats.map((c: any) => {
                 const totalAttendu = c.nombre_eleves * ((c.frais_scolarite || 0) + (c.frais_inscription || 0));
                 const totalEncaisse = (c.total_encaisse_scolarite || 0) + (c.total_encaisse_inscription || 0);
                 const reste = totalAttendu - totalEncaisse;
@@ -765,7 +756,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                   </tr>
                 );
               })}
-              {classStats.length === 0 && (
+              {cycleClassStats.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-6 py-8 text-center text-slate-400 italic">
                     Aucune classe trouvée pour ce cycle.
@@ -950,7 +941,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50 text-sm">
-                    {eleves
+                    {cycleEleves
                       .filter((e: any) => e.classe_id === selectedClassDetails.id)
                       .sort((a: any, b: any) => (a.nom || '').localeCompare(b.nom || ''))
                       .map((e: any) => {
@@ -958,7 +949,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                         const resteInsc = (selectedClassDetails.frais_inscription || 0) - (e.total_paye_inscription || 0);
                         const totalDu = resteScol + resteInsc;
                         
-                        const studentPayments = paiements.filter((p: any) => 
+                        const studentPayments = cyclePaiements.filter((p: any) => 
                           p.eleve_id === e.id && (p.status === 'Terminé' || p.status === 'completed')
                         );
                         const lastStudentPayment = studentPayments.length > 0 ? studentPayments[0] : null;
@@ -1046,7 +1037,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50 text-sm">
-              {eleves
+              {cycleEleves
                 .filter((e: any) => !selectedClassId || String(e.classe_id) === selectedClassId)
                 .sort((a: any, b: any) => (a.nom || '').localeCompare(b.nom || ''))
                 .map((e: any) => {
@@ -1103,7 +1094,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                     </tr>
                   );
                 })}
-              {eleves.length === 0 && (
+              {cycleEleves.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-6 py-8 text-center text-slate-400 italic">
                     Aucun élève trouvé dans ce cycle.
@@ -1387,7 +1378,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                       required
                       value={libraryForm.eleve_id}
                       onChange={e => {
-                        const student = eleves.find(st => String(st.id) === e.target.value);
+                        const student = cycleEleves.find(st => String(st.id) === e.target.value);
                         setLibraryForm(prev => ({
                           ...prev,
                           eleve_id: e.target.value,
@@ -1399,7 +1390,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                       className="w-full px-3 py-2.5 border rounded-xl bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500/20"
                     >
                       <option value="">-- Choisir un élève --</option>
-                      {eleves
+                      {cycleEleves
                         .filter(st => {
                           if (libraryClassFilter && String(st.classe_id) !== libraryClassFilter) return false;
                           if (libraryStudentSearch.trim()) {
@@ -1424,10 +1415,10 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                     <div className="p-2.5 bg-white border border-indigo-100 rounded-xl flex items-center justify-between">
                       <div>
                         <p className="text-xs font-bold text-slate-900">
-                          {eleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.nom} {eleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.prenom}
+                          {cycleEleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.nom} {cycleEleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.prenom}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Matricule : <span className="font-mono font-bold text-slate-700">{eleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.matricule || 'N/A'}</span> • Classe : <span className="font-bold text-indigo-600">{formatClassName(eleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.classe_nom || '')}</span>
+                          Matricule : <span className="font-mono font-bold text-slate-700">{cycleEleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.matricule || 'N/A'}</span> • Classe : <span className="font-bold text-indigo-600">{formatClassName(cycleEleves.find(st => String(st.id) === String(libraryForm.eleve_id))?.classe_nom || '')}</span>
                         </p>
                       </div>
                       <span className="text-[10px] uppercase font-bold bg-indigo-50 text-indigo-700 px-2 py-1 rounded-lg">Sélectionné</span>
@@ -1921,10 +1912,10 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
           fetchEleves();
           fetchSchoolInfo();
         }}
-        classes={classes}
+        classes={filteredClasses}
         schoolInfo={schoolInfo}
         preselectedEleveId={scolaritePreselectedEleveId}
-        initialCycle={cycle}
+        initialCycle={effectiveCycle}
         initialIsArrieres={scolariteInitialIsArrieres}
         initialAnneeConcerneeId={scolariteInitialAnneeConcerneeId}
         initialAnneeConcerneeLibelle={scolariteInitialAnneeConcerneeLibelle}

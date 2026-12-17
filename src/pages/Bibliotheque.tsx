@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
+import { useEffectiveCycle, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 import { useAuth } from '../contexts/AuthContext';
 
 interface BibliothequeProps {
@@ -73,13 +74,15 @@ const CATEGORIES = [
 ];
 
 export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }) => {
+  const effectiveCycle = useEffectiveCycle(cycleProp === 'tous' ? 'all' : cycleProp);
+  const lockedCycleProp: 'primaire' | 'secondaire' | 'tous' = effectiveCycle === 'all' ? 'tous' : effectiveCycle;
   const { years } = useAuth();
   const [selectedYearId, setSelectedYearId] = useState<string | number>('all');
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [selectedCycle, setSelectedCycle] = useState(cycleProp);
+  const [selectedCycle, setSelectedCycle] = useState<'primaire' | 'secondaire' | 'tous'>(lockedCycleProp);
   const [selectedFormat, setSelectedFormat] = useState('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingResource, setEditingResource] = useState<Resource | null>(null);
@@ -96,7 +99,7 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
     editeur: '',
     annee_publication: new Date().getFullYear().toString(),
     categorie: 'manuel_scolaire',
-    cycle: cycleProp === 'tous' ? 'tous' : cycleProp,
+    cycle: lockedCycleProp,
     niveau_classe: '',
     matiere_nom: '',
     description: '',
@@ -109,6 +112,16 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
   });
 
   useEffect(() => {
+    setSelectedCycle(lockedCycleProp);
+    setFormData(prev => ({
+      ...prev,
+      cycle: effectiveCycle !== 'all' ? effectiveCycle : prev.cycle
+    }));
+  }, [effectiveCycle, lockedCycleProp]);
+
+  const activeCycleParam = effectiveCycle !== 'all' ? effectiveCycle : selectedCycle;
+
+  useEffect(() => {
     const userStr = localStorage.getItem('user');
     if (userStr) {
       try {
@@ -118,20 +131,24 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
       }
     }
     fetchResources();
-  }, [selectedCycle, selectedCategory, selectedFormat, selectedYearId]);
+  }, [effectiveCycle, selectedCycle, selectedCategory, selectedFormat, selectedYearId]);
 
   const fetchResources = async () => {
     try {
       setLoading(true);
-      let url = `/api/bibliotheque?cycle=${selectedCycle}&categorie=${selectedCategory}&format=${selectedFormat}&annee_id=${selectedYearId}`;
+      let url = `/api/bibliotheque?cycle=${activeCycleParam}&categorie=${selectedCategory}&format=${selectedFormat}&annee_id=${selectedYearId}`;
       if (searchTerm.trim()) {
         url += `&search=${encodeURIComponent(searchTerm.trim())}`;
       }
-      const res = await apiFetch(url);
+      const res = await apiFetch(withCycleQuery(url, effectiveCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setResources(data);
+          setResources(
+            effectiveCycle !== 'all'
+              ? data.filter((r: Resource) => normalizeCycleScope(r.cycle) === effectiveCycle)
+              : data
+          );
         } else {
           setResources([]);
         }
@@ -204,16 +221,20 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
 
     try {
       setSubmitting(true);
+      const payload = {
+        ...formData,
+        cycle: effectiveCycle !== 'all' ? effectiveCycle : formData.cycle
+      };
       if (editingResource) {
         await apiFetch(`/api/bibliotheque/${editingResource.id}`, {
           method: 'PUT',
-          body: JSON.stringify(formData)
+          body: JSON.stringify(payload)
         });
         setSuccessMsg('Ressource pédagogique mise à jour avec succès.');
       } else {
         await apiFetch('/api/bibliotheque', {
           method: 'POST',
-          body: JSON.stringify(formData)
+          body: JSON.stringify(payload)
         });
         setSuccessMsg('Nouvelle ressource ajoutée à la bibliothèque avec succès.');
       }
@@ -236,7 +257,7 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
       editeur: '',
       annee_publication: new Date().getFullYear().toString(),
       categorie: 'manuel_scolaire',
-      cycle: cycleProp === 'tous' ? 'tous' : cycleProp,
+      cycle: lockedCycleProp,
       niveau_classe: '',
       matiere_nom: '',
       description: '',
@@ -257,7 +278,7 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
       editeur: resource.editeur || '',
       annee_publication: resource.annee_publication || '',
       categorie: resource.categorie,
-      cycle: resource.cycle || 'tous',
+      cycle: effectiveCycle !== 'all' ? effectiveCycle : (resource.cycle || 'tous'),
       niveau_classe: resource.niveau_classe || '',
       matiere_nom: resource.matiere_nom || '',
       description: resource.description || '',
@@ -363,8 +384,8 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
             Bibliothèque Pédagogique & Ressources Numériques
           </div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white mb-2">
-            {cycleProp === 'primaire' ? 'Bibliothèque Scolaire — Maternelle & Primaire' : 
-             cycleProp === 'secondaire' ? 'Bibliothèque & Médiathèque — Secondaire' : 
+            {lockedCycleProp === 'primaire' ? 'Bibliothèque Scolaire — Maternelle & Primaire' : 
+             lockedCycleProp === 'secondaire' ? 'Bibliothèque & Médiathèque — Secondaire' : 
              'Bibliothèque Numérique & Pédagogique'}
           </h1>
           <p className="text-slate-200 text-sm md:text-base leading-relaxed mb-6">
@@ -446,7 +467,7 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
             Filtres :
           </div>
 
-          {cycleProp === 'tous' && (
+          {effectiveCycle === 'all' && (
             <select
               value={selectedCycle}
               onChange={(e: any) => setSelectedCycle(e.target.value)}
@@ -481,11 +502,11 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
             <option value="lien_web">Lien externe</option>
           </select>
 
-          {(selectedCategory !== 'all' || selectedFormat !== 'all' || searchTerm !== '' || (cycleProp === 'tous' && selectedCycle !== 'tous')) && (
+          {(selectedCategory !== 'all' || selectedFormat !== 'all' || searchTerm !== '' || (effectiveCycle === 'all' && selectedCycle !== 'tous')) && (
             <button
               onClick={() => {
                 setSelectedCategory('all');
-                setSelectedCycle(cycleProp);
+                setSelectedCycle(lockedCycleProp);
                 setSelectedFormat('all');
                 setSearchTerm('');
               }}
@@ -733,13 +754,18 @@ export const Bibliotheque: React.FC<BibliothequeProps> = ({ cycleProp = 'tous' }
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Cycle ciblé *</label>
                   <select
-                    value={formData.cycle}
-                    onChange={e => setFormData({ ...formData, cycle: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    value={effectiveCycle !== 'all' ? effectiveCycle : formData.cycle}
+                    disabled={effectiveCycle !== 'all'}
+                    onChange={e => setFormData({ ...formData, cycle: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-75 disabled:cursor-not-allowed"
                   >
-                    <option value="tous">Tous les cycles</option>
-                    <option value="primaire">Maternelle & Primaire</option>
-                    <option value="secondaire">Secondaire (Collège/Lycée)</option>
+                    {effectiveCycle === 'all' && <option value="tous">Tous les cycles</option>}
+                    {(effectiveCycle === 'all' || effectiveCycle === 'primaire') && (
+                      <option value="primaire">Maternelle & Primaire</option>
+                    )}
+                    {(effectiveCycle === 'all' || effectiveCycle === 'secondaire') && (
+                      <option value="secondaire">Secondaire (Collège/Lycée)</option>
+                    )}
                   </select>
                 </div>
 

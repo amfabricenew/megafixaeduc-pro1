@@ -4341,6 +4341,9 @@ try { db.prepare("ALTER TABLE enseignants ADD COLUMN user_id INTEGER").run(); } 
 try { db.prepare("ALTER TABLE enseignants ADD COLUMN matiere_principale_id INTEGER").run(); } catch(e){}
 try { db.prepare("ALTER TABLE enseignant_matieres ADD COLUMN est_principale INTEGER DEFAULT 0").run(); } catch(e){}
 try { db.prepare("ALTER TABLE recrutement_candidatures ADD COLUMN est_integre INTEGER DEFAULT 0").run(); } catch(e) {}
+try { db.prepare("ALTER TABLE recrutement_campagnes ADD COLUMN cycle TEXT DEFAULT 'all'").run(); } catch(e) {}
+try { db.prepare("ALTER TABLE notifications ADD COLUMN cycle TEXT DEFAULT 'all'").run(); } catch(e) {}
+try { db.prepare("ALTER TABLE alertes ADD COLUMN cycle TEXT DEFAULT 'all'").run(); } catch(e) {}
 try { db.prepare("ALTER TABLE inscription_demandes ADD COLUMN est_integre INTEGER DEFAULT 0").run(); } catch(e) {}
 try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN identifiant TEXT").run(); } catch(e){}
 try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN mot_de_passe_initial TEXT").run(); } catch(e){}
@@ -8903,6 +8906,72 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     return '';
   }
 
+  function normalizeCycleScopeServer(val: unknown): 'primaire' | 'secondaire' | 'all' {
+    if (typeof val !== 'string') return 'all';
+    const v = val.trim().toLowerCase();
+    if (!v || v === 'all' || v === 'tous' || v === 'toutes' || v === 'general') return 'all';
+    if (
+      v === 'primaire' ||
+      v === 'maternelle' ||
+      v === 'primaire_maternelle' ||
+      v.includes('primaire') ||
+      v.includes('maternelle')
+    ) {
+      return 'primaire';
+    }
+    if (
+      v === 'secondaire' ||
+      v === 'college' ||
+      v === 'collège' ||
+      v === 'lycee' ||
+      v === 'lycée' ||
+      v === 'technique' ||
+      v.includes('secondaire')
+    ) {
+      return 'secondaire';
+    }
+    return 'all';
+  }
+
+  function resolveRequestCycle(req: any): 'primaire' | 'secondaire' | 'all' {
+    const headerCycle = normalizeCycleScopeServer(req?.headers?.['x-active-space']);
+    if (headerCycle !== 'all') return headerCycle;
+    return normalizeCycleScopeServer(req?.query?.cycle);
+  }
+
+  function getCycleTeacherSqlFilter(cycle: string | undefined, alias: string = 'e'): string {
+    const scope = normalizeCycleScopeServer(cycle);
+    if (scope === 'all') return '';
+
+    const primClassSub = getCycleClassSqlFilter('primaire', 'c_chk');
+    const secClassSub = getCycleClassSqlFilter('secondaire', 'c_chk');
+    const isPrimTeacherCycle = `LOWER(TRIM(COALESCE(${alias}.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+    const isSecTeacherCycle = `LOWER(TRIM(COALESCE(${alias}.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
+    const hasPrimClass = `(EXISTS (SELECT 1 FROM classes c_chk WHERE (c_chk.enseignant_id = ${alias}.id OR c_chk.professeur_principal_id = ${alias}.id) AND c_chk.school_id = ${alias}.school_id ${primClassSub}))`;
+    const hasSecClass = `(EXISTS (SELECT 1 FROM classes c_chk WHERE (c_chk.enseignant_id = ${alias}.id OR c_chk.professeur_principal_id = ${alias}.id) AND c_chk.school_id = ${alias}.school_id ${secClassSub}) OR EXISTS (SELECT 1 FROM classe_matieres cm_chk JOIN classes c_chk ON cm_chk.classe_id = c_chk.id WHERE cm_chk.enseignant_id = ${alias}.id AND c_chk.school_id = ${alias}.school_id ${secClassSub}))`;
+
+    if (scope === 'primaire') {
+      return ` AND (NOT ${isSecTeacherCycle}) AND (${isPrimTeacherCycle} OR ${hasPrimClass})`;
+    }
+    return ` AND (NOT ${isPrimTeacherCycle}) AND (${isSecTeacherCycle} OR ${hasSecClass} OR (TRIM(COALESCE(${alias}.cycle, '')) = '' AND NOT ${hasPrimClass}))`;
+  }
+
+  function getCycleSubjectSqlFilter(cycle: string | undefined, alias: string = 'm'): string {
+    const scope = normalizeCycleScopeServer(cycle);
+    if (scope === 'all') return '';
+
+    const primCond = `(
+      LOWER(TRIM(COALESCE(${alias}.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')
+      OR LOWER(COALESCE(${alias}.categorie, '')) LIKE '%primaire%'
+      OR LOWER(COALESCE(${alias}.categorie, '')) LIKE '%maternelle%'
+    )`;
+
+    if (scope === 'primaire') {
+      return ` AND ${primCond}`;
+    }
+    return ` AND NOT ${primCond}`;
+  }
+
   // API Routes
   app.use((req, res, next) => {
     const pgOk = isCloudSqlConfigured();
@@ -9161,7 +9230,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.get("/api/stats", authenticateToken, (req: any, res) => {
     const yearId = req.anneeId;
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
     const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
     const elevesCount = db.prepare(`
@@ -9185,13 +9254,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       ${cycleFilter}
     `).get(yearId, req.schoolId).count;
 
-    let enseignantsQuery = `SELECT COUNT(*) as count FROM enseignants WHERE school_id = ?`;
-    if (cycle === 'primaire' || cycle === 'maternelle') {
-      enseignantsQuery += ` AND LOWER(COALESCE(cycle, '')) IN ('primaire', 'maternelle')`;
-    } else if (cycle === 'secondaire') {
-      enseignantsQuery += ` AND LOWER(COALESCE(cycle, 'secondaire')) NOT IN ('primaire', 'maternelle')`;
-    }
-    const enseignantsCount = db.prepare(enseignantsQuery).get(req.schoolId).count;
+    const teacherCycleSql = getCycleTeacherSqlFilter(cycle, 'e');
+    const enseignantsCount = db.prepare(`SELECT COUNT(*) as count FROM enseignants e WHERE e.school_id = ? ${teacherCycleSql}`).get(req.schoolId).count;
 
     const classesCount = db.prepare(`
       SELECT COUNT(*) as count 
@@ -9301,7 +9365,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/stats/chart", authenticateToken, (req: any, res) => {
     const yearId = req.anneeId;
     if (!yearId) return res.json([]);
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
     const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
     const year = db.prepare("SELECT date_debut, date_fin FROM annees_scolaires WHERE id = ?").get(yearId) as any;
@@ -9337,7 +9401,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/stats/paiements-par-classe", authenticateToken, (req: any, res) => {
     try {
       const yearId = req.anneeId;
-      const { cycle } = req.query;
+      const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
       const query = `
@@ -9358,7 +9422,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         GROUP BY c.id
         ORDER BY c.nom
       `;
-      const result = db.prepare(query).all(yearId, yearId, req.schoolId);
+      const result = db.prepare(query).all(yearId, req.schoolId);
       res.json(result);
     } catch (error: any) {
       console.error("Error in /api/stats/paiements-par-classe:", error);
@@ -9796,12 +9860,18 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       const schoolId = req.schoolId;
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = "SELECT * FROM recrutement_campagnes WHERE school_id = ?";
       const params: any[] = [schoolId];
 
       if (annee_id && annee_id !== 'all') {
         query += " AND annee_id = ?";
         params.push(annee_id);
+      }
+
+      if (cycle !== 'all') {
+        query += " AND (LOWER(TRIM(COALESCE(cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(cycle)) = ?)";
+        params.push(cycle);
       }
 
       query += " ORDER BY created_at DESC";
@@ -9816,12 +9886,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.post("/api/recrutement/campagnes", authenticateToken, (req: any, res) => {
     try {
       const schoolId = req.schoolId;
-      const { type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, annee_id } = req.body;
+      const { type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, annee_id, cycle } = req.body;
+      const explicitCycle = normalizeCycleScopeServer(cycle);
+      const resolvedCycle = explicitCycle !== 'all' ? explicitCycle : resolveRequestCycle(req);
       const token = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
       
       const result = db.prepare(`
-        INSERT INTO recrutement_campagnes (school_id, annee_id, type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, token)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO recrutement_campagnes (school_id, annee_id, type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, token, cycle)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(schoolId, annee_id, type, titre, description, 
         typeof conditions === 'string' ? conditions : JSON.stringify(conditions), 
         typeof postes === 'string' ? postes : JSON.stringify(postes), 
@@ -9829,7 +9901,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         typeof diplomes === 'string' ? diplomes : JSON.stringify(diplomes), 
         typeof competences === 'string' ? competences : JSON.stringify(competences), 
         typeof pieces_requises === 'string' ? pieces_requises : JSON.stringify(pieces_requises), 
-        date_ouverture, date_fermeture, token);
+        date_ouverture, date_fermeture, token, resolvedCycle);
       
       res.json({ id: result.lastInsertRowid, token });
     } catch (error: any) {
@@ -9841,10 +9913,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.put("/api/recrutement/campagnes/:id", authenticateToken, (req: any, res) => {
     try {
       const { id } = req.params;
-      const { type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, status } = req.body;
+      const { type, titre, description, conditions, postes, matieres, diplomes, competences, pieces_requises, date_ouverture, date_fermeture, status, cycle } = req.body;
+      const nextCycle = cycle !== undefined ? normalizeCycleScopeServer(cycle) : null;
       db.prepare(`
         UPDATE recrutement_campagnes 
-        SET type = ?, titre = ?, description = ?, conditions = ?, postes = ?, matieres = ?, diplomes = ?, competences = ?, pieces_requises = ?, date_ouverture = ?, date_fermeture = ?, status = ?
+        SET type = ?, titre = ?, description = ?, conditions = ?, postes = ?, matieres = ?, diplomes = ?, competences = ?, pieces_requises = ?, date_ouverture = ?, date_fermeture = ?, status = ?, cycle = COALESCE(?, cycle)
         WHERE id = ? AND school_id = ?
       `).run(type, titre, description, 
         typeof conditions === 'string' ? conditions : JSON.stringify(conditions), 
@@ -9853,7 +9926,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         typeof diplomes === 'string' ? diplomes : JSON.stringify(diplomes), 
         typeof competences === 'string' ? competences : JSON.stringify(competences), 
         typeof pieces_requises === 'string' ? pieces_requises : JSON.stringify(pieces_requises), 
-        date_ouverture, date_fermeture, status, id, req.schoolId);
+        date_ouverture, date_fermeture, status, nextCycle, id, req.schoolId);
       res.json({ success: true });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -9922,8 +9995,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/recrutement/candidatures", authenticateToken, (req: any, res) => {
     try {
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = `
-        SELECT c.*, camp.titre as campagne_titre, camp.type as campagne_type 
+        SELECT c.*, camp.titre as campagne_titre, camp.type as campagne_type, camp.cycle as campagne_cycle
         FROM recrutement_candidatures c
         JOIN recrutement_campagnes camp ON c.campagne_id = camp.id
         WHERE c.school_id = ?
@@ -9933,6 +10007,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (annee_id && annee_id !== 'all') {
         query += " AND camp.annee_id = ?";
         params.push(annee_id);
+      }
+
+      if (cycle !== 'all') {
+        query += " AND (LOWER(TRIM(COALESCE(camp.cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(camp.cycle)) = ?)";
+        params.push(cycle);
       }
 
       query += " ORDER BY c.created_at DESC";
@@ -10010,7 +10089,20 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/recrutement/candidatures/:campagne_id", authenticateToken, (req: any, res) => {
     try {
       const { campagne_id } = req.params;
-      const candidatures = db.prepare("SELECT * FROM recrutement_candidatures WHERE campagne_id = ? AND school_id = ? ORDER BY created_at DESC").all(campagne_id, req.schoolId);
+      const cycle = resolveRequestCycle(req);
+      let sql = `
+        SELECT c.*
+        FROM recrutement_candidatures c
+        JOIN recrutement_campagnes camp ON c.campagne_id = camp.id
+        WHERE c.campagne_id = ? AND c.school_id = ?
+      `;
+      const params: any[] = [campagne_id, req.schoolId];
+      if (cycle !== 'all') {
+        sql += " AND (LOWER(TRIM(COALESCE(camp.cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(camp.cycle)) = ?)";
+        params.push(cycle);
+      }
+      sql += " ORDER BY c.created_at DESC";
+      const candidatures = db.prepare(sql).all(...params);
       res.json(candidatures);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -10094,6 +10186,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       const schoolId = req.schoolId;
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let query = "SELECT * FROM collecte_enseignants_formulaires WHERE school_id = ?";
       const params: any[] = [schoolId];
@@ -10102,9 +10195,16 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         query += " AND annee_id = ?";
         params.push(annee_id);
       }
+      if (cycle === 'primaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      } else if (cycle === 'secondaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, 'secondaire'))) NOT IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      }
 
       query += " ORDER BY created_at DESC";
       const forms = db.prepare(query).all(...params) as any[];
+
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
       // Compute statistics for each form
       const formsWithStats = forms.map((f: any) => {
@@ -10124,7 +10224,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           const classIds = typeof f.classes_proposees === 'string' ? JSON.parse(f.classes_proposees) : (f.classes_proposees || []);
           if (Array.isArray(classIds) && classIds.length > 0) {
             const placeholders = classIds.map(() => '?').join(',');
-            classesList = db.prepare(`SELECT id, nom, niveau FROM classes WHERE id IN (${placeholders})`).all(...classIds);
+            classesList = db.prepare(`SELECT c.id, c.nom, c.niveau, c.cycle FROM classes c WHERE c.id IN (${placeholders}) ${classCycleFilter}`).all(...classIds);
           }
         } catch (e) {}
 
@@ -10231,6 +10331,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       const schoolId = req.schoolId;
       const { formulaire_id, statut, search } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let query = `
         SELECT r.*, f.titre as formulaire_titre, f.cycle as formulaire_cycle
@@ -10239,6 +10340,12 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         WHERE r.school_id = ?
       `;
       const params: any[] = [schoolId];
+
+      if (cycle === 'primaire') {
+        query += " AND LOWER(TRIM(COALESCE(f.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      } else if (cycle === 'secondaire') {
+        query += " AND LOWER(TRIM(COALESCE(f.cycle, 'secondaire'))) NOT IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      }
 
       if (formulaire_id && formulaire_id !== 'all') {
         query += " AND r.formulaire_id = ?";
@@ -10309,10 +10416,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
             const slotsRows = db.prepare("SELECT DISTINCT classe_id, matiere_id FROM emplois_du_temps WHERE enseignant_id = ? AND school_id = ?").all(tId, schoolId) as any[];
             for (const sl of slotsRows) {
               if (!sl.classe_id || !sl.matiere_id) continue;
-              const cm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(sl.classe_id, sl.matiere_id, schoolId) as any;
+              const cm = db.prepare("SELECT classe_id, matiere_id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(sl.classe_id, sl.matiere_id, schoolId) as any;
               if (cm) {
                 if (!cm.enseignant_id) {
-                  db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE id = ?").run(tId, cm.id);
+                  db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").run(tId, sl.classe_id, sl.matiere_id, schoolId);
                 }
               } else {
                 db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, coefficient, school_id) VALUES (?, ?, ?, 2, ?)").run(sl.classe_id, sl.matiere_id, tId, schoolId);
@@ -10482,9 +10589,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
         const linkTeacherToClassSubject = (classId: number, subjectId: number) => {
           if (!classId || !subjectId || !teacherId) return;
-          const existsCm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND (school_id = ? OR school_id IS NULL)").get(classId, subjectId, schoolId) as any;
+          const existsCm = db.prepare("SELECT classe_id, matiere_id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND (school_id = ? OR school_id IS NULL)").get(classId, subjectId, schoolId) as any;
           if (existsCm) {
-            db.prepare("UPDATE classe_matieres SET enseignant_id = ?, school_id = COALESCE(school_id, ?) WHERE id = ?").run(teacherId, schoolId, existsCm.id);
+            db.prepare("UPDATE classe_matieres SET enseignant_id = ?, school_id = COALESCE(school_id, ?) WHERE classe_id = ? AND matiere_id = ? AND (school_id = ? OR school_id IS NULL)").run(teacherId, schoolId, classId, subjectId, schoolId);
           } else {
             db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, enseignant_id, coefficient, school_id) VALUES (?, ?, ?, 2, ?)").run(classId, subjectId, teacherId, schoolId);
           }
@@ -11295,11 +11402,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/inscription/demandes", authenticateToken, (req: any, res) => {
     try {
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
       let query = `
-        SELECT d.*, c.nom as classe_nom
+        SELECT d.*, c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle
         FROM inscription_demandes d
         LEFT JOIN classes c ON d.classe_demandee_id = c.id
-        WHERE d.school_id = ?
+        WHERE d.school_id = ? ${cycle !== 'all' ? `AND c.id IS NOT NULL ${cycleFilter}` : ''}
       `;
       const params: any[] = [req.schoolId];
 
@@ -12103,7 +12212,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       yearId = req.query.annee_id ? parseInt(req.query.annee_id as string, 10) : req.anneeId;
       if (!yearId) return res.json([]);
-      const { cycle } = req.query;
+      const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
       const classes = db.prepare(`
         SELECT c.*, 
@@ -12724,7 +12833,23 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultBuildingsAndRooms(req.schoolId);
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
+      const oppCycle = cycle === 'primaire' ? 'secondaire' : (cycle === 'secondaire' ? 'primaire' : 'all');
+      const oppClassFilter = oppCycle !== 'all' ? getCycleClassSqlFilter(oppCycle, 'c_opp') : '';
+      const curClassFilter = cycle !== 'all' ? getCycleClassSqlFilter(cycle, 'c_cur') : '';
       const yearId = (annee_id && annee_id !== 'all') ? Number(annee_id) : (annee_id === 'all' ? null : req.anneeId);
+
+      const oppExcludeClause = cycle !== 'all'
+        ? `AND (
+            NOT EXISTS (SELECT 1 FROM classes c_opp WHERE c_opp.salle_id = s.id AND (c_opp.annee_id = ? OR ? IS NULL) AND c_opp.school_id = s.school_id ${oppClassFilter})
+            OR EXISTS (SELECT 1 FROM classes c_cur WHERE c_cur.salle_id = s.id AND (c_cur.annee_id = ? OR ? IS NULL) AND c_cur.school_id = s.school_id ${curClassFilter})
+          )`
+        : '';
+
+      const params = cycle !== 'all'
+        ? [yearId, yearId, req.schoolId, yearId, yearId, yearId, yearId]
+        : [yearId, yearId, req.schoolId];
 
       const salles = db.prepare(`
         SELECT s.*,
@@ -12739,10 +12864,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           (SELECT COUNT(*) FROM evenements_salles es WHERE es.salle_id = s.id AND es.school_id = s.school_id AND es.date_evenement >= date('now')) as upcoming_events_count
         FROM salles s
         LEFT JOIN batiments b ON s.batiment_id = b.id
-        LEFT JOIN classes c ON c.salle_id = s.id AND (c.annee_id = ? OR ? IS NULL) AND c.school_id = s.school_id
-        WHERE s.school_id = ?
+        LEFT JOIN classes c ON c.salle_id = s.id AND (c.annee_id = ? OR ? IS NULL) AND c.school_id = s.school_id ${classCycleFilter}
+        WHERE s.school_id = ? ${oppExcludeClause}
         ORDER BY b.nom ASC, s.nom ASC
-      `).all(yearId, yearId, req.schoolId);
+      `).all(...params);
 
       res.json(salles);
     } catch (error: any) {
@@ -12880,6 +13005,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/evenements-salles", authenticateToken, (req: any, res) => {
     try {
       const { salle_id, date, type_evenement } = req.query;
+      const cycle = resolveRequestCycle(req);
       let sql = `
         SELECT es.*,
           s.nom as salle_nom,
@@ -12897,6 +13023,16 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         WHERE es.school_id = ?
       `;
       const params: any[] = [req.schoolId];
+
+      if (cycle !== 'all') {
+        const oppCycle = cycle === 'primaire' ? 'secondaire' : 'primaire';
+        const curClassFilter = getCycleClassSqlFilter(cycle, 'c_cur');
+        const oppClassFilter = getCycleClassSqlFilter(oppCycle, 'c_opp');
+        sql += ` AND (
+          NOT EXISTS (SELECT 1 FROM classes c_opp WHERE c_opp.salle_id = s.id AND c_opp.school_id = s.school_id ${oppClassFilter})
+          OR EXISTS (SELECT 1 FROM classes c_cur WHERE c_cur.salle_id = s.id AND c_cur.school_id = s.school_id ${curClassFilter})
+        )`;
+      }
 
       if (salle_id) {
         sql += ` AND es.salle_id = ?`;
@@ -13067,6 +13203,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultRessourcesMaterielles(req.schoolId);
       const { include_archived, only_archived, emplacement_type, salle_id, categorie, etat, search } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let sql = `
         SELECT rm.*,
@@ -13081,6 +13218,15 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         WHERE rm.school_id = ?
       `;
       const params: any[] = [req.schoolId];
+
+      if (cycle !== 'all') {
+        const oppCycle = cycle === 'primaire' ? 'secondaire' : 'primaire';
+        const curClassFilter = getCycleClassSqlFilter(cycle, 'c_cur');
+        const oppClassFilter = getCycleClassSqlFilter(oppCycle, 'c_opp');
+        sql += ` AND (LOWER(TRIM(COALESCE(rm.cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(rm.cycle)) = ?)`;
+        params.push(cycle);
+        sql += ` AND (rm.salle_id IS NULL OR NOT EXISTS (SELECT 1 FROM classes c_opp WHERE c_opp.salle_id = rm.salle_id AND c_opp.school_id = rm.school_id ${oppClassFilter}) OR EXISTS (SELECT 1 FROM classes c_cur WHERE c_cur.salle_id = rm.salle_id AND c_cur.school_id = rm.school_id ${curClassFilter}))`;
+      }
 
       if (only_archived === 'true' || only_archived === '1') {
         sql += ` AND rm.est_archive_defectueux = 1`;
@@ -13129,40 +13275,52 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultRessourcesMaterielles(req.schoolId);
       const schoolId = req.schoolId;
+      const cycle = resolveRequestCycle(req);
+
+      let cycleSql = '';
+      const cycleParams: any[] = [];
+      if (cycle !== 'all') {
+        const oppCycle = cycle === 'primaire' ? 'secondaire' : 'primaire';
+        const curClassFilter = getCycleClassSqlFilter(cycle, 'c_cur');
+        const oppClassFilter = getCycleClassSqlFilter(oppCycle, 'c_opp');
+        cycleSql += ` AND (LOWER(TRIM(COALESCE(rm.cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(rm.cycle)) = ?)`;
+        cycleParams.push(cycle);
+        cycleSql += ` AND (rm.salle_id IS NULL OR NOT EXISTS (SELECT 1 FROM classes c_opp WHERE c_opp.salle_id = rm.salle_id AND c_opp.school_id = rm.school_id ${oppClassFilter}) OR EXISTS (SELECT 1 FROM classes c_cur WHERE c_cur.salle_id = rm.salle_id AND c_cur.school_id = rm.school_id ${curClassFilter}))`;
+      }
 
       const summary = db.prepare(`
         SELECT 
           COUNT(*) as total_articles,
-          COALESCE(SUM(quantite), 0) as total_quantite,
-          COALESCE(SUM(CASE WHEN emplacement_type = 'salle' AND est_archive_defectueux = 0 THEN quantite ELSE 0 END), 0) as quantite_en_salle,
-          COALESCE(SUM(CASE WHEN emplacement_type = 'magasin' AND est_archive_defectueux = 0 THEN quantite ELSE 0 END), 0) as quantite_en_magasin,
-          COALESCE(SUM(CASE WHEN est_archive_defectueux = 1 THEN quantite ELSE 0 END), 0) as quantite_defectueux_archive,
-          COALESCE(SUM(quantite * COALESCE(valeur_unitaire, 0)), 0) as valeur_totale_inventaire
-        FROM ressources_materielles
-        WHERE school_id = ?
-      `).get(schoolId) as any;
+          COALESCE(SUM(rm.quantite), 0) as total_quantite,
+          COALESCE(SUM(CASE WHEN rm.emplacement_type = 'salle' AND rm.est_archive_defectueux = 0 THEN rm.quantite ELSE 0 END), 0) as quantite_en_salle,
+          COALESCE(SUM(CASE WHEN rm.emplacement_type = 'magasin' AND rm.est_archive_defectueux = 0 THEN rm.quantite ELSE 0 END), 0) as quantite_en_magasin,
+          COALESCE(SUM(CASE WHEN rm.est_archive_defectueux = 1 THEN rm.quantite ELSE 0 END), 0) as quantite_defectueux_archive,
+          COALESCE(SUM(rm.quantite * COALESCE(rm.valeur_unitaire, 0)), 0) as valeur_totale_inventaire
+        FROM ressources_materielles rm
+        WHERE rm.school_id = ? ${cycleSql}
+      `).get(schoolId, ...cycleParams) as any;
 
       const byCategory = db.prepare(`
-        SELECT categorie, COALESCE(SUM(quantite), 0) as total_quantite, COUNT(*) as nb_articles
-        FROM ressources_materielles
-        WHERE school_id = ? AND est_archive_defectueux = 0
-        GROUP BY categorie
+        SELECT rm.categorie, COALESCE(SUM(rm.quantite), 0) as total_quantite, COUNT(*) as nb_articles
+        FROM ressources_materielles rm
+        WHERE rm.school_id = ? AND rm.est_archive_defectueux = 0 ${cycleSql}
+        GROUP BY rm.categorie
         ORDER BY total_quantite DESC
-      `).all(schoolId);
+      `).all(schoolId, ...cycleParams);
 
       const byEtat = db.prepare(`
-        SELECT etat, COALESCE(SUM(quantite), 0) as total_quantite, COUNT(*) as nb_articles
-        FROM ressources_materielles
-        WHERE school_id = ? AND est_archive_defectueux = 0
-        GROUP BY etat
-      `).all(schoolId);
+        SELECT rm.etat, COALESCE(SUM(rm.quantite), 0) as total_quantite, COUNT(*) as nb_articles
+        FROM ressources_materielles rm
+        WHERE rm.school_id = ? AND rm.est_archive_defectueux = 0 ${cycleSql}
+        GROUP BY rm.etat
+      `).all(schoolId, ...cycleParams);
 
       const byTypeTableau = db.prepare(`
-        SELECT type_tableau, COALESCE(SUM(quantite), 0) as total_quantite, COUNT(*) as nb_articles
-        FROM ressources_materielles
-        WHERE school_id = ? AND categorie = 'tableau' AND est_archive_defectueux = 0
-        GROUP BY type_tableau
-      `).all(schoolId);
+        SELECT rm.type_tableau, COALESCE(SUM(rm.quantite), 0) as total_quantite, COUNT(*) as nb_articles
+        FROM ressources_materielles rm
+        WHERE rm.school_id = ? AND rm.categorie = 'tableau' AND rm.est_archive_defectueux = 0 ${cycleSql}
+        GROUP BY rm.type_tableau
+      `).all(schoolId, ...cycleParams);
 
       res.json({
         summary: summary || {
@@ -13251,7 +13409,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         fournisseur?.trim() || null,
         responsable?.trim() || null,
         description?.trim() || null,
-        cycle || 'all',
+        (normalizeCycleScopeServer(cycle) !== 'all' ? normalizeCycleScopeServer(cycle) : resolveRequestCycle(req)),
         req.schoolId
       );
 
@@ -13522,7 +13680,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultPhysicalLibrary(req.schoolId);
 
-      const { search, categorie, etat, cycle, armoire, disponible_only } = req.query;
+      const { search, categorie, etat, armoire, disponible_only } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = "SELECT * FROM livres_physiques WHERE school_id = ?";
       const params: any[] = [req.schoolId];
 
@@ -13542,9 +13701,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         params.push(etat);
       }
 
-      if (cycle && cycle !== 'tous') {
-        query += " AND (cycle = ? OR cycle = 'tous')";
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      } else if (cycle === 'secondaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')";
       }
 
       if (armoire && armoire !== 'toutes') {
@@ -13618,6 +13778,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         code = `LIV-${String(lastId).padStart(4, '0')}`;
       }
 
+      const headerCycle = resolveRequestCycle({ headers: req.headers, query: {} });
+      const resolvedBookCycle = headerCycle !== 'all' ? headerCycle : (cycle || 'tous');
+
       const info = db.prepare(`
         INSERT INTO livres_physiques (
           code_livre, isbn, titre, auteur, editeur, annee_publication,
@@ -13635,7 +13798,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         editeur?.trim() || null,
         annee_publication?.trim() || null,
         categorie || 'manuels_scolaires',
-        cycle || 'tous',
+        resolvedBookCycle,
         niveau_recommande?.trim() || 'Tous niveaux',
         totalQty,
         dispo,
@@ -13877,12 +14040,23 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultPhysicalLibrary(req.schoolId);
       const { search, statut } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
       let query = `
         SELECT a.*,
           (SELECT COUNT(*) FROM emprunts_bibliotheque WHERE adherent_id = a.id AND statut IN ('en_cours', 'en_retard')) as emprunts_actifs
         FROM adherents_bibliotheque a
+        LEFT JOIN eleves el ON a.eleve_id = el.id
+        LEFT JOIN classes c ON el.classe_id = c.id
         WHERE a.school_id = ?
       `;
+      if (cycle !== 'all') {
+        query += ` AND ((c.id IS NOT NULL ${classCycleFilter}) OR (c.id IS NULL AND (
+          ${cycle === 'primaire'
+            ? "LOWER(COALESCE(a.classe_nom, '')) LIKE '%maternelle%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%primaire%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%ci%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%cp%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%ce1%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%ce2%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%cm1%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%cm2%'"
+            : "LOWER(COALESCE(a.classe_nom, '')) LIKE '%6%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%5%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%4%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%3%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%2nd%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%1ere%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%1ère%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%tle%' OR LOWER(COALESCE(a.classe_nom, '')) LIKE '%terminale%'"}
+        )))`;
+      }
       const params: any[] = [req.schoolId];
 
       if (search && search.trim()) {
@@ -13935,13 +14109,15 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   // Élèves candidats pour adhésion
   app.get("/api/bibliotheque-physique/eleves-candidats", authenticateToken, (req: any, res) => {
     try {
+      const cycle = resolveRequestCycle(req);
+      const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
       const candidates = db.prepare(`
-        SELECT e.id, e.nom, e.prenom, e.matricule, e.photo, e.tel_parent, e.classe_id, c.nom as classe_nom, c.niveau,
+        SELECT e.id, e.nom, e.prenom, e.matricule, e.photo, e.tel_parent, e.classe_id, c.nom as classe_nom, c.niveau, c.cycle,
                a.id as adherent_id, a.numero_adherent, a.statut as adherent_statut
         FROM eleves e
         LEFT JOIN classes c ON e.classe_id = c.id
         LEFT JOIN adherents_bibliotheque a ON e.id = a.eleve_id AND a.school_id = ?
-        WHERE e.school_id = ?
+        WHERE e.school_id = ? ${cycle !== 'all' ? `AND c.id IS NOT NULL ${cycleFilter}` : ''}
         ORDER BY c.nom, e.nom, e.prenom
       `).all(req.schoolId, req.schoolId);
       res.json(candidates);
@@ -14286,17 +14462,25 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       `).run(todayStr, req.schoolId);
 
       const { statut, search, annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = `
         SELECT e.*,
-               l.titre as livre_titre, l.auteur as livre_auteur, l.code_livre,
+               l.titre as livre_titre, l.auteur as livre_auteur, l.code_livre, l.cycle as livre_cycle,
                l.armoire_numero, l.casier_numero, l.position_casier, l.table_numero as livre_table, l.categorie as livre_categorie,
                a.nom_complet as adherent_nom, a.classe_nom as adherent_classe,
                a.numero_adherent, a.telephone as adherent_tel, a.photo as adherent_photo, a.type as adherent_type
         FROM emprunts_bibliotheque e
         JOIN livres_physiques l ON e.livre_id = l.id
         JOIN adherents_bibliotheque a ON e.adherent_id = a.id
+        LEFT JOIN eleves el ON a.eleve_id = el.id
+        LEFT JOIN classes c ON el.classe_id = c.id
         WHERE e.school_id = ?
       `;
+      if (cycle === 'primaire') {
+        query += ` AND (LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle') ${getCycleClassSqlFilter('primaire', 'c').replace(/^ AND /, 'OR ')})`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND (LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique') ${getCycleClassSqlFilter('secondaire', 'c').replace(/^ AND /, 'OR ')})`;
+      }
       const params: any[] = [req.schoolId];
 
       if (annee_id && annee_id !== 'all') {
@@ -14666,17 +14850,25 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     try {
       ensureDefaultPhysicalLibrary(req.schoolId);
       const { date, statut, search } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let query = `
         SELECT c.*,
-               l.titre as livre_titre, l.auteur as livre_auteur, l.code_livre,
+               l.titre as livre_titre, l.auteur as livre_auteur, l.code_livre, l.cycle as livre_cycle,
                l.armoire_numero, l.casier_numero, l.position_casier, l.table_numero as livre_table, l.categorie as livre_categorie,
                a.numero_adherent, a.photo as adherent_photo, a.type as adherent_type
         FROM consultations_sur_place c
         JOIN livres_physiques l ON c.livre_id = l.id
         LEFT JOIN adherents_bibliotheque a ON c.adherent_id = a.id
+        LEFT JOIN eleves el ON COALESCE(c.eleve_id, a.eleve_id) = el.id
+        LEFT JOIN classes cl ON el.classe_id = cl.id
         WHERE c.school_id = ?
       `;
+      if (cycle === 'primaire') {
+        query += ` AND (LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle') ${getCycleClassSqlFilter('primaire', 'cl').replace(/^ AND /, 'OR ')})`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND (LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique') ${getCycleClassSqlFilter('secondaire', 'cl').replace(/^ AND /, 'OR ')})`;
+      }
       const params: any[] = [req.schoolId];
 
       if (date) {
@@ -15022,6 +15214,18 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   app.get("/api/bibliotheque-physique/stats", authenticateToken, (req: any, res) => {
     try {
       ensureDefaultPhysicalLibrary(req.schoolId);
+      const cycle = resolveRequestCycle(req);
+      const bookCycleSql = cycle === 'primaire'
+        ? " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')"
+        : cycle === 'secondaire'
+        ? " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')"
+        : "";
+      const bookJoinCycleSql = cycle === 'primaire'
+        ? " AND LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')"
+        : cycle === 'secondaire'
+        ? " AND LOWER(TRIM(COALESCE(l.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')"
+        : "";
+      const adherentCycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
       // Auto check overdue
       const todayStr = new Date().toISOString().split('T')[0];
@@ -15040,20 +15244,26 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           IFNULL(SUM(quantite_sur_place), 0) as exemplaires_sur_place,
           IFNULL(SUM(quantite_perdue_defectueuse), 0) as exemplaires_defectueux_perdus
         FROM livres_physiques
-        WHERE school_id = ?
+        WHERE school_id = ? ${bookCycleSql}
       `).get(req.schoolId) as any;
 
-      const adherentsCount = (db.prepare("SELECT COUNT(*) as count FROM adherents_bibliotheque WHERE school_id = ? AND statut = 'actif'").get(req.schoolId) as any)?.count || 0;
-      const activeLoans = (db.prepare("SELECT COUNT(*) as count FROM emprunts_bibliotheque WHERE school_id = ? AND statut = 'en_cours'").get(req.schoolId) as any)?.count || 0;
-      const overdueLoans = (db.prepare("SELECT COUNT(*) as count FROM emprunts_bibliotheque WHERE school_id = ? AND statut = 'en_retard'").get(req.schoolId) as any)?.count || 0;
-      const consultationsToday = (db.prepare("SELECT COUNT(*) as count FROM consultations_sur_place WHERE school_id = ? AND date_consultation = ?").get(req.schoolId, todayStr) as any)?.count || 0;
-      const activeConsultations = (db.prepare("SELECT COUNT(*) as count FROM consultations_sur_place WHERE school_id = ? AND statut = 'en_cours'").get(req.schoolId) as any)?.count || 0;
+      const adherentsCount = (db.prepare(`
+        SELECT COUNT(*) as count
+        FROM adherents_bibliotheque a
+        LEFT JOIN eleves el ON a.eleve_id = el.id
+        LEFT JOIN classes c ON el.classe_id = c.id
+        WHERE a.school_id = ? AND a.statut = 'actif' ${cycle !== 'all' ? `AND c.id IS NOT NULL ${adherentCycleFilter}` : ''}
+      `).get(req.schoolId) as any)?.count || 0;
+      const activeLoans = (db.prepare(`SELECT COUNT(*) as count FROM emprunts_bibliotheque e JOIN livres_physiques l ON e.livre_id = l.id WHERE e.school_id = ? AND e.statut = 'en_cours' ${bookJoinCycleSql}`).get(req.schoolId) as any)?.count || 0;
+      const overdueLoans = (db.prepare(`SELECT COUNT(*) as count FROM emprunts_bibliotheque e JOIN livres_physiques l ON e.livre_id = l.id WHERE e.school_id = ? AND e.statut = 'en_retard' ${bookJoinCycleSql}`).get(req.schoolId) as any)?.count || 0;
+      const consultationsToday = (db.prepare(`SELECT COUNT(*) as count FROM consultations_sur_place c JOIN livres_physiques l ON c.livre_id = l.id WHERE c.school_id = ? AND c.date_consultation = ? ${bookJoinCycleSql}`).get(req.schoolId, todayStr) as any)?.count || 0;
+      const activeConsultations = (db.prepare(`SELECT COUNT(*) as count FROM consultations_sur_place c JOIN livres_physiques l ON c.livre_id = l.id WHERE c.school_id = ? AND c.statut = 'en_cours' ${bookJoinCycleSql}`).get(req.schoolId) as any)?.count || 0;
 
       // Group by category
       const categoriesStats = db.prepare(`
         SELECT categorie, COUNT(*) as titres_count, SUM(quantite_totale) as exemplaires_count
         FROM livres_physiques
-        WHERE school_id = ?
+        WHERE school_id = ? ${bookCycleSql}
         GROUP BY categorie
       `).all(req.schoolId);
 
@@ -15061,7 +15271,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const etatsStats = db.prepare(`
         SELECT etat_general, COUNT(*) as titres_count, SUM(quantite_totale) as exemplaires_count
         FROM livres_physiques
-        WHERE school_id = ?
+        WHERE school_id = ? ${bookCycleSql}
         GROUP BY etat_general
       `).all(req.schoolId);
 
@@ -15069,7 +15279,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const armoiresStats = db.prepare(`
         SELECT armoire_numero, COUNT(*) as titres_count, SUM(quantite_totale) as exemplaires_count
         FROM livres_physiques
-        WHERE school_id = ? AND armoire_numero IS NOT NULL
+        WHERE school_id = ? AND armoire_numero IS NOT NULL ${bookCycleSql}
         GROUP BY armoire_numero
       `).all(req.schoolId);
 
@@ -15105,7 +15315,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
   // =========================================================================
   app.get("/api/bibliotheque", authenticateToken, (req: any, res) => {
     try {
-      const { cycle, categorie, format, search, annee_id } = req.query;
+      const { categorie, format, search, annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = "SELECT * FROM ressources_bibliotheque WHERE (school_id = ? OR school_id IS NULL)";
       const params: any[] = [req.schoolId];
 
@@ -15114,9 +15325,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         params.push(annee_id);
       }
 
-      if (cycle && cycle !== 'tous') {
-        query += " AND (cycle = ? OR cycle = 'tous')";
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')";
+      } else if (cycle === 'secondaire') {
+        query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')";
       }
       if (categorie && categorie !== 'toutes') {
         query += " AND categorie = ?";
@@ -15152,6 +15364,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (!titre) return res.status(400).json({ error: "Le titre est requis." });
 
       const anneeId = annee_id || req.anneeId || getActiveYearId(req.schoolId);
+      const headerCycle = resolveRequestCycle({ headers: req.headers, query: {} });
+      const resolvedResourceCycle = headerCycle !== 'all' ? headerCycle : (cycle || 'tous');
 
       const stmt = db.prepare(`
         INSERT INTO ressources_bibliotheque (
@@ -15168,7 +15382,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         editeur?.trim() || null,
         annee_publication || null,
         categorie || 'manuel_scolaire',
-        cycle || 'tous',
+        resolvedResourceCycle,
         niveau_classe || 'Tous niveaux',
         matiere_id || null,
         matiere_nom || null,
@@ -15476,7 +15690,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           yearId = getActiveYearId(schoolId) || 1;
         }
       }
-      const { cycle, classeId } = req.query;
+      const { classeId } = req.query;
+      const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
       let query = `
         SELECT 
@@ -16139,6 +16354,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       const targetDate = req.query.date ? String(req.query.date) : schoolNow.dateStr;
       const dayFr = req.query.date ? getDayFrForDate(targetDate, schoolNow.timezone) : schoolNow.dayFr;
+      const cycle = resolveRequestCycle(req);
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
       // Query all timetable slots for this day so every class and scheduled course appears
       const slots = db.prepare(`
@@ -16149,7 +16366,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         LEFT JOIN matieres m ON ed.matiere_id = m.id
         LEFT JOIN salles s ON ed.salle_id = s.id
         LEFT JOIN enseignants ens ON ed.enseignant_id = ens.id
-        WHERE ed.jour = ? AND (ed.school_id = ? OR ed.school_id IS NULL)
+        WHERE ed.jour = ? AND (ed.school_id = ? OR ed.school_id IS NULL) ${cycle !== 'all' ? `AND c.id IS NOT NULL ${classCycleFilter}` : ''}
         ORDER BY c.nom ASC, ed.heure_debut ASC
       `).all(dayFr, schoolId) as any[];
 
@@ -18670,6 +18887,8 @@ function executeYearTransition(
   app.get("/api/eleves/by-year/:yearId", authenticateToken, (req: any, res) => {
     const { yearId } = req.params;
     const { classe_id } = req.query;
+    const cycle = resolveRequestCycle(req);
+    const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
     
     const currentYearRecord = db.prepare("SELECT date_debut FROM annees_scolaires WHERE id = ?").get(yearId) as any;
     const currentDateDebut = currentYearRecord ? currentYearRecord.date_debut : '1970-01-01';
@@ -18677,7 +18896,9 @@ function executeYearTransition(
     let query = `
       SELECT 
         e.*, 
-        c.nom as classe_nom, 
+        c.nom as classe_nom,
+        c.niveau as classe_niveau,
+        c.cycle as classe_cycle,
         ea.classe_id as classe_id,
         ea.statut as statut_annee,
         (
@@ -18728,7 +18949,7 @@ function executeYearTransition(
       FROM eleves e 
       JOIN eleve_annees ea ON e.id = ea.eleve_id
       JOIN classes c ON ea.classe_id = c.id 
-      WHERE ea.annee_id = ? AND e.school_id = ?
+      WHERE ea.annee_id = ? AND e.school_id = ? ${cycleFilter}
     `;
     
     const params: any[] = [currentDateDebut, currentDateDebut, currentDateDebut, currentDateDebut, currentDateDebut, yearId, req.schoolId];
@@ -19018,7 +19239,8 @@ function executeYearTransition(
 
   // Historique des passages effectués
   app.get("/api/promotions/historique", authenticateToken, (req: any, res) => {
-    const { target_year_id, source_year_id, cycle, search } = req.query;
+    const { target_year_id, source_year_id, search } = req.query;
+    const cycle = resolveRequestCycle(req);
     const schoolId = req.schoolId || 1;
     const targetYId = target_year_id ? parseInt(target_year_id as string) : null;
 
@@ -19077,12 +19299,7 @@ function executeYearTransition(
       }
 
       if (cycle && cycle !== 'all') {
-        const cycleLower = (cycle as string).toLowerCase();
-        if (cycleLower === 'primaire' || cycleLower === 'maternelle') {
-          query += ` AND (c_dest.cycle IN ('primaire', 'maternelle', 'primaire_maternelle') OR c_dest.cycle IS NULL)`;
-        } else if (cycleLower === 'secondaire') {
-          query += ` AND c_dest.cycle = 'secondaire'`;
-        }
+        query += getCycleClassSqlFilter(cycle, 'c_dest');
       }
 
       if (search) {
@@ -19102,7 +19319,8 @@ function executeYearTransition(
   });
 
   app.get("/api/promotions/automatique/preview", authenticateToken, (req: any, res) => {
-    const { source_year_id, target_year_id, cycle, source_classe_id } = req.query;
+    const { source_year_id, target_year_id, source_classe_id } = req.query;
+    const cycle = resolveRequestCycle(req);
     if (!source_year_id || !target_year_id) {
       return res.status(400).json({ error: "Données manquantes" });
     }
@@ -19112,7 +19330,7 @@ function executeYearTransition(
       return res.status(400).json({ error: "Passage bloqué : L'année source et l'année destination ne peuvent pas être identiques." });
     }
 
-    const cycleFilter = getCycleClassSqlFilter(cycle as string | undefined, 'c');
+    const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
     const classFilter = source_classe_id ? `AND c.id = ${parseInt(source_classe_id as string)}` : '';
     
     const sourceClasses = db.prepare(`SELECT * FROM classes c WHERE annee_id = ? AND school_id = ? ${cycleFilter} ${classFilter}`).all(source_year_id, req.schoolId);
@@ -19315,14 +19533,17 @@ function executeYearTransition(
 
   // Enseignants
   app.get("/api/enseignants", authenticateToken, (req: any, res) => {
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
+    const classJoinCycleFilter = getCycleClassSqlFilter(cycle, 'c');
+    const titulaireCycleFilter = getCycleClassSqlFilter(cycle, 'c_tit');
+    const teacherCycleSql = getCycleTeacherSqlFilter(cycle, 'e');
     let query = `
       SELECT e.*, 
              GROUP_CONCAT(DISTINCT COALESCE(p.nom, m.nom)) as matieres_noms, 
              GROUP_CONCAT(DISTINCT m.id) as matieres_ids,
              GROUP_CONCAT(DISTINCT cl.nom) as classes_noms,
              COUNT(DISTINCT cl.id) as count_classes,
-             (SELECT GROUP_CONCAT(DISTINCT c_tit.nom) FROM classes c_tit WHERE c_tit.enseignant_id = e.id AND c_tit.school_id = e.school_id) as classe_titulaire_nom,
+             (SELECT GROUP_CONCAT(DISTINCT c_tit.nom) FROM classes c_tit WHERE c_tit.enseignant_id = e.id AND c_tit.school_id = e.school_id ${titulaireCycleFilter}) as classe_titulaire_nom,
              u.id as user_id,
              u.email as user_email,
              u.identifiant as user_identifiant,
@@ -19337,57 +19558,13 @@ function executeYearTransition(
       LEFT JOIN matieres m ON em.matiere_id = m.id
       LEFT JOIN matieres p ON m.parent_id = p.id
       LEFT JOIN (
-        SELECT id, nom, enseignant_id, school_id FROM classes WHERE school_id = ?
+        SELECT c.id, c.nom, c.enseignant_id, c.school_id FROM classes c WHERE c.school_id = ? ${classJoinCycleFilter}
         UNION
-        SELECT c.id, c.nom, cm.enseignant_id, cm.school_id FROM classe_matieres cm JOIN classes c ON cm.classe_id = c.id WHERE cm.school_id = ?
+        SELECT c.id, c.nom, cm.enseignant_id, cm.school_id FROM classe_matieres cm JOIN classes c ON cm.classe_id = c.id WHERE cm.school_id = ? ${classJoinCycleFilter}
       ) cl ON cl.enseignant_id = e.id AND cl.school_id = e.school_id
-      WHERE e.school_id = ?
+      WHERE e.school_id = ? ${teacherCycleSql}
     `;
     const params: any[] = [req.schoolId, req.schoolId, req.schoolId];
-
-    if (cycle === 'primaire') {
-      query += ` AND (
-        LOWER(COALESCE(e.cycle, '')) IN ('primaire', 'maternelle')
-        OR EXISTS (
-          SELECT 1 FROM classes c_chk 
-          WHERE (c_chk.enseignant_id = e.id OR c_chk.prof_principal_id = e.id)
-          AND c_chk.school_id = e.school_id
-          AND (
-            LOWER(c_chk.niveau) IN ('primaire', 'maternelle', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil')
-            OR LOWER(c_chk.niveau) LIKE '%primaire%'
-            OR LOWER(c_chk.niveau) LIKE '%maternelle%'
-            OR LOWER(c_chk.nom) LIKE '%ci%'
-            OR LOWER(c_chk.nom) LIKE '%cp%'
-            OR LOWER(c_chk.nom) LIKE '%ce1%'
-            OR LOWER(c_chk.nom) LIKE '%ce2%'
-            OR LOWER(c_chk.nom) LIKE '%cm1%'
-            OR LOWER(c_chk.nom) LIKE '%cm2%'
-            OR LOWER(c_chk.nom) LIKE '%maternelle%'
-          )
-        )
-      )`;
-    } else if (cycle === 'secondaire') {
-      query += ` AND (
-        LOWER(COALESCE(e.cycle, 'secondaire')) NOT IN ('primaire', 'maternelle')
-        AND NOT EXISTS (
-          SELECT 1 FROM classes c_chk 
-          WHERE (c_chk.enseignant_id = e.id OR c_chk.prof_principal_id = e.id)
-          AND c_chk.school_id = e.school_id
-          AND (
-            LOWER(c_chk.niveau) IN ('primaire', 'maternelle', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil')
-            OR LOWER(c_chk.niveau) LIKE '%primaire%'
-            OR LOWER(c_chk.niveau) LIKE '%maternelle%'
-            OR LOWER(c_chk.nom) LIKE '%ci%'
-            OR LOWER(c_chk.nom) LIKE '%cp%'
-            OR LOWER(c_chk.nom) LIKE '%ce1%'
-            OR LOWER(c_chk.nom) LIKE '%ce2%'
-            OR LOWER(c_chk.nom) LIKE '%cm1%'
-            OR LOWER(c_chk.nom) LIKE '%cm2%'
-            OR LOWER(c_chk.nom) LIKE '%maternelle%'
-          )
-        )
-      )`;
-    }
 
     query += ` GROUP BY e.id ORDER BY e.nom, e.prenom`;
 
@@ -21124,7 +21301,8 @@ function executeYearTransition(
   // Teacher monthly payments
   app.get("/api/enseignant-paiements-mensuels", authenticateToken, (req: any, res) => {
     try {
-      const { annee_id, mois, cycle } = req.query;
+      const { annee_id, mois } = req.query;
+      const cycle = resolveRequestCycle(req);
       const yearId = annee_id || req.anneeId;
       let query = `
         SELECT p.*, e.nom, e.prenom, e.matricule, e.cycle as enseignant_cycle, e.salaire_fixe, e.taux_horaire
@@ -21141,9 +21319,8 @@ function executeYearTransition(
         query += ` AND p.mois = ?`;
         params.push(mois);
       }
-      if (cycle && cycle !== 'all') {
-        query += ` AND (p.type_cycle = ? OR e.cycle = ?)`;
-        params.push(cycle, cycle);
+      if (cycle !== 'all') {
+        query += getCycleTeacherSqlFilter(cycle, 'e');
       }
       query += ` ORDER BY e.nom, e.prenom, p.id DESC`;
       const list = db.prepare(query).all(...params);
@@ -21209,12 +21386,13 @@ function executeYearTransition(
   app.get("/api/enseignant-bilans-hebdo", authenticateToken, (req: any, res) => {
     try {
       const { annee_id, semaine_numero, enseignant_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       const yearId = annee_id || req.anneeId;
       let query = `
-        SELECT b.*, e.nom, e.prenom, e.matricule
+        SELECT b.*, e.nom, e.prenom, e.matricule, e.cycle as enseignant_cycle
         FROM enseignant_bilans_hebdo b
         JOIN enseignants e ON b.enseignant_id = e.id
-        WHERE b.school_id = ?
+        WHERE b.school_id = ? ${getCycleTeacherSqlFilter(cycle, 'e')}
       `;
       const params: any[] = [req.schoolId];
       if (yearId) {
@@ -21299,7 +21477,8 @@ function executeYearTransition(
   // Dépenses (Expenses Management)
   app.get("/api/depenses", authenticateToken, (req: any, res) => {
     try {
-      const { annee_id, cycle, categorie, startDate, endDate, statut, search } = req.query;
+      const { annee_id, categorie, startDate, endDate, statut, search } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = `SELECT * FROM depenses WHERE school_id = ?`;
       const params: any[] = [req.schoolId];
 
@@ -21307,9 +21486,10 @@ function executeYearTransition(
         query += ` AND annee_id = ?`;
         params.push(annee_id);
       }
-      if (cycle && cycle !== 'all') {
-        query += ` AND (cycle = ? OR cycle = 'all')`;
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        query += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
       if (categorie && categorie !== 'ALL') {
         query += ` AND categorie = ?`;
@@ -21412,7 +21592,8 @@ function executeYearTransition(
   // Autres Recettes (Non-tuition Inflows)
   app.get("/api/autres-recettes", authenticateToken, (req: any, res) => {
     try {
-      const { annee_id, cycle, categorie, startDate, endDate, statut, search } = req.query;
+      const { annee_id, categorie, startDate, endDate, statut, search } = req.query;
+      const cycle = resolveRequestCycle(req);
       let query = `SELECT * FROM autres_recettes WHERE school_id = ?`;
       const params: any[] = [req.schoolId];
 
@@ -21420,9 +21601,10 @@ function executeYearTransition(
         query += ` AND annee_id = ?`;
         params.push(annee_id);
       }
-      if (cycle && cycle !== 'all') {
-        query += ` AND (cycle = ? OR cycle = 'all')`;
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        query += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
       if (categorie && categorie !== 'ALL') {
         query += ` AND categorie = ?`;
@@ -21524,7 +21706,10 @@ function executeYearTransition(
   app.get("/api/finances/overview", authenticateToken, (req: any, res) => {
     try {
       const schoolId = req.schoolId;
-      const { annee_id, cycle, startDate, endDate } = req.query;
+      const { annee_id, startDate, endDate } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
+      const teacherCycleFilter = getCycleTeacherSqlFilter(cycle, 'e');
       const yearId = annee_id || getActiveYearId(schoolId);
 
       // 1. Encaissements de scolarité
@@ -21532,7 +21717,8 @@ function executeYearTransition(
         SELECT p.*, c.cycle as classe_cycle, c.nom as classe_nom
         FROM paiements p
         JOIN eleves e ON p.eleve_id = e.id
-        LEFT JOIN classes c ON e.classe_id = c.id
+        LEFT JOIN eleve_annees ea ON (p.eleve_id = ea.eleve_id AND ea.annee_id = p.annee_id)
+        LEFT JOIN classes c ON COALESCE(NULLIF(ea.classe_id, 0), NULLIF(e.classe_id, 0)) = c.id
         WHERE p.school_id = ?
       `;
       const scolParams: any[] = [schoolId];
@@ -21540,9 +21726,8 @@ function executeYearTransition(
         scolQuery += ` AND p.annee_id = ?`;
         scolParams.push(yearId);
       }
-      if (cycle && cycle !== 'all') {
-        scolQuery += ` AND c.cycle = ?`;
-        scolParams.push(cycle);
+      if (cycle !== 'all') {
+        scolQuery += ` AND c.id IS NOT NULL ${classCycleFilter}`;
       }
       if (startDate) {
         scolQuery += ` AND p.date_paiement >= ?`;
@@ -21572,9 +21757,10 @@ function executeYearTransition(
         autresRecQuery += ` AND annee_id = ?`;
         autresRecParams.push(yearId);
       }
-      if (cycle && cycle !== 'all') {
-        autresRecQuery += ` AND (cycle = ? OR cycle = 'all')`;
-        autresRecParams.push(cycle);
+      if (cycle === 'primaire') {
+        autresRecQuery += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        autresRecQuery += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
       if (startDate) {
         autresRecQuery += ` AND date_recette >= ?`;
@@ -21603,16 +21789,12 @@ function executeYearTransition(
         SELECT p.*, e.cycle as enseignant_cycle
         FROM enseignant_paiements_mensuels p
         JOIN enseignants e ON p.enseignant_id = e.id
-        WHERE p.school_id = ?
+        WHERE p.school_id = ? ${teacherCycleFilter}
       `;
       const profParams: any[] = [schoolId];
       if (yearId) {
         profQuery += ` AND p.annee_id = ?`;
         profParams.push(yearId);
-      }
-      if (cycle && cycle !== 'all') {
-        profQuery += ` AND (p.type_cycle = ? OR e.cycle = ?)`;
-        profParams.push(cycle, cycle);
       }
       if (startDate) {
         profQuery += ` AND p.date_paiement >= ?`;
@@ -21628,28 +21810,31 @@ function executeYearTransition(
       const totalSalairesProfsDus = allProfPaiements.reduce((sum, p) => sum + (parseFloat(p.montant) || 0), 0);
       const resteAPayerProfs = Math.max(0, totalSalairesProfsDus - totalSalairesProfsPaye);
 
-      // 4. Salaires personnel administratif
-      let adminQuery = `
-        SELECT p.*
-        FROM personnel_paiements p
-        JOIN personnel_administratif pa ON p.personnel_id = pa.id
-        WHERE p.school_id = ?
-      `;
-      const adminParams: any[] = [schoolId];
-      if (yearId) {
-        adminQuery += ` AND p.annee_id = ?`;
-        adminParams.push(yearId);
-      }
-      if (startDate) {
-        adminQuery += ` AND p.date_paiement >= ?`;
-        adminParams.push(startDate);
-      }
-      if (endDate) {
-        adminQuery += ` AND p.date_paiement <= ?`;
-        adminParams.push(endDate);
-      }
+      // 4. Salaires personnel administratif (Espace Général uniquement)
+      let allAdminPaiements: any[] = [];
+      if (cycle === 'all') {
+        let adminQuery = `
+          SELECT p.*
+          FROM personnel_paiements p
+          JOIN personnel_administratif pa ON p.personnel_id = pa.id
+          WHERE p.school_id = ?
+        `;
+        const adminParams: any[] = [schoolId];
+        if (yearId) {
+          adminQuery += ` AND p.annee_id = ?`;
+          adminParams.push(yearId);
+        }
+        if (startDate) {
+          adminQuery += ` AND p.date_paiement >= ?`;
+          adminParams.push(startDate);
+        }
+        if (endDate) {
+          adminQuery += ` AND p.date_paiement <= ?`;
+          adminParams.push(endDate);
+        }
 
-      const allAdminPaiements = db.prepare(adminQuery).all(...adminParams) as any[];
+        allAdminPaiements = db.prepare(adminQuery).all(...adminParams) as any[];
+      }
       const totalSalairesAdminPaye = allAdminPaiements.reduce((sum, p) => sum + (parseFloat(p.montant_paye) || 0), 0);
       const totalSalairesAdminDus = allAdminPaiements.reduce((sum, p) => sum + (parseFloat(p.net_a_payer) || 0), 0);
       const resteAPayerAdmin = Math.max(0, totalSalairesAdminDus - totalSalairesAdminPaye);
@@ -21664,9 +21849,10 @@ function executeYearTransition(
         depQuery += ` AND annee_id = ?`;
         depParams.push(yearId);
       }
-      if (cycle && cycle !== 'all') {
-        depQuery += ` AND (cycle = ? OR cycle = 'all')`;
-        depParams.push(cycle);
+      if (cycle === 'primaire') {
+        depQuery += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        depQuery += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
       if (startDate) {
         depQuery += ` AND date_depense >= ?`;
@@ -21816,12 +22002,14 @@ function executeYearTransition(
     try {
       const schoolId = req.schoolId;
       const { annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
       const yearId = annee_id ? parseInt(annee_id as string, 10) : getActiveYearId(schoolId);
       if (!yearId) {
         return res.json({ classes: [], synthese: null });
       }
 
-      // Fetch all classes for the school and year
+      // Fetch all classes for the school and year matching cycle
       const classesRaw = db.prepare(`
         SELECT c.*,
           (SELECT COUNT(*) FROM eleve_annees ea 
@@ -21832,6 +22020,7 @@ function executeYearTransition(
         FROM classes c
         WHERE (c.school_id = :schoolId OR c.school_id IS NULL)
           AND (c.annee_id = :yearId OR c.annee_id IS NULL)
+          ${cycleFilter}
         ORDER BY 
           CASE 
             WHEN LOWER(COALESCE(c.cycle, '')) LIKE '%matern%' THEN 1 
@@ -22067,7 +22256,10 @@ function executeYearTransition(
   app.get("/api/finances/journal", authenticateToken, (req: any, res) => {
     try {
       const schoolId = req.schoolId;
-      const { annee_id, cycle, startDate, endDate, direction, source, search } = req.query;
+      const { annee_id, startDate, endDate, direction, source, search } = req.query;
+      const cycle = resolveRequestCycle(req);
+      const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
+      const teacherCycleFilter = getCycleTeacherSqlFilter(cycle, 'e');
       const yearId = annee_id || getActiveYearId(schoolId);
 
       const stream: any[] = [];
@@ -22079,7 +22271,8 @@ function executeYearTransition(
             SELECT p.*, e.nom as eleve_nom, e.prenom as eleve_prenom, e.matricule, c.nom as classe_nom, c.cycle as classe_cycle
             FROM paiements p
             JOIN eleves e ON p.eleve_id = e.id
-            LEFT JOIN classes c ON e.classe_id = c.id
+            LEFT JOIN eleve_annees ea ON (p.eleve_id = ea.eleve_id AND ea.annee_id = p.annee_id)
+            LEFT JOIN classes c ON COALESCE(NULLIF(ea.classe_id, 0), NULLIF(e.classe_id, 0)) = c.id
             WHERE p.school_id = ?
           `;
           const pms: any[] = [schoolId];
@@ -22087,9 +22280,8 @@ function executeYearTransition(
             q += ` AND p.annee_id = ?`;
             pms.push(yearId);
           }
-          if (cycle && cycle !== 'all') {
-            q += ` AND c.cycle = ?`;
-            pms.push(cycle);
+          if (cycle !== 'all') {
+            q += ` AND c.id IS NOT NULL ${classCycleFilter}`;
           }
           if (startDate) {
             q += ` AND p.date_paiement >= ?`;
@@ -22129,9 +22321,10 @@ function executeYearTransition(
             q += ` AND annee_id = ?`;
             pms.push(yearId);
           }
-          if (cycle && cycle !== 'all') {
-            q += ` AND (cycle = ? OR cycle = 'all')`;
-            pms.push(cycle);
+          if (cycle === 'primaire') {
+            q += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+          } else if (cycle === 'secondaire') {
+            q += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
           }
           if (startDate) {
             q += ` AND date_recette >= ?`;
@@ -22171,16 +22364,12 @@ function executeYearTransition(
             SELECT p.*, e.nom, e.prenom, e.matricule, e.cycle as prof_cycle
             FROM enseignant_paiements_mensuels p
             JOIN enseignants e ON p.enseignant_id = e.id
-            WHERE p.school_id = ? AND (p.montant_paye > 0 OR p.montant > 0)
+            WHERE p.school_id = ? AND (p.montant_paye > 0 OR p.montant > 0) ${teacherCycleFilter}
           `;
           const pms: any[] = [schoolId];
           if (yearId) {
             q += ` AND p.annee_id = ?`;
             pms.push(yearId);
-          }
-          if (cycle && cycle !== 'all') {
-            q += ` AND (p.type_cycle = ? OR e.cycle = ?)`;
-            pms.push(cycle, cycle);
           }
           if (startDate) {
             q += ` AND p.date_paiement >= ?`;
@@ -22215,8 +22404,8 @@ function executeYearTransition(
           });
         }
 
-        // 4. Outflows: Staff salaries
-        if (!source || source === 'ALL' || source === 'salaire_personnel') {
+        // 4. Outflows: Staff salaries (Espace Général uniquement)
+        if (cycle === 'all' && (!source || source === 'ALL' || source === 'salaire_personnel')) {
           let q = `
             SELECT p.*, pa.nom, pa.prenom, pa.poste
             FROM personnel_paiements p
@@ -22269,9 +22458,10 @@ function executeYearTransition(
             q += ` AND annee_id = ?`;
             pms.push(yearId);
           }
-          if (cycle && cycle !== 'all') {
-            q += ` AND (cycle = ? OR cycle = 'all')`;
-            pms.push(cycle);
+          if (cycle === 'primaire') {
+            q += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+          } else if (cycle === 'secondaire') {
+            q += ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
           }
           if (startDate) {
             q += ` AND date_depense >= ?`;
@@ -22501,7 +22691,7 @@ function executeYearTransition(
 
   app.get("/api/enseignants/par-matiere/:matiereId", authenticateToken, (req: any, res) => {
     const { matiereId } = req.params;
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
     const matiere = db.prepare("SELECT id, nom, parent_id FROM matieres WHERE id = ? AND school_id = ?").get(matiereId, req.schoolId) as any;
     const targetSubjectIds = [Number(matiereId)];
     if (matiere?.parent_id && !targetSubjectIds.includes(Number(matiere.parent_id))) {
@@ -22529,12 +22719,7 @@ function executeYearTransition(
       params = [req.schoolId];
     }
 
-    if (cycle === 'primaire') {
-      query += ` AND LOWER(COALESCE(e.cycle, '')) IN ('primaire', 'maternelle')`;
-    } else if (cycle === 'secondaire') {
-      query += ` AND LOWER(COALESCE(e.cycle, 'secondaire')) NOT IN ('primaire', 'maternelle')`;
-    }
-
+    query += getCycleTeacherSqlFilter(cycle, 'e');
     query += ` ORDER BY e.nom, e.prenom`;
 
     const enseignants = db.prepare(query).all(...params);
@@ -22543,13 +22728,16 @@ function executeYearTransition(
 
   // Matieres
   app.get("/api/matieres", authenticateToken, (req: any, res) => {
+    const cycle = resolveRequestCycle(req);
+    const subjectCycleFilter = getCycleSubjectSqlFilter(cycle, 'm');
+    const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
     res.json(db.prepare(`
       SELECT m.*, p.nom as parent_nom,
-        (SELECT COUNT(DISTINCT cm.classe_id) FROM classe_matieres cm WHERE cm.matiere_id = m.id AND (cm.school_id = m.school_id OR cm.school_id IS NULL)) as assigned_classes_count,
-        (SELECT GROUP_CONCAT(c.nom, ', ') FROM classe_matieres cm JOIN classes c ON cm.classe_id = c.id WHERE cm.matiere_id = m.id AND (cm.school_id = m.school_id OR cm.school_id IS NULL)) as assigned_classes_names
+        (SELECT COUNT(DISTINCT cm.classe_id) FROM classe_matieres cm JOIN classes c ON cm.classe_id = c.id WHERE cm.matiere_id = m.id AND (cm.school_id = m.school_id OR cm.school_id IS NULL) ${classCycleFilter}) as assigned_classes_count,
+        (SELECT GROUP_CONCAT(c.nom, ', ') FROM classe_matieres cm JOIN classes c ON cm.classe_id = c.id WHERE cm.matiere_id = m.id AND (cm.school_id = m.school_id OR cm.school_id IS NULL) ${classCycleFilter}) as assigned_classes_names
       FROM matieres m 
       LEFT JOIN matieres p ON m.parent_id = p.id 
-      WHERE m.school_id = ?
+      WHERE m.school_id = ? ${subjectCycleFilter}
       ORDER BY m.nom
     `).all(req.schoolId));
   });
@@ -22557,13 +22745,15 @@ function executeYearTransition(
   // Get classes assigned to a specific subject
   app.get("/api/matieres/:id/classes", authenticateToken, (req: any, res) => {
     const { id } = req.params;
+    const cycle = resolveRequestCycle(req);
+    const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
     const classes = db.prepare(`
       SELECT c.id, c.nom, c.niveau, c.cycle, cm.coefficient, cm.heures_hebdo, cm.enseignant_id,
              e.nom as enseignant_nom, e.prenom as enseignant_prenom
       FROM classe_matieres cm
       JOIN classes c ON cm.classe_id = c.id
       LEFT JOIN enseignants e ON cm.enseignant_id = e.id
-      WHERE cm.matiere_id = ? AND (cm.school_id = ? OR cm.school_id IS NULL)
+      WHERE cm.matiere_id = ? AND (cm.school_id = ? OR cm.school_id IS NULL) ${classCycleFilter}
       ORDER BY c.nom
     `).all(id, req.schoolId);
     res.json(classes);
@@ -22710,7 +22900,7 @@ function executeYearTransition(
   // Get standardized subject catalog with school status
   app.get("/api/matieres/catalog", authenticateToken, (req: any, res) => {
     try {
-      const requestedCycle = req.query.cycle as ('primaire' | 'secondaire' | 'all' | undefined) || 'all';
+      const requestedCycle = resolveRequestCycle(req) || 'all';
       const existingSubjects = db.prepare("SELECT id, nom, code, sigle, categorie, coefficient, cycle FROM matieres WHERE school_id = ?").all(req.schoolId) as any[];
       
       const targetCatalog = getCatalogByCycle(requestedCycle);
@@ -23123,7 +23313,7 @@ function executeYearTransition(
   app.get("/api/matieres/classes-overview", authenticateToken, (req: any, res) => {
     try {
       const yearId = req.query.annee_id ? parseInt(req.query.annee_id as string, 10) : req.anneeId;
-      const { cycle } = req.query;
+      const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
       const classes = db.prepare(`
@@ -23456,11 +23646,11 @@ function executeYearTransition(
     `).run(jour, heure_debut, heure_fin, matiere_id, targetTeacherId || null, salle_id || null, id, req.schoolId);
 
     if (targetTeacherId && matiere_id && existing.classe_id) {
-      const cm = db.prepare("SELECT id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(existing.classe_id, matiere_id, req.schoolId) as any;
+      const cm = db.prepare("SELECT classe_id, matiere_id, enseignant_id FROM classe_matieres WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").get(existing.classe_id, matiere_id, req.schoolId) as any;
       if (!cm) {
         db.prepare("INSERT INTO classe_matieres (classe_id, matiere_id, coefficient, heures_hebdo, enseignant_id, school_id) VALUES (?, ?, 1, 0, ?, ?)").run(existing.classe_id, matiere_id, targetTeacherId, req.schoolId);
       } else if (!cm.enseignant_id) {
-        db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE id = ?").run(targetTeacherId, cm.id);
+        db.prepare("UPDATE classe_matieres SET enseignant_id = ? WHERE classe_id = ? AND matiere_id = ? AND school_id = ?").run(targetTeacherId, existing.classe_id, matiere_id, req.schoolId);
       }
     }
 
@@ -23521,10 +23711,13 @@ function executeYearTransition(
   // Timetable & Grade Modification Requests
   app.get("/api/timetable-requests", authenticateToken, (req: any, res) => {
     const { annee_id } = req.query;
+    const cycle = resolveRequestCycle(req);
+    const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
+    const teacherCycleFilter = getCycleTeacherSqlFilter(cycle, 'e');
     let query = `
       SELECT tr.*, 
              e.nom, e.prenom, e.matricule, e.telephone,
-             c.nom as classe_nom,
+             c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle,
              m.nom as matiere_nom,
              u_proc.nom as processed_by_nom
       FROM timetable_requests tr
@@ -23534,6 +23727,9 @@ function executeYearTransition(
       LEFT JOIN utilisateurs u_proc ON tr.processed_by = u_proc.id
       WHERE tr.school_id = ?
     `;
+    if (cycle !== 'all') {
+      query += ` AND ((c.id IS NOT NULL ${classCycleFilter}) OR (c.id IS NULL ${teacherCycleFilter}))`;
+    }
     let params: any[] = [req.schoolId];
 
     if (annee_id && annee_id !== 'all') {
@@ -23698,9 +23894,10 @@ function executeYearTransition(
   // Document Requests
   app.get("/api/document-requests", authenticateToken, (req: any, res) => {
     const { annee_id } = req.query;
+    const cycle = resolveRequestCycle(req);
     let query = `
-      SELECT dr.*, u.nom as u_nom, u.role, u.email,
-             e.nom as e_nom, e.prenom as e_prenom,
+      SELECT dr.*, u.nom as u_nom, u.role, u.email, u.enseignant_id as requester_enseignant_id,
+             e.nom as e_nom, e.prenom as e_prenom, e.cycle as e_cycle,
              p.nom as p_nom, p.prenom as p_prenom,
              proc.nom as proc_nom
       FROM document_requests dr
@@ -23726,9 +23923,45 @@ function executeYearTransition(
     query += ` ORDER BY dr.created_at DESC`;
     
     const results = db.prepare(query).all(...params) as any[];
+
+    let filteredResults = results;
+    if (cycle !== 'all') {
+      const oppCycle = cycle === 'primaire' ? 'secondaire' : 'primaire';
+      const oppTeachers = db.prepare(`SELECT id FROM enseignants e WHERE e.school_id = ? ${getCycleTeacherSqlFilter(oppCycle, 'e')}`).all(req.schoolId) as any[];
+      const oppTeacherIds = new Set(oppTeachers.map(t => Number(t.id)));
+      const oppClasses = db.prepare(`SELECT nom FROM classes c WHERE c.school_id = ? ${getCycleClassSqlFilter(oppCycle, 'c')}`).all(req.schoolId) as any[];
+      const oppClassNames = new Set(oppClasses.map(c => String(c.nom || '').trim().toLowerCase()).filter(Boolean));
+      const curClasses = db.prepare(`SELECT nom FROM classes c WHERE c.school_id = ? ${getCycleClassSqlFilter(cycle, 'c')}`).all(req.schoolId) as any[];
+      const curClassNames = new Set(curClasses.map(c => String(c.nom || '').trim().toLowerCase()).filter(Boolean));
+
+      filteredResults = results.filter(r => {
+        if (r.requester_enseignant_id && oppTeacherIds.has(Number(r.requester_enseignant_id))) return false;
+        if (r.e_cycle && normalizeCycleScopeServer(r.e_cycle) === oppCycle) return false;
+        if (r.document_data) {
+          try {
+            const parsed = typeof r.document_data === 'string' ? JSON.parse(r.document_data) : r.document_data;
+            if (parsed && typeof parsed === 'object') {
+              if (parsed.cycle && normalizeCycleScopeServer(parsed.cycle) === oppCycle) return false;
+              if (parsed.enseignant_id && oppTeacherIds.has(Number(parsed.enseignant_id))) return false;
+              const clsName = String(parsed.classe || parsed.classe_nom || '').trim().toLowerCase();
+              if (clsName) {
+                if (oppClassNames.has(clsName)) return false;
+                if (!curClassNames.has(clsName)) {
+                  const isPrimName = /\b(maternelle|primaire|ci|cp|ce1|ce2|cm1|cm2|sil|ps|ms|gs|tps)\b/i.test(clsName);
+                  const isSecName = /\b(6[eè]me|5[eè]me|4[eè]me|3[eè]me|2nd|2nde|1[eè]re|tle|terminale|secondaire|coll[eè]ge|lyc[eé]e)\b/i.test(clsName);
+                  if (cycle === 'primaire' && isSecName && !isPrimName) return false;
+                  if (cycle === 'secondaire' && isPrimName && !isSecName) return false;
+                }
+              }
+            }
+          } catch {}
+        }
+        return true;
+      });
+    }
     
     // Map nom/prenom based on user role/join
-    const mapped = results.map(r => ({
+    const mapped = filteredResults.map(r => ({
       ...r,
       nom: r.e_nom || r.p_nom || r.u_nom || '',
       prenom: r.e_prenom || r.p_prenom || ''
@@ -23740,25 +23973,29 @@ function executeYearTransition(
   // Get potential beneficiaries (Teachers, Staff, Students) for document issuance
   app.get("/api/document-beneficiaries", authenticateToken, (req: any, res) => {
     try {
+      const cycle = resolveRequestCycle(req);
+      const teacherCycleSql = getCycleTeacherSqlFilter(cycle, 'e');
+      const classCycleSql = getCycleClassSqlFilter(cycle, 'c');
+
       const teachers = db.prepare(`
-        SELECT id, nom, prenom, matricule, 'enseignant' as type, telephone, email, statut
-        FROM enseignants 
-        WHERE school_id = ? 
-        ORDER BY nom ASC
+        SELECT e.id, e.nom, e.prenom, e.matricule, 'enseignant' as type, e.telephone, e.email, e.statut, e.cycle
+        FROM enseignants e
+        WHERE e.school_id = ? ${teacherCycleSql}
+        ORDER BY e.nom ASC
       `).all(req.schoolId);
 
-      const staff = db.prepare(`
+      const staff = cycle === 'all' ? db.prepare(`
         SELECT id, nom, prenom, matricule, 'personnel' as type, telephone, email, poste, COALESCE(date_embauche, '') as date_embauche
         FROM personnel_administratif 
         WHERE school_id = ? 
         ORDER BY nom ASC
-      `).all(req.schoolId);
+      `).all(req.schoolId) : [];
 
       const students = db.prepare(`
-        SELECT e.id, e.nom, e.prenom, e.matricule, 'eleve' as type, e.date_naissance, e.lieu_naissance, e.classe_id, e.nom_parent, e.tel_parent, e.email_parent, c.nom as classe_nom
+        SELECT e.id, e.nom, e.prenom, e.matricule, 'eleve' as type, e.date_naissance, e.lieu_naissance, e.classe_id, e.nom_parent, e.tel_parent, e.email_parent, c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle
         FROM eleves e
         LEFT JOIN classes c ON e.classe_id = c.id
-        WHERE e.school_id = ? AND (e.statut != 'abandon' OR e.statut IS NULL)
+        WHERE e.school_id = ? AND (e.statut != 'abandon' OR e.statut IS NULL) ${cycle !== 'all' ? `AND c.id IS NOT NULL ${classCycleSql}` : ''}
         ORDER BY e.nom ASC, e.prenom ASC
       `).all(req.schoolId);
 
@@ -28782,12 +29019,35 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         } catch {}
       }
 
+      const cycle = resolveRequestCycle(req);
       const notifications = db.prepare(`
         SELECT * FROM notifications 
         WHERE utilisateur_id = ? AND school_id = ?
         ORDER BY date_creation DESC
         LIMIT 50
-      `).all(req.user.id, req.schoolId);
+      `).all(req.user.id, req.schoolId) as any[];
+
+      if (cycle !== 'all') {
+        const filtered = notifications.filter((notif: any) => {
+          const explicit = normalizeCycleScopeServer(notif.cycle);
+          if (explicit !== 'all') return explicit === cycle;
+          const lien = String(notif.lien || '').toLowerCase();
+          if (lien) {
+            const hasPrim = lien.includes('primaire') || lien.includes('maternelle') || lien.includes('cycle=primaire');
+            const hasSec = lien.includes('secondaire') || lien.includes('cycle=secondaire') || lien.includes('collecte-enseignants');
+            if (hasPrim && !hasSec) return cycle === 'primaire';
+            if (hasSec && !hasPrim) return cycle === 'secondaire';
+          }
+          const text = `${notif.titre || ''} ${notif.message || ''}`.toLowerCase();
+          const textPrim = /\b(maternelle|primaire|maternelle\s*&\s*primaire|cp|ce1|ce2|cm1|cm2)\b/.test(text) && !text.includes('secondaire');
+          const textSec = /\b(secondaire|collège|college|lycée|lycee|6ème|6eme|5ème|5eme|4ème|4eme|3ème|3eme|2nde|1ère|terminale)\b/.test(text) && !text.includes('primaire') && !text.includes('maternelle');
+          if (textPrim) return cycle === 'primaire';
+          if (textSec) return cycle === 'secondaire';
+          return true;
+        });
+        return res.json(filtered);
+      }
+
       res.json(notifications);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -28943,7 +29203,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         return res.status(403).json({ error: "Accès non autorisé à la banque d'épreuves." });
       }
 
-      const { cycle, type_evaluation, filter, statut, search, annee_id } = req.query;
+      const { type_evaluation, filter, statut, search, annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
       const activeYearId = getActiveYearId(schoolId);
       const activeYearObj = activeYearId ? db.prepare("SELECT * FROM annees_scolaires WHERE id = ?").get(activeYearId) as any : null;
 
@@ -28956,6 +29217,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         FROM epreuves e
         LEFT JOIN utilisateurs u ON e.utilisateur_id = u.id
         LEFT JOIN annees_scolaires a ON e.annee_id = a.id
+        LEFT JOIN classes cl ON e.classe_id = cl.id
         WHERE (e.school_id = ? OR e.school_id IS NULL)
       `;
       const params: any[] = [schoolId];
@@ -28992,9 +29254,16 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         params.push(statut);
       }
 
-      if (cycle && cycle !== "all" && cycle !== "tous") {
-        query += ` AND (e.cycle = ? OR e.cycle IS NULL)`;
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        query += ` AND (
+          LOWER(TRIM(COALESCE(e.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')
+          OR (TRIM(COALESCE(e.cycle, '')) = '' AND cl.id IS NOT NULL ${getCycleClassSqlFilter('primaire', 'cl')})
+        )`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND (
+          LOWER(TRIM(COALESCE(e.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')
+          OR (TRIM(COALESCE(e.cycle, '')) = '' AND cl.id IS NOT NULL ${getCycleClassSqlFilter('secondaire', 'cl')})
+        )`;
       }
 
       if (type_evaluation && type_evaluation !== "all") {
@@ -29048,12 +29317,13 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         return res.status(403).json({ error: "Accès non autorisé aux statistiques d'épreuves." });
       }
 
-      const { cycle } = req.query;
+      const cycle = resolveRequestCycle(req);
       let cycleFilter = "";
       const params: any[] = [schoolId];
-      if (cycle && cycle !== "all" && cycle !== "tous") {
-        cycleFilter = ` AND (cycle = ? OR cycle IS NULL)`;
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        cycleFilter = ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        cycleFilter = ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
 
       // CRITICAL REQUIREMENT: Teachers ONLY see THEIR OWN statistics!
@@ -29473,7 +29743,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.get("/api/epreuves-composition", authenticateToken, isStaffMiddleware, (req: any, res) => {
     try {
       const schoolId = req.schoolId || 1;
-      const { cycle, trimestre, statut_tirage, session, search, annee_id } = req.query;
+      const { trimestre, statut_tirage, session, search, annee_id } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let query = `
         SELECT 
@@ -29501,9 +29772,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         params.push(annee_id);
       }
 
-      if (cycle && cycle !== "all" && cycle !== "tous") {
-        query += ` AND (rc.cycle = ? OR e.cycle = ?)`;
-        params.push(cycle, cycle);
+      if (cycle === 'primaire') {
+        query += ` AND LOWER(TRIM(COALESCE(NULLIF(rc.cycle, ''), e.cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        query += ` AND LOWER(TRIM(COALESCE(NULLIF(rc.cycle, ''), e.cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
 
       if (trimestre && trimestre !== "all") {
@@ -29542,13 +29814,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.get("/api/epreuves-composition/stats", authenticateToken, isStaffMiddleware, (req: any, res) => {
     try {
       const schoolId = req.schoolId || 1;
-      const { cycle } = req.query;
+      const cycle = resolveRequestCycle(req);
 
       let cycleFilter = "";
       const params: any[] = [schoolId];
-      if (cycle && cycle !== "all" && cycle !== "tous") {
-        cycleFilter = ` AND (cycle = ? OR cycle IS NULL)`;
-        params.push(cycle);
+      if (cycle === 'primaire') {
+        cycleFilter = ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')`;
+      } else if (cycle === 'secondaire') {
+        cycleFilter = ` AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')`;
       }
 
       const rows = db.prepare(`
@@ -33091,13 +33364,19 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     const yearId = req.anneeId;
     const { annee_id: filterAnneeId } = req.query;
     const targetYearId = filterAnneeId && filterAnneeId !== 'all' ? filterAnneeId : yearId;
+    const cycle = resolveRequestCycle(req);
     
     let manualAlertesQuery = "SELECT *, 'manual' as type FROM alertes WHERE school_id = ?";
-    const manualParams = [req.schoolId];
+    const manualParams: any[] = [req.schoolId];
     
     if (filterAnneeId && filterAnneeId !== 'all') {
       manualAlertesQuery += " AND annee_id = ?";
       manualParams.push(Number(filterAnneeId));
+    }
+
+    if (cycle !== 'all') {
+      manualAlertesQuery += " AND (LOWER(TRIM(COALESCE(cycle, 'all'))) IN ('', 'all', 'tous') OR LOWER(TRIM(cycle)) = ?)";
+      manualParams.push(cycle);
     }
     
     manualAlertesQuery += " ORDER BY date_alerte DESC";
@@ -33156,12 +33435,13 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }));
 
     // Evaluations (Devoirs table)
+    const classCycleFilter = getCycleClassSqlFilter(cycle, 'c');
     const upcomingDevoirs = db.prepare(`
       SELECT d.*, m.nom as matiere_nom, c.nom as classe_nom 
       FROM devoirs d
       JOIN matieres m ON d.matiere_id = m.id
       JOIN classes c ON d.classe_id = c.id
-      WHERE d.date_echeance >= ? AND d.date_echeance <= ? AND d.school_id = ?
+      WHERE d.date_echeance >= ? AND d.date_echeance <= ? AND d.school_id = ? ${classCycleFilter}
       ORDER BY d.date_echeance ASC
     `).all(todayStr, futureLimitStr, req.schoolId);
 
@@ -33205,10 +33485,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   });
 
   app.post("/api/alertes", authenticateToken, (req: any, res) => {
-    const { titre, description, importance } = req.body;
+    const { titre, description, importance, cycle } = req.body;
     const anneeId = req.anneeId || getActiveYearId(req.schoolId);
-    const info = db.prepare("INSERT INTO alertes (titre, description, importance, school_id, annee_id) VALUES (?, ?, ?, ?, ?)")
-      .run(titre, description, importance, req.schoolId, anneeId);
+    const explicitCycle = normalizeCycleScopeServer(cycle);
+    const resolvedCycle = explicitCycle !== 'all' ? explicitCycle : resolveRequestCycle(req);
+    const info = db.prepare("INSERT INTO alertes (titre, description, importance, school_id, annee_id, cycle) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(titre, description, importance, req.schoolId, anneeId, resolvedCycle);
     
     broadcastNotification(['all'], "Nouvelle Alerte : " + titre, description || 'Veuillez consulter les alertes pour plus de détails.', importance === 'high' ? 'warning' : 'info', '/alertes', req.schoolId);
     
@@ -33244,7 +33526,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   // Payment Summary per Class
   app.get("/api/stats/paiements-par-classe", authenticateToken, (req: any, res) => {
     const yearId = req.anneeId;
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
     const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
     const stats = db.prepare(`
       SELECT 
@@ -33723,19 +34005,19 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   // Paiements
   app.get("/api/paiements", authenticateToken, (req: any, res) => {
     const yearId = req.anneeId;
-    const { cycle } = req.query;
+    const cycle = resolveRequestCycle(req);
     const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
     res.json(db.prepare(`
       SELECT p.*, e.nom, e.prenom, e.matricule as eleve_matricule, 
              COALESCE(ea.arrieres_scolarite, e.arrieres_scolarite, 0) as eleve_arrieres,
-             c.nom as classe_nom, c.niveau as classe_niveau, c.id as classe_id,
+             c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle, c.id as classe_id,
              adh.numero_adherent
       FROM paiements p 
       LEFT JOIN eleves e ON p.eleve_id = e.id 
       LEFT JOIN eleve_annees ea ON (ea.eleve_id = e.id AND ea.annee_id = p.annee_id)
-      LEFT JOIN classes c ON (COALESCE(ea.classe_id, e.classe_id) = c.id)
+      LEFT JOIN classes c ON (COALESCE(NULLIF(ea.classe_id, 0), NULLIF(e.classe_id, 0)) = c.id)
       LEFT JOIN adherents_bibliotheque adh ON (adh.eleve_id = e.id AND adh.school_id = p.school_id)
-      WHERE p.annee_id = ? AND p.school_id = ? ${cycleFilter}
+      WHERE p.annee_id = ? AND p.school_id = ? ${cycle !== 'all' ? `AND c.id IS NOT NULL ${cycleFilter}` : ''}
       ORDER BY p.date_paiement DESC, p.id DESC
     `).all(yearId, req.schoolId));
   });
@@ -33744,8 +34026,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   app.get("/api/stats/arrieres-anterieurs", authenticateToken, (req: any, res) => {
     const schoolId = req.schoolId || 1;
     const yearId = req.anneeId || getActiveYearId(schoolId);
-    const { cycle } = req.query;
-    const cycleFilter = getCycleClassSqlFilter(cycle as string | undefined, 'c');
+    const cycle = resolveRequestCycle(req);
+    const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
 
     try {
       const rows = db.prepare(`
@@ -34396,12 +34678,13 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     app.get("/api/examen/sessions", authenticateToken, (req: any, res) => {
       try {
         const schoolId = req.schoolId || 1;
-        const { cycle } = req.query;
+        const cycle = resolveRequestCycle(req);
         let query = "SELECT * FROM examen_sessions WHERE school_id = ?";
-        const params = [schoolId];
-        if (cycle) {
-          query += " AND cycle = ?";
-          params.push(cycle);
+        const params: any[] = [schoolId];
+        if (cycle === 'primaire') {
+          query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('primaire', 'maternelle', 'primaire_maternelle')";
+        } else if (cycle === 'secondaire') {
+          query += " AND LOWER(TRIM(COALESCE(cycle, ''))) IN ('secondaire', 'college', 'collège', 'lycee', 'lycée', 'technique')";
         }
         query += " ORDER BY created_at DESC";
         const sessions = db.prepare(query).all(...params);

@@ -18,12 +18,14 @@ import { isPrimarySubject } from '../utils/subjectCatalog';
 import { DuplicateVerificationModal } from '../components/DuplicateVerificationModal';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { toast } from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleTeacher, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
 
 interface TeachersProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export default function Teachers({ cycle = 'all' }: TeachersProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const confirm = useConfirm();
   const [enseignants, setEnseignants] = React.useState<any[]>([]);
   const [users, setUsers] = React.useState<any[]>([]);
@@ -108,7 +110,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
   });
 
   const getTeacherTitle = (prof: any) => {
-    const isPrimaire = cycle === 'primaire' || prof.cycle === 'primaire' || prof.cycle === 'maternelle';
+    const isPrimaire = effectiveCycle === 'primaire' || prof.cycle === 'primaire' || prof.cycle === 'maternelle';
     const isFemme = prof.sexe === 'F';
     if (isPrimaire) {
       return isFemme ? 'Maîtresse' : 'Maître';
@@ -130,18 +132,18 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
     return age > 0 ? age : null;
   };
 
-  const fetchEnseignants = () => {
-    apiFetch('/api/enseignants')
+  const fetchEnseignants = React.useCallback(() => {
+    apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setEnseignants(data);
+          setEnseignants(data.filter((t: any) => matchesCycleTeacher(t, effectiveCycle)));
         } else {
           setEnseignants([]);
         }
       })
       .catch(() => setEnseignants([]));
-  };
+  }, [effectiveCycle]);
 
   const fetchUsers = () => {
     apiFetch('/api/users')
@@ -156,27 +158,28 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
       .catch(() => setUsers([]));
   };
 
-  const fetchMatieres = () => {
-    apiFetch('/api/matieres')
+  const fetchMatieres = React.useCallback(() => {
+    apiFetch(withCycleQuery('/api/matieres', effectiveCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setMatieres(data);
+          setMatieres(data.filter((m: any) => matchesCycleSubject(m, effectiveCycle)));
         } else {
           setMatieres([]);
         }
       })
       .catch(() => setMatieres([]));
-  };
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
+    setFilterMatiere('');
     fetchEnseignants();
     fetchUsers();
     fetchMatieres();
     apiFetch('/api/ecole').then(r => r.json()).then(data => {
       if (data && !data.error) setSchoolInfo(data);
     }).catch(() => {});
-  }, []);
+  }, [fetchEnseignants, fetchMatieres, effectiveCycle]);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const schoolCode = schoolInfo?.code_ecole || (schoolInfo?.id ? `SCH-${String(schoolInfo.id).padStart(4, '0')}` : 'SCH-0001');
@@ -439,7 +442,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
 
   const handleSubmit = (e?: React.FormEvent, force = false) => {
     if (e) e.preventDefault();
-    const isPrimaryCycle = cycle === 'primaire';
+    const isPrimaryCycle = effectiveCycle === 'primaire';
 
     if (!isPrimaryCycle) {
       const selectedIds = Array.isArray(formData.matieres_ids) ? formData.matieres_ids : [];
@@ -471,7 +474,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
       matieres_ids: finalMatieresIds,
       matiere_principale_id: finalMainId,
       matiere_id: finalMainId || (finalMatieresIds[0] || ''),
-      cycle: cycle === 'primaire' ? 'primaire' : 'secondaire',
+      cycle: effectiveCycle === 'primaire' ? 'primaire' : 'secondaire',
       force
     };
 
@@ -619,27 +622,17 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
 
   const mainMatieres = React.useMemo(() => {
     const list = (Array.isArray(matieres) ? matieres : []).filter((m: any) => !m.parent_id);
-    if (cycle === 'secondaire') {
+    if (effectiveCycle === 'secondaire') {
       return list.filter((m: any) => !isPrimarySubject(m));
     }
-    if (cycle === 'primaire') {
+    if (effectiveCycle === 'primaire') {
       return list.filter((m: any) => isPrimarySubject(m));
     }
     return list;
-  }, [matieres, cycle]);
+  }, [matieres, effectiveCycle]);
 
   const filteredEnseignants = enseignants.filter((prof: any) => {
-    const profCycle = (prof.cycle || '').toLowerCase();
-    const classStr = `${prof.classes_noms || ''} ${prof.classe_titulaire_nom || ''}`.toLowerCase();
-    const primaryKeywords = ['ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'maternelle', 'sil', 'm1', 'm2', 'petite section', 'moyenne section', 'grande section'];
-    const hasPrimaryClass = primaryKeywords.some(k => classStr.includes(k));
-    const isPri = profCycle === 'primaire' || profCycle === 'maternelle' || hasPrimaryClass;
-
-    if (cycle === 'primaire') {
-      if (!isPri) return false;
-    } else if (cycle === 'secondaire') {
-      if (isPri) return false;
-    }
+    if (!matchesCycleTeacher(prof, effectiveCycle)) return false;
 
     const matchesSearch = ((prof.nom || '') + ' ' + (prof.prenom || '')).toLowerCase().includes(searchQuery.toLowerCase()) ||
                          (prof.matricule || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -648,7 +641,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
                          (prof.email || '').toLowerCase().includes(searchQuery.toLowerCase());
     
     // Pas de tri par matière pour le primaire et la maternelle
-    if (cycle === 'primaire') {
+    if (effectiveCycle === 'primaire') {
       return matchesSearch;
     }
 
@@ -676,10 +669,10 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            {cycle === 'primaire' ? 'Maîtres & Maîtresses (Primaire & Maternelle)' : cycle === 'secondaire' ? 'Enseignants (Secondaire)' : 'Gestion des Enseignants'}
+            {effectiveCycle === 'primaire' ? 'Maîtres & Maîtresses (Primaire & Maternelle)' : effectiveCycle === 'secondaire' ? 'Enseignants (Secondaire)' : 'Gestion des Enseignants'}
           </h1>
           <p className="text-slate-500">
-            {cycle === 'primaire' ? 'Gérez les enseignants titulaires des classes du primaire et de la maternelle.' : 'Gérez le corps professoral et leurs affectations.'}
+            {effectiveCycle === 'primaire' ? 'Gérez les enseignants titulaires des classes du primaire et de la maternelle.' : 'Gérez le corps professoral et leurs affectations.'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -762,7 +755,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
                 className="bg-primary-600 text-white px-4 py-2 rounded-xl font-medium flex items-center justify-center gap-2 hover:bg-primary-700 transition-colors"
               >
                 <Plus size={20} />
-                {cycle === 'primaire' ? 'Nouveau Maître/Maîtresse' : 'Ajouter un enseignant'}
+                {effectiveCycle === 'primaire' ? 'Nouveau Maître/Maîtresse' : 'Ajouter un enseignant'}
               </button>
             </>
           )}
@@ -775,13 +768,13 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
             <input 
               type="text" 
-              placeholder={cycle === 'primaire' ? "Rechercher un maître/maîtresse (nom, matricule, classe, email...)" : "Rechercher un enseignant (nom, matricule, matière, email...)"}
+              placeholder={effectiveCycle === 'primaire' ? "Rechercher un maître/maîtresse (nom, matricule, classe, email...)" : "Rechercher un enseignant (nom, matricule, matière, email...)"}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-primary-500 transition-all"
             />
           </div>
-          {cycle !== 'primaire' && (
+          {effectiveCycle !== 'primaire' && (
             <div className="flex items-center gap-2">
               <BookOpen size={18} className="text-slate-400" />
               <select 
@@ -1589,16 +1582,16 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium text-slate-700">
-                    {cycle === 'primaire' ? 'Matière / Spécialité (Optionnel)' : 'Matières enseignées (Max 3 matières)'}
+                    {effectiveCycle === 'primaire' ? 'Matière / Spécialité (Optionnel)' : 'Matières enseignées (Max 3 matières)'}
                   </label>
-                  {cycle !== 'primaire' && (
+                  {effectiveCycle !== 'primaire' && (
                     <span className="text-xs font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded-full">
                       {(formData.matieres_ids || []).length}/3 matière(s)
                     </span>
                   )}
                 </div>
 
-                {cycle === 'primaire' ? (
+                {effectiveCycle === 'primaire' ? (
                   <select 
                     value={formData.matiere_id}
                     onChange={e => setFormData({ ...formData, matiere_id: e.target.value, matieres_ids: e.target.value ? [Number(e.target.value)] : [] })}
@@ -2356,7 +2349,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
           }}
           selectedTeachers={selectedTeachers}
           allTeachers={enseignants}
-          cycleFilter={cycle}
+          cycleFilter={effectiveCycle}
         />
       )}
     </div>

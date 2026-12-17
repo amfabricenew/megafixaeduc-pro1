@@ -46,12 +46,14 @@ import {
 } from '../utils/subjectCatalog';
 import { Matiere } from '../types';
 import AssignSubjectsToClassesModal from '../components/AssignSubjectsToClassesModal';
+import { useEffectiveCycle, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
 
 interface SubjectsProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export default function Subjects({ cycle = 'all' }: SubjectsProps) {
+  const routeCycle = useEffectiveCycle(cycle);
   const confirm = useConfirm();
   const user = JSON.parse(localStorage.getItem('user') || '{}');
   const pathPermission = user.permissions?.find((p: any) => (typeof p === 'string' ? p === '/matieres' : p.path === '/matieres'));
@@ -62,13 +64,18 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
   const [searchTerm, setSearchTerm] = React.useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = React.useState<string>('all');
   
-  // Tab for cycle selection when cycle is 'all'
+  // Tab for cycle selection when routeCycle is 'all'
   const [activeCycleTab, setActiveCycleTab] = React.useState<'all' | 'secondaire' | 'primaire'>(
-    cycle === 'primaire' ? 'primaire' : (cycle === 'secondaire' ? 'secondaire' : 'secondaire')
+    routeCycle === 'primaire' ? 'primaire' : (routeCycle === 'secondaire' ? 'secondaire' : 'secondaire')
   );
 
+  React.useEffect(() => {
+    if (routeCycle === 'primaire') setActiveCycleTab('primaire');
+    else if (routeCycle === 'secondaire') setActiveCycleTab('secondaire');
+  }, [routeCycle]);
+
   // Effective current cycle context
-  const effectiveCycle = cycle !== 'all' ? cycle : activeCycleTab;
+  const effectiveCycle = routeCycle !== 'all' ? routeCycle : activeCycleTab;
 
   // Modal State
   const [showAddModal, setShowAddModal] = React.useState(false);
@@ -117,23 +124,24 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
   const [duplicateWarning, setDuplicateWarning] = React.useState<DuplicateCheckResult | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
-  const fetchMatieres = () => {
+  const fetchMatieres = React.useCallback(() => {
     setLoading(true);
-    apiFetch('/api/matieres')
+    apiFetch(withCycleQuery('/api/matieres', routeCycle))
       .then(res => res.json())
       .then(data => {
-        setMatieres(Array.isArray(data) ? data : []);
+        const list = Array.isArray(data) ? data.filter((m: any) => matchesCycleSubject(m, routeCycle)) : [];
+        setMatieres(list);
         setLoading(false);
       })
       .catch(() => {
         setMatieres([]);
         setLoading(false);
       });
-  };
+  }, [routeCycle]);
 
   React.useEffect(() => {
     fetchMatieres();
-  }, []);
+  }, [fetchMatieres]);
 
   // Update catalogCategoryTab when effective cycle changes
   React.useEffect(() => {
@@ -552,9 +560,9 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-                  {cycle === 'primaire' 
+                  {routeCycle === 'primaire' 
                     ? 'Matières du Primaire & Maternelle' 
-                    : cycle === 'secondaire' 
+                    : routeCycle === 'secondaire' 
                     ? 'Matières du Secondaire (Collège & Lycée)' 
                     : 'Gestion des Matières'}
                 </h1>
@@ -619,7 +627,7 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
       </div>
 
       {/* Cycle Switcher Tabs (when global view) */}
-      {cycle === 'all' && (
+      {routeCycle === 'all' && (
         <div className="bg-white p-2 rounded-2xl border border-slate-100 shadow-xs flex items-center gap-2">
           <button
             id="tab-cycle-secondary"
@@ -1516,10 +1524,18 @@ export default function Subjects({ cycle = 'all' }: SubjectsProps) {
                         onChange={(e) => setFormData({ ...formData, cycle: e.target.value as any })}
                         className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-800"
                       >
-                        <option value="secondaire">Secondaire (Collège & Lycée)</option>
-                        <option value="primaire">Maternelle & Primaire</option>
-                        <option value="technique">Enseignement Technique & Pro</option>
-                        <option value="tous">Tous les cycles (Polyvalent)</option>
+                        {(routeCycle === 'secondaire' || (routeCycle === 'all' && effectiveCycle !== 'primaire')) && (
+                          <>
+                            <option value="secondaire">Secondaire (Collège & Lycée)</option>
+                            <option value="technique">Enseignement Technique & Pro</option>
+                          </>
+                        )}
+                        {(routeCycle === 'primaire' || (routeCycle === 'all' && effectiveCycle !== 'secondaire')) && (
+                          <option value="primaire">Maternelle & Primaire</option>
+                        )}
+                        {routeCycle === 'all' && effectiveCycle === 'all' && (
+                          <option value="tous">Tous les cycles (Polyvalent)</option>
+                        )}
                       </select>
                     </div>
 

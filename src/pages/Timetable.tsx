@@ -11,6 +11,13 @@ import { formatClassName } from '../utils/format';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import { toast } from 'react-hot-toast';
+import {
+  useEffectiveCycle,
+  matchesCycleClass,
+  matchesCycleTeacher,
+  matchesCycleSubject,
+  withCycleQuery
+} from '../utils/cycleScope';
 
 const JOURS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
 const HEURES = [
@@ -175,14 +182,10 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
       .catch(() => setTeacherClasses([]));
   };
 
+  const routeCycle = useEffectiveCycle(cycle);
+
   const effectiveCycle = React.useMemo<'primaire' | 'secondaire' | 'all'>(() => {
-    if (cycle === 'primaire' || cycle === 'secondaire') return cycle;
-    const path = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
-    if (path.includes('primaire') || path.includes('maternelle')) return 'primaire';
-    if (path.includes('secondaire')) return 'secondaire';
-    const space = (activeSpaceState || (typeof window !== 'undefined' ? localStorage.getItem('activeSpace') || '' : '')).toLowerCase();
-    if (space.includes('primaire') || space.includes('maternelle')) return 'primaire';
-    if (space.includes('secondaire')) return 'secondaire';
+    if (routeCycle !== 'all') return routeCycle;
     const storedUser = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || '{}') : {};
     const uCycle = String(user?.cycle || currentUser?.cycle || storedUser?.cycle || '').toLowerCase();
     if ((user?.role || storedUser?.role) === 'enseignant') {
@@ -190,13 +193,15 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
       if (uCycle.includes('secondaire')) return 'secondaire';
     }
     return 'all';
-  }, [cycle, activeSpaceState, user, currentUser]);
+  }, [routeCycle, user, currentUser]);
 
   React.useEffect(() => {
-    const classUrl = effectiveCycle !== 'all' ? `/api/classes?cycle=${effectiveCycle}` : '/api/classes';
-    apiFetch(classUrl)
+    apiFetch(withCycleQuery('/api/classes', effectiveCycle))
       .then(res => res.json())
-      .then(data => setClasses(Array.isArray(data) ? data : []))
+      .then(data => {
+        const list = Array.isArray(data) ? data : [];
+        setClasses(list.filter((c: any) => matchesCycleClass(c, effectiveCycle)));
+      })
       .catch(() => setClasses([]));
   }, [effectiveCycle]);
 
@@ -204,19 +209,20 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
     const loggedUser = JSON.parse(localStorage.getItem('user') || '{}');
     setUser(loggedUser);
 
-    apiFetch('/api/enseignants')
+    apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
       .then(res => res.json())
       .then(data => {
-        const list = Array.isArray(data) ? data : [];
+        const rawList = Array.isArray(data) ? data : [];
+        const list = rawList.filter((t: any) => matchesCycleTeacher(t, effectiveCycle));
         setEnseignants(list);
         if (loggedUser.role === 'enseignant' && loggedUser.enseignant_id) {
           const uCycle = (loggedUser.cycle || '').toLowerCase();
           const pathIsPrim = window.location.pathname.includes('primaire') || window.location.pathname.includes('maternelle');
           const storedSpace = typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '').toLowerCase() : '';
-          const isPrimaryOrMaternelle = cycle === 'primaire' || pathIsPrim || uCycle.includes('primaire') || uCycle.includes('maternelle') || storedSpace.includes('primaire') || storedSpace.includes('maternelle');
+          const isPrimaryOrMaternelle = effectiveCycle === 'primaire' || pathIsPrim || uCycle.includes('primaire') || uCycle.includes('maternelle') || storedSpace.includes('primaire') || storedSpace.includes('maternelle');
           if (isPrimaryOrMaternelle) {
             setViewMode('classe');
-          } else if (cycle === 'secondaire' || storedSpace.includes('secondaire') || uCycle.includes('secondaire')) {
+          } else if (effectiveCycle === 'secondaire' || storedSpace.includes('secondaire') || uCycle.includes('secondaire')) {
             setViewMode('enseignant');
           } else {
             setViewMode('classe');
@@ -224,16 +230,21 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
           setSelectedEnseignant(String(loggedUser.enseignant_id));
           loadTeacherData();
         } else if (list.length > 0) {
-          setSelectedEnseignant(String(list[0].id));
+          setSelectedEnseignant(prev => (prev && list.some((t: any) => String(t.id) === String(prev))) ? prev : String(list[0].id));
+        } else {
+          setSelectedEnseignant('');
         }
       })
       .catch(() => setEnseignants([]));
 
-    apiFetch('/api/matieres')
+    apiFetch(withCycleQuery('/api/matieres', effectiveCycle))
       .then(res => res.json())
-      .then(data => setMatieres(Array.isArray(data) ? data : []))
+      .then(data => {
+        const list = Array.isArray(data) ? data : [];
+        setMatieres(list.filter((m: any) => matchesCycleSubject(m, effectiveCycle)));
+      })
       .catch(() => setMatieres([]));
-  }, []);
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
     if (user?.role === 'enseignant' && (user.cycle?.toLowerCase().includes('primaire') || user.cycle?.toLowerCase().includes('maternelle'))) {
@@ -720,38 +731,15 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
   };
 
   const filteredEnseignants = React.useMemo(() => {
-    return enseignants.filter((prof: any) => {
-      const profCycle = (prof.cycle || 'secondaire').toLowerCase();
-      if (effectiveCycle === 'primaire') {
-        return profCycle === 'primaire' || profCycle === 'maternelle';
-      }
-      if (effectiveCycle === 'secondaire') {
-        return profCycle !== 'primaire' && profCycle !== 'maternelle';
-      }
-      return true;
-    });
+    return enseignants.filter((prof: any) => matchesCycleTeacher(prof, effectiveCycle));
   }, [enseignants, effectiveCycle]);
 
   const filteredClasses = React.useMemo(() => {
-    return classes.filter((c: any) => {
-      const isPrimaire = isClassPrimary(c);
-      if (effectiveCycle === 'primaire') {
-        return isPrimaire;
-      }
-      if (effectiveCycle === 'secondaire') {
-        return !isPrimaire;
-      }
-      return true;
-    });
+    return classes.filter((c: any) => matchesCycleClass(c, effectiveCycle));
   }, [classes, effectiveCycle]);
 
   const filteredMatieres = React.useMemo(() => {
-    if (effectiveCycle === 'all') return matieres;
-    return matieres.filter((m: any) => {
-      const cat = String(m.categorie || m.cycle || '').toLowerCase();
-      const isPrim = cat.includes('primaire') || cat.includes('maternelle');
-      return effectiveCycle === 'primaire' ? isPrim : !isPrim;
-    });
+    return matieres.filter((m: any) => matchesCycleSubject(m, effectiveCycle));
   }, [matieres, effectiveCycle]);
 
   React.useEffect(() => {
@@ -759,6 +747,14 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
       setSelectedClasse('');
     }
   }, [filteredClasses, selectedClasse]);
+
+  React.useEffect(() => {
+    if (selectedEnseignant && user?.role !== 'enseignant' && filteredEnseignants.length > 0 && !filteredEnseignants.some((t: any) => String(t.id) === String(selectedEnseignant))) {
+      setSelectedEnseignant(String(filteredEnseignants[0].id));
+    } else if (selectedEnseignant && user?.role !== 'enseignant' && filteredEnseignants.length === 0) {
+      setSelectedEnseignant('');
+    }
+  }, [filteredEnseignants, selectedEnseignant, user]);
 
   const selectedClasseObj = React.useMemo(() => {
     return classes.find((c: any) => c.id.toString() === selectedClasse);
@@ -819,20 +815,20 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
 
   const teachersForSubject = React.useMemo(() => {
     if (!formData.matiere_id) return [];
-    const selectedMat = matieres.find((m: any) => String(m.id) === String(formData.matiere_id));
+    const selectedMat = filteredMatieres.find((m: any) => String(m.id) === String(formData.matiere_id));
     const parentIdStr = selectedMat?.parent_id ? String(selectedMat.parent_id) : null;
-    return enseignants.filter((ens: any) => {
+    return filteredEnseignants.filter((ens: any) => {
       const mIds = (ens.matieres_ids || '').split(',').map((id: string) => id.trim()).filter(Boolean);
       return mIds.includes(formData.matiere_id.toString()) || (parentIdStr ? mIds.includes(parentIdStr) : false);
     });
-  }, [enseignants, matieres, formData.matiere_id]);
+  }, [filteredEnseignants, filteredMatieres, formData.matiere_id]);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            {cycle === 'primaire' ? 'Emploi du Temps (Primaire & Maternelle)' : cycle === 'secondaire' ? 'Emploi du Temps (Secondaire)' : 'Emploi du Temps'}
+            {effectiveCycle === 'primaire' ? 'Emploi du Temps (Primaire & Maternelle)' : effectiveCycle === 'secondaire' ? 'Emploi du Temps (Secondaire)' : 'Emploi du Temps'}
           </h1>
           <p className="text-slate-500">Planifiez les cours par classe et par jour.</p>
         </div>
@@ -1020,7 +1016,7 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
       )}
 
       {/* Mode Selector - strictly removed in Maternelle & Primaire: only the class timetable is displayed */}
-      {!isPrimaryContext && cycle !== 'primaire' && !isSelectedClassePrimaire && (
+      {!isPrimaryContext && effectiveCycle !== 'primaire' && !isSelectedClassePrimaire && (
         <div className="flex bg-slate-100 p-1 rounded-2xl w-fit">
           <button
             onClick={() => setViewMode('classe')}
@@ -1591,11 +1587,13 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
                 >
                   <option value="">Sélectionner une matière</option>
                   {classMatieres && classMatieres.length > 0
-                    ? classMatieres.map((m: any) => (
-                        <option key={m.matiere_id || m.id} value={m.matiere_id || m.id}>
-                          {m.matiere_nom || m.nom}
-                        </option>
-                      ))
+                    ? classMatieres
+                        .filter((m: any) => matchesCycleSubject(m, effectiveCycle))
+                        .map((m: any) => (
+                          <option key={m.matiere_id || m.id} value={m.matiere_id || m.id}>
+                            {m.matiere_nom || m.nom}
+                          </option>
+                        ))
                     : filteredMatieres.map((m: any) => (
                         <option key={m.id} value={m.id}>
                           {m.nom} {m.sigle ? `(${m.sigle})` : ''}

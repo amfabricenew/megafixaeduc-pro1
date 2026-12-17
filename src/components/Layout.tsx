@@ -215,11 +215,16 @@ export default function Layout() {
   }, []);
 
   React.useEffect(() => {
+    const isAdminOrStaff = localUser?.role !== 'enseignant' && localUser?.role !== 'parent' && localUser?.role !== 'eleve';
+
     if (location.pathname === '/accueil' || location.pathname === '/tableau-de-bord') {
       if (activeSpace !== 'all') {
         updateActiveSpace('all');
       }
-    } else if (location.pathname.includes('primaire')) {
+      return;
+    }
+
+    if (location.pathname.includes('primaire')) {
       if (isPrimaireLocked) {
         setLockedModalInfo({
           spaceName: "Maternelle & Primaire",
@@ -230,7 +235,10 @@ export default function Layout() {
       } else {
         updateActiveSpace('primaire');
       }
-    } else if (location.pathname.includes('secondaire')) {
+      return;
+    }
+
+    if (location.pathname.includes('secondaire')) {
       if (isSecondaireLocked) {
         setLockedModalInfo({
           spaceName: "Secondaire",
@@ -241,8 +249,40 @@ export default function Layout() {
       } else {
         updateActiveSpace('secondaire');
       }
+      return;
     }
-  }, [location.pathname, isPrimaireLocked, isSecondaireLocked]);
+
+    // Redirect unscoped cycle routes to the currently locked space so no opposite/mixed data can be loaded
+    if (isAdminOrStaff && (activeSpace === 'primaire' || activeSpace === 'secondaire')) {
+      const scopedRouteMap: Record<string, string> = {
+        '/classes': `/classes-${activeSpace}`,
+        '/eleves': `/eleves-${activeSpace}`,
+        '/promotions': `/promotions-${activeSpace}`,
+        '/enseignants': `/enseignants-${activeSpace}`,
+        '/matieres': `/matieres-${activeSpace}`,
+        '/notes': `/notes-${activeSpace}`,
+        '/emploi-du-temps': `/emploi-du-temps-${activeSpace}`,
+        '/epreuves': `/epreuves-${activeSpace}`,
+        '/bibliotheque': `/bibliotheque-${activeSpace}`,
+        '/bibliotheque-physique': `/bibliotheque-physique-${activeSpace}`,
+        '/paiements': `/paiements-${activeSpace}`,
+        '/finances': `/finances-${activeSpace}`,
+      };
+      const redirectTarget = scopedRouteMap[location.pathname];
+      if (redirectTarget) {
+        navigate(redirectTarget, { replace: true });
+        return;
+      }
+      if (activeSpace === 'primaire' && location.pathname === '/collecte-enseignants') {
+        navigate('/accueil-primaire', { replace: true });
+        return;
+      }
+      if (activeSpace === 'secondaire' && location.pathname === '/collecte-enseignants') {
+        navigate('/collecte-enseignants-secondaire', { replace: true });
+        return;
+      }
+    }
+  }, [location.pathname, isPrimaireLocked, isSecondaireLocked, activeSpace, localUser?.role]);
 
   const itemsPrimaire = [
     { group: 'Tableau de Bord', icon: HomeIcon, label: 'Accueil Principal', path: '/accueil' },
@@ -258,7 +298,7 @@ export default function Layout() {
     { group: 'Évaluations', icon: BookOpenCheck, label: 'Épreuves (Primaire)', path: '/epreuves-primaire' },
     { group: 'Évaluations', icon: ClipboardCheck, label: "Espace Examens", path: "/examens-primaire" },
     { group: 'Communication', icon: BookOpenText, label: 'Bibliothèque Primaire', path: '/bibliotheque-primaire' },
-    { group: 'Communication', icon: BookMarked, label: 'Bibliothèque Scolaire', path: '/bibliotheque-physique' },
+    { group: 'Communication', icon: BookMarked, label: 'Bibliothèque Scolaire (Primaire)', path: '/bibliotheque-physique-primaire' },
     { group: 'Finance', icon: Receipt, label: 'Paiements (Primaire)', path: '/paiements-primaire' },
     { group: 'Finance', icon: ArrowLeftRight, label: 'Trésorerie & Dépenses (Primaire)', path: '/finances-primaire' },
   ];
@@ -278,7 +318,7 @@ export default function Layout() {
     { group: 'Évaluations', icon: BookOpenCheck, label: 'Épreuves (Secondaire)', path: '/epreuves-secondaire' },
     { group: 'Évaluations', icon: ClipboardCheck, label: "Espace Examens", path: "/examens-secondaire" },
     { group: 'Communication', icon: Library, label: 'Bibliothèque Secondaire', path: '/bibliotheque-secondaire' },
-    { group: 'Communication', icon: BookMarked, label: 'Bibliothèque Scolaire', path: '/bibliotheque-physique' },
+    { group: 'Communication', icon: BookMarked, label: 'Bibliothèque Scolaire (Secondaire)', path: '/bibliotheque-physique-secondaire' },
     { group: 'Finance', icon: Receipt, label: 'Paiements (Secondaire)', path: '/paiements-secondaire' },
     { group: 'Finance', icon: ArrowLeftRight, label: 'Trésorerie & Dépenses (Secondaire)', path: '/finances-secondaire' },
   ];
@@ -318,28 +358,33 @@ export default function Layout() {
     ...itemsShared
   ];
 
+  const teacherCycleLower = (localUser?.cycle || '').toLowerCase();
+  const isTeacherPrimaire = teacherCycleLower.includes('primaire') || teacherCycleLower.includes('maternelle');
+  const isTeacherSecondaire = teacherCycleLower.includes('secondaire') || teacherCycleLower.includes('college') || teacherCycleLower.includes('lycee');
+  const teacherSpaceSuffix = isTeacherPrimaire ? '-primaire' : (isTeacherSecondaire ? '-secondaire' : '');
+
   const itemsTeacher = [
     { group: 'Tableau de Bord', icon: HomeIcon, label: 'Accueil Enseignant', path: '/accueil' },
     { 
       group: 'Pédagogie', 
       icon: GraduationCap, 
-      label: localUser?.cycle?.toLowerCase().includes('secondaire') ? 'Mes classes' : 'Ma classe', 
-      path: localUser?.cycle?.toLowerCase().includes('secondaire') ? '/mes-classes' : '/ma-classe' 
+      label: isTeacherSecondaire ? 'Mes classes' : 'Ma classe', 
+      path: isTeacherSecondaire ? '/mes-classes' : '/ma-classe' 
     },
-    { group: 'Pédagogie', icon: Clock, label: 'Mes cours', path: '/mes-cours', hidden: localUser?.cycle?.toLowerCase().includes('primaire') || localUser?.cycle?.toLowerCase().includes('maternelle') },
+    { group: 'Pédagogie', icon: Clock, label: 'Mes cours', path: '/mes-cours', hidden: isTeacherPrimaire },
     { 
       group: 'Pédagogie', 
       icon: Calendar, 
       label: 'Emploi du temps', 
-      path: (localUser?.cycle?.toLowerCase().includes('primaire') || localUser?.cycle?.toLowerCase().includes('maternelle') || activeSpace === 'primaire')
+      path: (isTeacherPrimaire || activeSpace === 'primaire')
         ? '/emploi-du-temps-primaire'
-        : (localUser?.cycle?.toLowerCase().includes('secondaire') || activeSpace === 'secondaire')
+        : (isTeacherSecondaire || activeSpace === 'secondaire')
           ? '/emploi-du-temps-secondaire'
           : '/emploi-du-temps' 
     },
-    { group: 'Pédagogie', icon: FileSpreadsheet, label: 'Notes des classes', path: '/notes' },
-    { group: 'Pédagogie', icon: BookOpenCheck, label: 'Dépôt & Épreuves', path: '/epreuves' },
-    { group: 'Communication', icon: BookOpen, label: 'Bibliothèque Numérique', path: '/bibliotheque' },
+    { group: 'Pédagogie', icon: FileSpreadsheet, label: 'Notes des classes', path: `/notes${teacherSpaceSuffix}` },
+    { group: 'Pédagogie', icon: BookOpenCheck, label: 'Dépôt & Épreuves', path: `/epreuves${teacherSpaceSuffix}` },
+    { group: 'Communication', icon: BookOpen, label: 'Bibliothèque Numérique', path: `/bibliotheque${teacherSpaceSuffix}` },
     { group: 'Communication', icon: CalendarClock, label: 'Demandes de modif.', path: '/emploi-du-temps-requests' },
     { group: 'Communication', icon: FileStack, label: 'Documents administratifs', path: '/documents-administratifs' },
     { group: 'Communication', icon: MessageSquare, label: 'Messagerie & SMS', path: '/messagerie' },
@@ -376,6 +421,16 @@ export default function Layout() {
   const isTestOrSuperAdmin = isSuperAdmin || Boolean(localUser?.is_test_account);
   const isAiAssistantAllowed = isTestOrSuperAdmin || isFeatureAllowedByPlan(activePlanScope, 'ai_lab');
 
+  const unscopedCycleDuplicates = new Set([
+    '/bibliotheque',
+    '/bibliotheque-physique',
+    '/epreuves',
+    '/paiements',
+    '/finances',
+    '/collecte-enseignants',
+  ]);
+  const itemsSharedForCycle = itemsShared.filter(item => !unscopedCycleDuplicates.has(item.path));
+
   let currentSpaceItems = itemsAll;
   if (localUser?.role === 'enseignant') {
     currentSpaceItems = itemsTeacher;
@@ -384,9 +439,9 @@ export default function Layout() {
   } else if (localUser?.role === 'eleve') {
     currentSpaceItems = itemsStudent;
   } else if (activeSpace === 'primaire') {
-    currentSpaceItems = [...itemsPrimaire, ...itemsShared];
+    currentSpaceItems = [...itemsPrimaire, ...itemsSharedForCycle];
   } else if (activeSpace === 'secondaire') {
-    currentSpaceItems = [...itemsSecondaire, ...itemsShared];
+    currentSpaceItems = [...itemsSecondaire, ...itemsSharedForCycle];
   }
 
   // Ensure items are strictly unique by path

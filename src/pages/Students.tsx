@@ -17,21 +17,24 @@ import StudentMonthlyReport from '../components/StudentMonthlyReport';
 import StudentAbandonModal from '../components/StudentAbandonModal';
 import StudentAbandonList from '../components/StudentAbandonList';
 import { DuplicateVerificationModal } from '../components/DuplicateVerificationModal';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface StudentsProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export default function Students({ cycle = 'all' }: StudentsProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const confirm = useConfirm();
   const [activeTab, setActiveTab] = React.useState<'liste' | 'suivi' | 'bilan' | 'abandons'>('liste');
-  const [activeCycle, setActiveCycle] = React.useState<'all' | 'primaire' | 'secondaire'>(cycle);
+  const [activeCycle, setActiveCycle] = React.useState<'all' | 'primaire' | 'secondaire'>(effectiveCycle);
   const [abandonModalStudent, setAbandonModalStudent] = React.useState<any>(null);
   const [eleves, setEleves] = React.useState([]);
 
   React.useEffect(() => {
-    setActiveCycle(cycle);
-  }, [cycle]);
+    setActiveCycle(effectiveCycle);
+    setSelectedClassFilter('');
+  }, [effectiveCycle]);
   const [classes, setClasses] = React.useState([]);
   const [schoolInfo, setSchoolInfo] = React.useState<any>(null);
   const [showModal, setShowModal] = React.useState(false);
@@ -98,8 +101,8 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     date_paiement: new Date().toISOString().split('T')[0]
   });
 
-  const fetchEleves = () => {
-    apiFetch(`/api/eleves?_t=${Date.now()}`)
+  const fetchEleves = React.useCallback(() => {
+    apiFetch(withCycleQuery(`/api/eleves?_t=${Date.now()}`, effectiveCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
@@ -113,7 +116,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
         console.error("fetchEleves failed:", err);
         setEleves([]);
       });
-  };
+  }, [effectiveCycle]);
 
   const fetchSchoolInfo = () => {
     const token = localStorage.getItem('token');
@@ -131,11 +134,11 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
 
   React.useEffect(() => {
     fetchEleves();
-    apiFetch('/api/classes')
+    apiFetch(withCycleQuery('/api/classes', effectiveCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setClasses(data);
+          setClasses(data.filter((c: any) => matchesCycleClass(c, effectiveCycle)));
         } else {
           setClasses([]);
         }
@@ -150,7 +153,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     return () => {
       window.removeEventListener('app:data-updated', handleDataUpdate);
     };
-  }, []);
+  }, [fetchEleves, effectiveCycle]);
 
   const isPrimaireClass = React.useCallback((c: any) => {
     if (!c) return false;
@@ -241,7 +244,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
 
   // If currently filtered by a cycle that has 0 students while the school has students (only when route cycle === 'all')
   React.useEffect(() => {
-    if (cycle !== 'all') return;
+    if (effectiveCycle !== 'all') return;
     if (cycleFilteredActifs.length > 0 || eleves.length > 0) {
       if (activeCycle === 'primaire' && primaireCount === 0 && secondaireCount > 0) {
         setActiveCycle('all');
@@ -249,16 +252,17 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
         setActiveCycle('all');
       }
     }
-  }, [cycle, eleves.length, cycleFilteredActifs.length, activeCycle, primaireCount, secondaireCount]);
+  }, [effectiveCycle, eleves.length, cycleFilteredActifs.length, activeCycle, primaireCount, secondaireCount]);
 
   const availableClasses = React.useMemo(() => {
-    const filterCycle = cycle !== 'all' ? cycle : activeCycle;
+    const filterCycle = effectiveCycle !== 'all' ? effectiveCycle : activeCycle;
     return classes.filter((c: any) => {
+      if (!matchesCycleClass(c, filterCycle)) return false;
       if (filterCycle === 'primaire') return isPrimaireClass(c);
       if (filterCycle === 'secondaire') return isSecondaireClass(c);
       return true;
     });
-  }, [classes, cycle, activeCycle, isPrimaireClass, isSecondaireClass]);
+  }, [classes, effectiveCycle, activeCycle, isPrimaireClass, isSecondaireClass]);
 
   // Only active students in filteredEleves
   const filteredEleves = React.useMemo(() => {
@@ -451,7 +455,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       setSingleSuspectDuplicate(null);
       setShowModal(false);
       setActiveTab('liste');
-      setActiveCycle('all');
+      setActiveCycle(effectiveCycle);
       setSearchTerm('');
       setSelectedClassFilter('');
       setSelectedSeniorityFilter('all');
@@ -502,7 +506,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       setImportData([]);
       setImportAnalysis(null);
       setActiveTab('liste');
-      setActiveCycle('all');
+      setActiveCycle(effectiveCycle);
       setSearchTerm('');
       setSelectedClassFilter('');
       setSelectedSeniorityFilter('all');
@@ -910,19 +914,19 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
 
       {/* Conditionally Render Tab Views */}
       {activeTab === 'suivi' && (
-        <StudentDailyTracking classes={classes} cycle={cycle} />
+        <StudentDailyTracking classes={availableClasses} cycle={effectiveCycle} />
       )}
 
       {activeTab === 'bilan' && (
-        <StudentMonthlyReport classes={classes} schoolInfo={schoolInfo} cycle={cycle} />
+        <StudentMonthlyReport classes={availableClasses} schoolInfo={schoolInfo} cycle={effectiveCycle} />
       )}
 
       {activeTab === 'abandons' && (
         <StudentAbandonList
-          eleves={eleves}
-          classes={classes}
+          eleves={cycleFilteredEleves}
+          classes={availableClasses}
           schoolInfo={schoolInfo}
-          cycle={cycle}
+          cycle={effectiveCycle}
           onRefresh={fetchEleves}
           onOpenAbandonModal={(student) => setAbandonModalStudent(student)}
         />
@@ -1078,67 +1082,73 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
 
           {/* Cycle Selector Bar */}
           <div className="flex items-center justify-between flex-wrap gap-3 bg-white p-3 rounded-2xl border border-slate-100 shadow-sm">
-            <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl flex-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveCycle('all');
-                  setSelectedClassFilter('');
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
-                  activeCycle === 'all'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Tous les élèves actifs</span>
-                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  activeCycle === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
-                }`}>
-                  {cycleFilteredActifs.length}
-                </span>
-              </button>
+            {effectiveCycle === 'all' ? (
+              <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCycle('all');
+                    setSelectedClassFilter('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                    activeCycle === 'all'
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Tous les élèves actifs</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    activeCycle === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {cycleFilteredActifs.length}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveCycle('primaire');
-                  setSelectedClassFilter('');
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
-                  activeCycle === 'primaire'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Maternelle & Primaire</span>
-                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  activeCycle === 'primaire' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
-                }`}>
-                  {primaireCount}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCycle('primaire');
+                    setSelectedClassFilter('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                    activeCycle === 'primaire'
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Maternelle & Primaire</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    activeCycle === 'primaire' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {primaireCount}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveCycle('secondaire');
-                  setSelectedClassFilter('');
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
-                  activeCycle === 'secondaire'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Secondaire</span>
-                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  activeCycle === 'secondaire' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
-                }`}>
-                  {secondaireCount}
-                </span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCycle('secondaire');
+                    setSelectedClassFilter('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                    activeCycle === 'secondaire'
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Secondaire</span>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    activeCycle === 'secondaire' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {secondaireCount}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div className="px-3 py-1.5 bg-primary/10 text-primary rounded-xl text-xs font-bold">
+                {effectiveCycle === 'primaire' ? 'Espace Maternelle & Primaire' : 'Espace Secondaire'}
+              </div>
+            )}
 
             <div className="flex items-center gap-2 text-xs text-slate-500 pr-2">
               <Users size={14} className="text-slate-400" />
@@ -1401,29 +1411,33 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
             <div className="text-center py-10 px-4 bg-white rounded-2xl border border-dashed border-slate-200 shadow-sm">
               <UserPlus size={44} className="mx-auto text-primary-500 mb-3" />
               <p className="text-slate-800 font-bold text-base mb-1">
-                {eleves.length === 0
-                  ? "Aucun élève enregistré pour le moment."
-                  : "Aucun élève ne correspond aux filtres ou au cycle actuellement sélectionné."}
+                {cycleFilteredActifs.length === 0
+                  ? "Aucun élève enregistré dans cet espace pour le moment."
+                  : "Aucun élève ne correspond aux filtres actuellement sélectionnés."}
               </p>
-              {eleves.length > 0 && (
+              {cycleFilteredActifs.length > 0 && (
                 <div className="mt-3 flex flex-col items-center gap-3">
-                  <p className="text-xs text-slate-600 max-w-lg">
-                    Il y a <strong className="text-slate-900 font-bold">{eleves.length} élève(s)</strong> présent(s) dans l'établissement ({primaireCount} Maternelle/Primaire, {secondaireCount} Secondaire).
-                  </p>
+                  {effectiveCycle === 'all' && (
+                    <p className="text-xs text-slate-600 max-w-lg">
+                      Il y a <strong className="text-slate-900 font-bold">{eleves.length} élève(s)</strong> présent(s) dans l'établissement ({primaireCount} Maternelle/Primaire, {secondaireCount} Secondaire).
+                    </p>
+                  )}
                   <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveCycle('all');
-                        setSearchTerm('');
-                        setSelectedClassFilter('');
-                        setSelectedSeniorityFilter('all');
-                      }}
-                      className="px-5 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 flex items-center gap-2"
-                    >
-                      <Users size={16} />
-                      <span>Afficher tous les élèves ({eleves.length})</span>
-                    </button>
+                    {effectiveCycle === 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveCycle('all');
+                          setSearchTerm('');
+                          setSelectedClassFilter('');
+                          setSelectedSeniorityFilter('all');
+                        }}
+                        className="px-5 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 flex items-center gap-2"
+                      >
+                        <Users size={16} />
+                        <span>Afficher tous les élèves ({eleves.length})</span>
+                      </button>
+                    )}
                     {(searchTerm || selectedClassFilter || selectedSeniorityFilter !== 'all') && (
                       <button
                         type="button"
@@ -1605,14 +1619,14 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                           rowClasseId = destClass.id;
                         } else if (excelClassName) {
                           const normExcel = normalizeClassStr(excelClassName);
-                          const foundClass = classes.find((c: any) => 
+                          const foundClass = availableClasses.find((c: any) => 
                             c.nom.toLowerCase().trim() === excelClassName.toLowerCase().trim() ||
                             normalizeClassStr(c.nom) === normExcel
                           );
                           if (foundClass) {
                             rowClasseId = foundClass.id;
                           } else {
-                            errors.push(`Ligne ${rowNum}: La classe "${excelClassName}" n'a pas été trouvée. Veuillez choisir la "Classe de destination" dans le menu déroulant ci-dessus.`);
+                            errors.push(`Ligne ${rowNum}: La classe "${excelClassName}" n'appartient pas à cet espace ou n'a pas été trouvée. Veuillez choisir la "Classe de destination" dans le menu déroulant ci-dessus.`);
                           }
                         } else {
                           errors.push(`Ligne ${rowNum}: Aucune classe spécifiée. Veuillez sélectionner une classe de destination ci-dessus ou renseigner la colonne "Classe".`);
@@ -2672,8 +2686,8 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
           initialFiles={batchPhotoFiles}
           entities={
             (selectedStudents.length > 0
-              ? eleves.filter((e: any) => selectedStudents.includes(e.id))
-              : eleves
+              ? cycleFilteredEleves.filter((e: any) => selectedStudents.includes(e.id))
+              : cycleFilteredEleves
             ).map((e: any) => ({
               id: e.id,
               nom: e.nom,

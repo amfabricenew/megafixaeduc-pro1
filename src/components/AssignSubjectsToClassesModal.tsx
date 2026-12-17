@@ -20,6 +20,7 @@ import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { Matiere } from '../types';
 import { isPrimarySubject } from '../utils/subjectCatalog';
+import { matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface ClassItem {
   id: number;
@@ -66,24 +67,24 @@ export default function AssignSubjectsToClassesModal({
     if (!isOpen) return;
 
     setLoadingClasses(true);
-    apiFetch('/api/matieres/classes-overview')
+    apiFetch(withCycleQuery('/api/matieres/classes-overview', activeCycle))
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setClasses(data);
+          setClasses(data.filter((c: any) => matchesCycleClass(c, activeCycle)));
         } else {
           setClasses([]);
         }
       })
       .catch(() => {
         // Fallback to /api/classes
-        apiFetch('/api/classes')
+        apiFetch(withCycleQuery('/api/classes', activeCycle))
           .then(res => res.json())
-          .then(data => setClasses(Array.isArray(data) ? data : []))
+          .then(data => setClasses(Array.isArray(data) ? data.filter((c: any) => matchesCycleClass(c, activeCycle)) : []))
           .catch(() => setClasses([]));
       })
       .finally(() => setLoadingClasses(false));
-  }, [isOpen]);
+  }, [isOpen, activeCycle]);
 
   // Initialize selected subjects when modal opens or initialSelectedMatiereIds changes
   useEffect(() => {
@@ -124,6 +125,7 @@ export default function AssignSubjectsToClassesModal({
   // Filtered classes
   const filteredClasses = useMemo(() => {
     return classes.filter(c => {
+      if (!matchesCycleClass(c, activeCycle)) return false;
       const nom = (c.nom || '').toLowerCase();
       const niveau = (c.niveau || '').toLowerCase();
       const search = classSearch.toLowerCase().trim();
@@ -141,7 +143,7 @@ export default function AssignSubjectsToClassesModal({
 
       return matchSearch && matchCycle;
     });
-  }, [classes, classSearch, classCycleFilter]);
+  }, [classes, classSearch, classCycleFilter, activeCycle]);
 
   // Filtered subjects
   const filteredMatieres = useMemo(() => {
@@ -178,16 +180,17 @@ export default function AssignSubjectsToClassesModal({
 
   // Quick 1-click select for class groups
   const selectClassesByGroup = (group: 'all' | 'college' | 'lycee') => {
-    let target = classes;
+    const cycleClasses = classes.filter(c => matchesCycleClass(c, activeCycle));
+    let target = cycleClasses;
     if (group === 'college') {
-      target = classes.filter(c => {
+      target = cycleClasses.filter(c => {
         const nom = (c.nom || '').toLowerCase();
         const niveau = (c.niveau || '').toLowerCase();
         const cycle = (c.cycle || '').toLowerCase();
         return cycle === 'college' || ['6', '5', '4', '3', 'sixi', 'cinq', 'quatr', 'trois'].some(k => nom.includes(k) || niveau.includes(k));
       });
     } else if (group === 'lycee') {
-      target = classes.filter(c => {
+      target = cycleClasses.filter(c => {
         const nom = (c.nom || '').toLowerCase();
         const niveau = (c.niveau || '').toLowerCase();
         const cycle = (c.cycle || '').toLowerCase();
@@ -309,7 +312,7 @@ export default function AssignSubjectsToClassesModal({
                   Assignation des Matières aux Classes
                 </h2>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-700 border border-indigo-200">
-                  {activeCycle === 'secondaire' ? 'Secondaire' : 'Multi-Classes'}
+                  {activeCycle === 'secondaire' ? 'Secondaire' : activeCycle === 'primaire' ? 'Maternelle & Primaire' : 'Multi-Classes'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
@@ -356,83 +359,97 @@ export default function AssignSubjectsToClassesModal({
               </button>
             </div>
 
-            {/* Quick Cycle Filters & 1-Click Select for Classes */}
-            <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
-              <span className="text-[10px] font-bold text-slate-400 uppercase mr-1">Filtrer:</span>
-              <button
-                type="button"
-                onClick={() => setClassCycleFilter('all')}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
-                  classCycleFilter === 'all'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                Toutes ({classes.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setClassCycleFilter('college')}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
-                  classCycleFilter === 'college'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                Collège (6e - 3e)
-              </button>
-              <button
-                type="button"
-                onClick={() => setClassCycleFilter('lycee')}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
-                  classCycleFilter === 'lycee'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                Lycée (2nde - Tle)
-              </button>
-            </div>
+            {/* Quick Cycle Filters & 1-Click Select for Classes (Secondaire / Général uniquement) */}
+            {activeCycle !== 'primaire' ? (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase mr-1">Filtrer:</span>
+                  <button
+                    type="button"
+                    onClick={() => setClassCycleFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
+                      classCycleFilter === 'all'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
+                  >
+                    Toutes ({filteredClasses.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClassCycleFilter('college')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
+                      classCycleFilter === 'college'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
+                  >
+                    Collège (6e - 3e)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClassCycleFilter('lycee')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap ${
+                      classCycleFilter === 'lycee'
+                        ? 'bg-indigo-600 text-white shadow-2xs'
+                        : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
+                  >
+                    Lycée (2nde - Tle)
+                  </button>
+                </div>
 
-            {/* 1-Click Multi-Class Select Action Bar */}
-            <div className="flex items-center gap-1.5 mb-3 p-1.5 bg-white border border-slate-200/90 rounded-xl overflow-x-auto">
-              <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md flex items-center gap-1 whitespace-nowrap">
-                <Sparkles size={11} /> 1 Clic:
-              </span>
-              <button
-                type="button"
-                onClick={() => selectClassesByGroup('college')}
-                className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
-                title="Cocher instantanément toutes les classes de collège"
-              >
-                Tout Collège
-              </button>
-              <button
-                type="button"
-                onClick={() => selectClassesByGroup('lycee')}
-                className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
-                title="Cocher instantanément toutes les classes de lycée"
-              >
-                Tout Lycée
-              </button>
-              <button
-                type="button"
-                onClick={() => selectClassesByGroup('all')}
-                className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
-                title="Cocher toutes les classes"
-              >
-                Toutes
-              </button>
-              {selectedClassIds.length > 0 && (
+                {/* 1-Click Multi-Class Select Action Bar */}
+                <div className="flex items-center gap-1.5 mb-3 p-1.5 bg-white border border-slate-200/90 rounded-xl overflow-x-auto">
+                  <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md flex items-center gap-1 whitespace-nowrap">
+                    <Sparkles size={11} /> 1 Clic:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => selectClassesByGroup('college')}
+                    className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
+                    title="Cocher instantanément toutes les classes de collège"
+                  >
+                    Tout Collège
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectClassesByGroup('lycee')}
+                    className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
+                    title="Cocher instantanément toutes les classes de lycée"
+                  >
+                    Tout Lycée
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectClassesByGroup('all')}
+                    className="px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors whitespace-nowrap border border-slate-100"
+                    title="Cocher toutes les classes"
+                  >
+                    Toutes
+                  </button>
+                  {selectedClassIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClassIds([])}
+                      className="px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:bg-rose-50 rounded-md transition-colors whitespace-nowrap ml-auto"
+                    >
+                      Effacer ({selectedClassIds.length})
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : selectedClassIds.length > 0 ? (
+              <div className="flex items-center justify-end mb-2.5">
                 <button
                   type="button"
                   onClick={() => setSelectedClassIds([])}
-                  className="px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:bg-rose-50 rounded-md transition-colors whitespace-nowrap ml-auto"
+                  className="px-2.5 py-1 text-[10px] font-bold text-rose-600 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors"
                 >
-                  Effacer ({selectedClassIds.length})
+                  Effacer la sélection ({selectedClassIds.length})
                 </button>
-              )}
-            </div>
+              </div>
+            ) : null}
 
             {/* Class Search Bar */}
             <div className="relative mb-3">

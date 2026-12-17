@@ -45,6 +45,14 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
+import {
+  useEffectiveCycle,
+  matchesCycleClass,
+  matchesCycleTeacher,
+  matchesCycleSubject,
+  normalizeCycleScope,
+  withCycleQuery
+} from '../utils/cycleScope';
 import { isPrimarySubject } from '../utils/subjectCatalog';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../contexts/TranslationContext';
@@ -131,12 +139,14 @@ export const TYPES_EVAL_SECONDAIRE = [
 ];
 
 export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
+  const effectiveCycle = useEffectiveCycle(cycleProp === 'tous' ? 'all' : cycleProp);
+  const lockedCycleProp: 'primaire' | 'secondaire' | 'tous' = effectiveCycle === 'all' ? 'tous' : effectiveCycle;
   const { t } = useTranslation();
   const { years, selectedYearId: globalSelectedYearId } = useAuth();
   const [epreuves, setEpreuves] = useState<Epreuve[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'toutes' | 'mes_soumissions' | 'mes_en_attente' | 'mes_validees' | 'mes_rejetees' | 'a_analyser' | 'banque' | 'rejetees'>('toutes');
-  const [selectedCycle, setSelectedCycle] = useState(cycleProp);
+  const [selectedCycle, setSelectedCycle] = useState<'primaire' | 'secondaire' | 'tous'>(lockedCycleProp);
   const [selectedTypeEval, setSelectedTypeEval] = useState('all');
   const [selectedStatut, setSelectedStatut] = useState('all');
   const [selectedYearIdFilter, setSelectedYearIdFilter] = useState<string | number>('all');
@@ -196,15 +206,15 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
   // Submission Form state
   const [formData, setFormData] = useState({
     titre: '',
-    cycle: cycleProp === 'primaire' ? 'primaire' : 'secondaire',
+    cycle: lockedCycleProp === 'primaire' ? 'primaire' : 'secondaire',
     classe_id: null as number | null,
     classe_nom: '',
     niveau: '',
     matiere_id: null as number | null,
     matiere_nom: '',
-    type_evaluation: cycleProp === 'primaire' ? 'mensuelle' : 'devoir_1',
+    type_evaluation: lockedCycleProp === 'primaire' ? 'mensuelle' : 'devoir_1',
     trimestre: 1,
-    duree_minutes: cycleProp === 'primaire' ? 60 : 120,
+    duree_minutes: lockedCycleProp === 'primaire' ? 60 : 120,
     coefficient: 1,
     bareme: 20,
     consignes: '',
@@ -247,6 +257,28 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
     }
   }, []);
 
+  const activeFilterCycle: 'all' | 'primaire' | 'secondaire' =
+    effectiveCycle !== 'all' ? effectiveCycle : (selectedCycle === 'tous' ? 'all' : selectedCycle);
+
+  useEffect(() => {
+    setSelectedCycle(lockedCycleProp);
+    setSelectedMatiereFilter('all');
+    setSelectedClasseFilter('all');
+    setSelectedTypeEval('all');
+    if (effectiveCycle !== 'all') {
+      setFormData(prev => ({
+        ...prev,
+        cycle: effectiveCycle,
+        type_evaluation: effectiveCycle === 'primaire' ? 'mensuelle' : 'devoir_1',
+        duree_minutes: effectiveCycle === 'primaire' ? 60 : 120,
+        classe_id: null,
+        classe_nom: '',
+        matiere_id: null,
+        matiere_nom: ''
+      }));
+    }
+  }, [effectiveCycle, lockedCycleProp]);
+
   useEffect(() => {
     if (currentUser?.role === 'parent' || currentUser?.role === 'eleve') {
       return; // Handled by security screen
@@ -256,16 +288,17 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
     fetchClassesAndMatieres();
     fetchEnseignants();
     fetchRetainedCompositions();
-  }, [selectedCycle, selectedTypeEval, selectedStatut, selectedYearIdFilter, activeTab]);
+  }, [effectiveCycle, selectedCycle, selectedTypeEval, selectedStatut, selectedYearIdFilter, activeTab]);
 
   const fetchRetainedCompositions = async () => {
     try {
-      const res = await apiFetch('/api/epreuves-composition');
+      const res = await apiFetch(withCycleQuery('/api/epreuves-composition', activeFilterCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           const map: Record<number, any> = {};
           data.forEach((c: any) => {
+            if (activeFilterCycle !== 'all' && normalizeCycleScope(c?.cycle) !== activeFilterCycle) return;
             if (c.epreuve_id) {
               map[c.epreuve_id] = c;
             }
@@ -280,11 +313,14 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
 
   const fetchEnseignants = async () => {
     try {
-      const res = await apiFetch('/api/enseignants');
+      const res = await apiFetch(withCycleQuery('/api/enseignants', activeFilterCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setEnseignantsList(data);
+          const scopedTeachers = activeFilterCycle !== 'all'
+            ? data.filter((t: any) => matchesCycleTeacher(t, activeFilterCycle))
+            : data;
+          setEnseignantsList(scopedTeachers);
           // If currentUser is teacher, locate their teacher record
           if (currentUser?.enseignant_id) {
             const found = data.find((e: any) => e.id === currentUser.enseignant_id);
@@ -319,7 +355,8 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
         filterParam = 'all';
       }
 
-      let url = `/api/epreuves?cycle=${selectedCycle}&type_evaluation=${selectedTypeEval}&filter=${filterParam}&annee_id=${selectedYearIdFilter}`;
+      const queryCycle = activeFilterCycle === 'all' ? 'tous' : activeFilterCycle;
+      let url = `/api/epreuves?cycle=${queryCycle}&type_evaluation=${selectedTypeEval}&filter=${filterParam}&annee_id=${selectedYearIdFilter}`;
       
       if (isTeacherUser) {
         if (activeTab === 'mes_en_attente') {
@@ -347,11 +384,15 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
         url += `&search=${encodeURIComponent(searchTerm.trim())}`;
       }
 
-      const res = await apiFetch(url);
+      const res = await apiFetch(withCycleQuery(url, activeFilterCycle));
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setEpreuves(data);
+          setEpreuves(
+            activeFilterCycle !== 'all'
+              ? data.filter((ep: any) => normalizeCycleScope(ep?.cycle) === activeFilterCycle)
+              : data
+          );
         } else {
           setEpreuves([]);
         }
@@ -368,7 +409,8 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
 
   const fetchStats = async () => {
     try {
-      const res = await apiFetch(`/api/epreuves/stats?cycle=${selectedCycle}`);
+      const queryCycle = activeFilterCycle === 'all' ? 'tous' : activeFilterCycle;
+      const res = await apiFetch(withCycleQuery(`/api/epreuves/stats?cycle=${queryCycle}`, activeFilterCycle));
       if (res.ok) {
         const data = await res.json();
         if (data && !data.error) {
@@ -382,15 +424,27 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
 
   const fetchClassesAndMatieres = async () => {
     try {
-      const resC = await apiFetch('/api/classes');
+      const resC = await apiFetch(withCycleQuery('/api/classes', activeFilterCycle));
       if (resC.ok) {
         const c = await resC.json();
-        if (Array.isArray(c)) setClassesList(c);
+        if (Array.isArray(c)) {
+          setClassesList(
+            activeFilterCycle !== 'all'
+              ? c.filter((cls: any) => matchesCycleClass(cls, activeFilterCycle))
+              : c
+          );
+        }
       }
-      const resM = await apiFetch('/api/matieres');
+      const resM = await apiFetch(withCycleQuery('/api/matieres', activeFilterCycle));
       if (resM.ok) {
         const m = await resM.json();
-        if (Array.isArray(m)) setMatieresList(m);
+        if (Array.isArray(m)) {
+          setMatieresList(
+            activeFilterCycle !== 'all'
+              ? m.filter((mat: any) => matchesCycleSubject(mat, activeFilterCycle))
+              : m
+          );
+        }
       }
     } catch (e) {
       console.error(e);
@@ -576,9 +630,10 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
   };
 
   const teacherCycle = useMemo(() => {
+    if (effectiveCycle !== 'all') return effectiveCycle;
     if (!currentUser || currentUser.role !== 'enseignant') {
-      if (cycleProp === 'primaire') return 'primaire';
-      if (cycleProp === 'secondaire') return 'secondaire';
+      if (lockedCycleProp === 'primaire') return 'primaire';
+      if (lockedCycleProp === 'secondaire') return 'secondaire';
       return null;
     }
 
@@ -615,10 +670,10 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
       if (secondaryKeywords.some(kw => allSubjects.includes(kw))) return 'secondaire';
     }
 
-    // Fallback to cycleProp or default to 'secondaire' for teachers
-    if (cycleProp === 'primaire') return 'primaire';
+    // Fallback to lockedCycleProp or default to 'secondaire' for teachers
+    if (lockedCycleProp === 'primaire') return 'primaire';
     return 'secondaire';
-  }, [currentUser, currentTeacher, cycleProp]);
+  }, [effectiveCycle, currentUser, currentTeacher, lockedCycleProp]);
 
   // Extract classes assigned to current teacher
   const teacherAssignedClasses = useMemo(() => {
@@ -645,20 +700,13 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
       }
     });
 
-    const activeCycle = formData.cycle || teacherCycle;
+    const activeCycle = effectiveCycle !== 'all' ? effectiveCycle : (formData.cycle || teacherCycle);
     if (activeCycle) {
-      return matchedClasses.filter((c: any) => {
-        const nom = (c.nom || '').toLowerCase();
-        const niveau = (c.niveau || '').toLowerCase();
-        const isPri = ['maternelle', 'primaire', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil'].some(
-          lvl => niveau.includes(lvl) || nom.includes(lvl)
-        );
-        return activeCycle === 'primaire' ? isPri : !isPri;
-      });
+      return matchedClasses.filter((c: any) => matchesCycleClass(c, activeCycle as any));
     }
 
     return matchedClasses;
-  }, [currentTeacher, classesList, formData.cycle, teacherCycle]);
+  }, [currentTeacher, classesList, effectiveCycle, formData.cycle, teacherCycle]);
 
   // Extract subjects assigned to current teacher
   const teacherAssignedSubjects = useMemo(() => {
@@ -682,30 +730,25 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
       }
     });
 
-    const activeCycle = formData.cycle || teacherCycle;
+    const activeCycle = effectiveCycle !== 'all' ? effectiveCycle : (formData.cycle || teacherCycle);
     if (activeCycle) {
-      return matchedMatieres.filter((m: any) => {
-        const isPri = isPrimarySubject(m);
-        return activeCycle === 'primaire' ? isPri : !isPri;
-      });
+      return matchedMatieres.filter((m: any) => matchesCycleSubject(m, activeCycle as any));
     }
 
     return matchedMatieres;
-  }, [currentTeacher, matieresList, formData.cycle, teacherCycle]);
+  }, [currentTeacher, matieresList, effectiveCycle, formData.cycle, teacherCycle]);
 
-  const isPrimaryFormCycle = formData.cycle === 'primaire';
+  const isPrimaryFormCycle = (effectiveCycle !== 'all' ? effectiveCycle : formData.cycle) === 'primaire';
 
   const filteredFormClasses = useMemo(() => {
     if (!Array.isArray(classesList)) return [];
+    const formCycleScope = isPrimaryFormCycle ? 'primaire' : 'secondaire';
     return classesList.filter((c: any) => {
+      if (!matchesCycleClass(c, formCycleScope)) return false;
       const nom = (c.nom || '').toLowerCase();
       const niveau = (c.niveau || '').toLowerCase();
-      const isPri = ['maternelle', 'primaire', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'sil'].some(
-        lvl => niveau.includes(lvl) || nom.includes(lvl)
-      );
 
       if (isPrimaryFormCycle) {
-        if (!isPri) return false;
         if (modalSubLevelFilter === 'maternelle') {
           return nom.includes('mat') || niveau.includes('mat') || nom.includes('petite') || nom.includes('grande');
         }
@@ -720,7 +763,6 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
         }
         return true;
       } else {
-        if (isPri) return false;
         if (modalSubLevelFilter === 'college') {
           return ['6', '5', '4', '3', 'sixi', 'cinq', 'quatr', 'trois', 'premier cycle'].some(k => nom.includes(k) || niveau.includes(k));
         }
@@ -734,10 +776,8 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
 
   const filteredFormMatieres = useMemo(() => {
     if (!Array.isArray(matieresList)) return [];
-    return matieresList.filter((m: any) => {
-      const isPri = isPrimarySubject(m);
-      return isPrimaryFormCycle ? isPri : !isPri;
-    });
+    const formCycleScope = isPrimaryFormCycle ? 'primaire' : 'secondaire';
+    return matieresList.filter((m: any) => matchesCycleSubject(m, formCycleScope));
   }, [matieresList, isPrimaryFormCycle]);
 
   // Smart Title Generator
@@ -790,7 +830,9 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
   };
 
   const resetForm = (cycleOverride?: 'primaire' | 'secondaire') => {
-    const determinedCycle = cycleOverride || teacherCycle || (selectedCycle === 'primaire' ? 'primaire' : 'secondaire');
+    const determinedCycle = effectiveCycle !== 'all'
+      ? effectiveCycle
+      : (cycleOverride || teacherCycle || (selectedCycle === 'primaire' ? 'primaire' : 'secondaire'));
     const defaultEval = determinedCycle === 'secondaire' ? 'devoir_1' : 'mensuelle';
 
     // Auto pick teacher assigned first class and subject if available
@@ -847,6 +889,7 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
   };
 
   const handleCycleChangeInModal = (newCycle: 'primaire' | 'secondaire') => {
+    if (effectiveCycle !== 'all' && newCycle !== effectiveCycle) return;
     setModalSubLevelFilter('all');
     setFormData(prev => {
       const next = {
@@ -1069,8 +1112,8 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
               Espace Enseignant — Dépôt & Suivi de vos Épreuves
             </div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white mb-2">
-              {cycleProp === 'primaire' ? 'Mes Épreuves & Évaluations — Maternelle & Primaire' :
-               cycleProp === 'secondaire' ? 'Mes Devoirs & Épreuves — Secondaire' :
+              {lockedCycleProp === 'primaire' ? 'Mes Épreuves & Évaluations — Maternelle & Primaire' :
+               lockedCycleProp === 'secondaire' ? 'Mes Devoirs & Épreuves — Secondaire' :
                'Mes Dépôts & Épreuves'}
             </h1>
             <p className="text-cyan-100 text-sm md:text-base leading-relaxed mb-6">
@@ -1107,8 +1150,8 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
               Gestion des Épreuves & Banque Pédagogique
             </div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white mb-2">
-              {cycleProp === 'primaire' ? 'Épreuves & Évaluations — Maternelle & Primaire' :
-               cycleProp === 'secondaire' ? 'Devoirs & Compositions — Secondaire' :
+              {lockedCycleProp === 'primaire' ? 'Épreuves & Évaluations — Maternelle & Primaire' :
+               lockedCycleProp === 'secondaire' ? 'Devoirs & Compositions — Secondaire' :
                'Système de Gestion des Épreuves & Banque'}
             </h1>
             <p className="text-indigo-100 text-sm md:text-base leading-relaxed mb-6">
@@ -1457,7 +1500,7 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
             ))}
           </select>
 
-          {cycleProp === 'tous' && (
+          {effectiveCycle === 'all' && (
             <select
               value={selectedCycle}
               onChange={(e: any) => setSelectedCycle(e.target.value)}
@@ -1477,13 +1520,12 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
           >
             <option value="all">Toutes les matières</option>
             {Array.from(new Set([
-              ...epreuves.filter(e => selectedCycle === 'tous' || e.cycle === selectedCycle).map(e => e.matiere_nom),
-              ...matieresList.filter(m => {
-                if (selectedCycle === 'tous') return true;
-                const cat = String(m.categorie || m.cycle || '').toLowerCase();
-                const isPrim = cat.includes('primaire') || cat.includes('maternelle');
-                return selectedCycle === 'primaire' ? isPrim : !isPrim;
-              }).map(m => m.nom)
+              ...epreuves
+                .filter(e => activeFilterCycle === 'all' || normalizeCycleScope(e.cycle) === activeFilterCycle)
+                .map(e => e.matiere_nom),
+              ...matieresList
+                .filter(m => activeFilterCycle === 'all' || matchesCycleSubject(m, activeFilterCycle))
+                .map(m => m.nom)
             ])).filter(Boolean).sort().map(mat => (
               <option key={mat} value={mat}>{mat}</option>
             ))}
@@ -1497,16 +1539,12 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
           >
             <option value="all">Toutes les classes</option>
             {Array.from(new Set([
-              ...epreuves.filter(e => selectedCycle === 'tous' || e.cycle === selectedCycle).map(e => e.classe_nom || e.niveau),
-              ...classesList.filter(c => {
-                if (selectedCycle === 'tous') return true;
-                const cyc = String(c.cycle || '').toLowerCase();
-                const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-                const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
-                  ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
-                  /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
-                return selectedCycle === 'primaire' ? isPrim : !isPrim;
-              }).map(c => c.nom)
+              ...epreuves
+                .filter(e => activeFilterCycle === 'all' || normalizeCycleScope(e.cycle) === activeFilterCycle)
+                .map(e => e.classe_nom || e.niveau),
+              ...classesList
+                .filter(c => activeFilterCycle === 'all' || matchesCycleClass(c, activeFilterCycle))
+                .map(c => c.nom)
             ])).filter(Boolean).sort().map(cls => (
               <option key={cls} value={cls}>{cls}</option>
             ))}
@@ -1519,11 +1557,11 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
             className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
           >
             <option value="all">Tous types d'évaluation</option>
-            {selectedCycle === 'secondaire' ? (
+            {activeFilterCycle === 'secondaire' ? (
               TYPES_EVAL_SECONDAIRE.filter(t => t.id !== 'all').map(t => (
                 <option key={t.id} value={t.id}>{t.label}</option>
               ))
-            ) : selectedCycle === 'primaire' ? (
+            ) : activeFilterCycle === 'primaire' ? (
               TYPES_EVAL_PRIMAIRE.filter(t => t.id !== 'all').map(t => (
                 <option key={t.id} value={t.id}>{t.label}</option>
               ))
@@ -1568,11 +1606,11 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
             </select>
           )}
 
-          {(selectedTypeEval !== 'all' || selectedStatut !== 'all' || selectedMatiereFilter !== 'all' || selectedClasseFilter !== 'all' || selectedTrimestreFilter !== 'all' || searchTerm !== '' || (cycleProp === 'tous' && selectedCycle !== 'tous') || groupBy !== 'none') && (
+          {(selectedTypeEval !== 'all' || selectedStatut !== 'all' || selectedMatiereFilter !== 'all' || selectedClasseFilter !== 'all' || selectedTrimestreFilter !== 'all' || searchTerm !== '' || (effectiveCycle === 'all' && selectedCycle !== 'tous') || groupBy !== 'none') && (
             <button
               onClick={() => {
                 setSelectedTypeEval('all');
-                setSelectedCycle(cycleProp);
+                setSelectedCycle(lockedCycleProp);
                 setSelectedStatut('all');
                 setSelectedMatiereFilter('all');
                 setSelectedClasseFilter('all');
@@ -2033,38 +2071,42 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
                     <span className="text-[11px] text-slate-500 font-medium">Adapte les types d'évaluation, classes et matières</span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      onClick={() => handleCycleChangeInModal('primaire')}
-                      className={`p-3.5 rounded-xl border text-left flex items-center gap-3 transition ${
-                        formData.cycle === 'primaire'
-                          ? 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-2 ring-emerald-500/20 shadow-xs'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <School className={`w-5 h-5 ${formData.cycle === 'primaire' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                      <div>
-                        <div className="text-xs font-bold">Maternelle & Primaire</div>
-                        <div className="text-[11px] text-slate-500">Évaluations mensuelles (N°1-6), sommatives, CEP</div>
-                      </div>
-                    </button>
+                  <div className={effectiveCycle === 'all' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3'}>
+                    {(effectiveCycle === 'all' || effectiveCycle === 'primaire') && (
+                      <button
+                        type="button"
+                        onClick={() => handleCycleChangeInModal('primaire')}
+                        className={`p-3.5 rounded-xl border text-left flex items-center gap-3 transition ${
+                          formData.cycle === 'primaire'
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-2 ring-emerald-500/20 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <School className={`w-5 h-5 ${formData.cycle === 'primaire' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                        <div>
+                          <div className="text-xs font-bold">Maternelle & Primaire</div>
+                          <div className="text-[11px] text-slate-500">Évaluations mensuelles (N°1-6), sommatives, CEP</div>
+                        </div>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => handleCycleChangeInModal('secondaire')}
-                      className={`p-3.5 rounded-xl border text-left flex items-center gap-3 transition ${
-                        formData.cycle === 'secondaire'
-                          ? 'bg-indigo-50 border-indigo-500 text-indigo-900 ring-2 ring-indigo-500/20 shadow-xs'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <GraduationCap className={`w-5 h-5 ${formData.cycle === 'secondaire' ? 'text-indigo-600' : 'text-slate-400'}`} />
-                      <div>
-                        <div className="text-xs font-bold">Secondaire (Collège / Lycée)</div>
-                        <div className="text-[11px] text-slate-500">Interros flash, devoirs surveillés (DS1-3), BEPC, BAC</div>
-                      </div>
-                    </button>
+                    {(effectiveCycle === 'all' || effectiveCycle === 'secondaire') && (
+                      <button
+                        type="button"
+                        onClick={() => handleCycleChangeInModal('secondaire')}
+                        className={`p-3.5 rounded-xl border text-left flex items-center gap-3 transition ${
+                          formData.cycle === 'secondaire'
+                            ? 'bg-indigo-50 border-indigo-500 text-indigo-900 ring-2 ring-indigo-500/20 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <GraduationCap className={`w-5 h-5 ${formData.cycle === 'secondaire' ? 'text-indigo-600' : 'text-slate-400'}`} />
+                        <div>
+                          <div className="text-xs font-bold">Secondaire (Collège / Lycée)</div>
+                          <div className="text-[11px] text-slate-500">Interros flash, devoirs surveillés (DS1-3), BEPC, BAC</div>
+                        </div>
+                      </button>
+                    )}
                   </div>
 
                   {/* Optional author teacher selection for admin */}
@@ -2095,11 +2137,7 @@ export const Epreuves: React.FC<EpreuvesProps> = ({ cycleProp = 'tous' }) => {
                         >
                           <option value="">Administration / Direction ({currentUser?.nom})</option>
                           {enseignantsList
-                            .filter(t => {
-                              const c = (t.cycle || '').toLowerCase();
-                              if (formData.cycle === 'primaire') return c === 'primaire' || c === 'maternelle' || !c;
-                              return c === 'secondaire' || !c;
-                            })
+                            .filter(t => matchesCycleTeacher(t, formData.cycle === 'primaire' ? 'primaire' : 'secondaire'))
                             .map(t => (
                               <option key={t.id} value={t.id}>
                                 {t.nom} {t.prenom} {t.classes_noms ? `(${t.classes_noms})` : ''}

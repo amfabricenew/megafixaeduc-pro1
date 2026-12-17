@@ -19,6 +19,7 @@ import {
 import jsPDF from '../utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { toast } from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleClass } from '../utils/cycleScope';
 
 // Safe date formatter that never throws Invalid Date or RangeError
 const formatDateSafe = (dateVal: any, fallback = '-'): string => {
@@ -49,58 +50,36 @@ export default function StudentAbandonList({
   onRefresh,
   onOpenAbandonModal
 }: StudentAbandonListProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedMotif, setSelectedMotif] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'grouped' | 'table'>('grouped');
 
-  // Cycle determination helper
-  const isPrimaireClass = (c: any) => {
-    if (!c) return false;
-    const niveau = (c.niveau || '').toLowerCase();
-    const nom = (c.nom || '').toLowerCase();
-    return (
-      niveau.includes('maternelle') ||
-      niveau.includes('primaire') ||
-      nom.includes('maternelle') ||
-      nom.includes('ci') ||
-      nom.includes('cp') ||
-      nom.includes('ce1') ||
-      nom.includes('ce2') ||
-      nom.includes('cm1') ||
-      nom.includes('cm2')
-    );
-  };
+  React.useEffect(() => {
+    setSelectedClassId('all');
+  }, [effectiveCycle]);
 
   // Filter classes according to cycle safely
   const availableClasses = useMemo(() => {
-    return (Array.isArray(classes) ? classes : []).filter((c: any) => {
-      if (!c) return false;
-      if (cycle === 'primaire') return isPrimaireClass(c);
-      if (cycle === 'secondaire') return !isPrimaireClass(c);
-      return true;
-    });
-  }, [classes, cycle]);
+    return (Array.isArray(classes) ? classes : []).filter((c: any) =>
+      matchesCycleClass(c, effectiveCycle)
+    );
+  }, [classes, effectiveCycle]);
 
   // Strict cycle segregation for students safely
   const cycleEleves = useMemo(() => {
     const classList = Array.isArray(classes) ? classes : [];
+    const allowedClassIds = new Set(availableClasses.map((c: any) => Number(c.id)));
     return (Array.isArray(eleves) ? eleves : []).filter((e: any) => {
       if (!e) return false;
+      if (effectiveCycle === 'all') return true;
+      if (e.classe_id && allowedClassIds.has(Number(e.classe_id))) return true;
       const cls = classList.find((c: any) => c && String(c.id) === String(e.classe_id));
-      if (cycle === 'primaire') {
-        if (cls) return isPrimaireClass(cls);
-        const cNom = (e.classe_nom || '').toLowerCase();
-        return isPrimaireClass({ nom: cNom, niveau: '' });
-      }
-      if (cycle === 'secondaire') {
-        if (cls) return !isPrimaireClass(cls);
-        const cNom = (e.classe_nom || '').toLowerCase();
-        return !isPrimaireClass({ nom: cNom, niveau: '' });
-      }
-      return true;
+      if (cls) return matchesCycleClass(cls, effectiveCycle);
+      return matchesCycleClass({ nom: e.classe_nom, niveau: e.classe_niveau, cycle: e.classe_cycle }, effectiveCycle);
     });
-  }, [eleves, classes, cycle]);
+  }, [eleves, classes, availableClasses, effectiveCycle]);
 
   // Filter students who are in abandon strictly within the current cycle
   const abandonedStudents = useMemo(() => {

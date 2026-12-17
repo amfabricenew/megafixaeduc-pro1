@@ -11,6 +11,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useEffectiveCycle, matchesCycleClass, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 
 interface Campaign {
   id: number;
@@ -72,6 +73,7 @@ interface EnrollmentRequest {
 }
 
 export default function RecruitmentManagement() {
+  const effectiveCycle = useEffectiveCycle();
   const [activeTab, setActiveTab] = useState<'campaigns' | 'applications' | 'enrollment'>('campaigns');
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [selectedCampaign, setSelectedCampaign] = useState<Campaign | null>(null);
@@ -178,13 +180,15 @@ export default function RecruitmentManagement() {
   });
 
   useEffect(() => {
+    setSelectedCampaign(null);
+    setApplications([]);
     fetchCampaigns();
     fetchEnrollmentConfig();
     fetchEnrollmentRequests();
     if (activeTab === 'applications') {
       fetchAllApplications();
     }
-  }, [selectedYearId, activeTab]);
+  }, [selectedYearId, activeTab, effectiveCycle]);
 
   useEffect(() => {
     if (enrollmentConfig) {
@@ -202,9 +206,16 @@ export default function RecruitmentManagement() {
   const fetchCampaigns = async () => {
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-      const res = await apiFetch(`/api/recrutement/campagnes${yearParam}`);
+      const res = await apiFetch(withCycleQuery(`/api/recrutement/campagnes${yearParam}`, effectiveCycle));
       const data = await res.json();
-      setCampaigns(data);
+      const rows = Array.isArray(data) ? data : [];
+      const scoped = effectiveCycle === 'all'
+        ? rows
+        : rows.filter((c: any) => {
+            const cCycle = normalizeCycleScope(c.cycle);
+            return cCycle === 'all' || cCycle === effectiveCycle;
+          });
+      setCampaigns(scoped);
     } catch (err) {
       toast.error("Erreur lors du chargement des campagnes.");
     } finally {
@@ -260,9 +271,16 @@ export default function RecruitmentManagement() {
   const fetchAllApplications = async () => {
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-      const res = await apiFetch(`/api/recrutement/candidatures${yearParam}`);
+      const res = await apiFetch(withCycleQuery(`/api/recrutement/candidatures${yearParam}`, effectiveCycle));
       const data = await res.json();
-      setAllApplications(data);
+      const rows = Array.isArray(data) ? data : [];
+      const scoped = effectiveCycle === 'all'
+        ? rows
+        : rows.filter((a: any) => {
+            const cCycle = normalizeCycleScope(a.campagne_cycle || a.cycle);
+            return cCycle === 'all' || cCycle === effectiveCycle;
+          });
+      setAllApplications(scoped);
     } catch (err) {
       toast.error("Erreur lors du chargement des candidatures.");
     }
@@ -271,9 +289,9 @@ export default function RecruitmentManagement() {
   const fetchApplications = async (campaignId: number) => {
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-      const res = await apiFetch(`/api/recrutement/candidatures/${campaignId}${yearParam}`);
+      const res = await apiFetch(withCycleQuery(`/api/recrutement/candidatures/${campaignId}${yearParam}`, effectiveCycle));
       const data = await res.json();
-      setApplications(data);
+      setApplications(Array.isArray(data) ? data : []);
     } catch (err) {
       toast.error("Erreur lors du chargement des candidatures.");
     }
@@ -281,7 +299,7 @@ export default function RecruitmentManagement() {
 
   const fetchEnrollmentConfig = async () => {
     try {
-      const res = await apiFetch('/api/inscription/config');
+      const res = await apiFetch(withCycleQuery('/api/inscription/config', effectiveCycle));
       const data = await res.json();
       setEnrollmentConfig(data);
     } catch (err) {
@@ -292,9 +310,15 @@ export default function RecruitmentManagement() {
   const fetchEnrollmentRequests = async () => {
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-      const res = await apiFetch(`/api/inscription/demandes${yearParam}`);
+      const res = await apiFetch(withCycleQuery(`/api/inscription/demandes${yearParam}`, effectiveCycle));
       const data = await res.json();
-      setEnrollmentRequests(data);
+      const rows = Array.isArray(data) ? data : [];
+      const scoped = effectiveCycle === 'all'
+        ? rows
+        : rows.filter((req: any) =>
+            matchesCycleClass({ nom: req.classe_nom, niveau: req.classe_niveau, cycle: req.classe_cycle }, effectiveCycle)
+          );
+      setEnrollmentRequests(scoped);
     } catch (err) {
       console.error(err);
     }
@@ -310,7 +334,7 @@ export default function RecruitmentManagement() {
       const res = await apiFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(campaignForm)
+        body: JSON.stringify({ ...campaignForm, cycle: effectiveCycle })
       });
       if (res.ok) {
         toast.success(isEditingCampaign ? "Campagne mise à jour !" : "Campagne créée avec succès !");

@@ -22,13 +22,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { formatClassName } from '../utils/format';
 import ArrieresAnterieursStats from '../components/ArrieresAnterieursStats';
 import ScolaritePaymentModal from '../components/ScolaritePaymentModal';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface PassagesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps) {
-  const [cycle, setCycle] = React.useState(initialCycle);
+  const routeCycle = useEffectiveCycle(initialCycle);
+  const [cycle, setCycle] = React.useState(routeCycle);
   const [annees, setAnnees] = React.useState<any[]>([]);
   const [activeYear, setActiveYear] = React.useState<any>(null);
   const [schoolInfo, setSchoolInfo] = React.useState<any>(null);
@@ -85,8 +87,11 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
   };
 
   React.useEffect(() => {
-    setCycle(initialCycle);
-  }, [initialCycle]);
+    setCycle(routeCycle);
+    setSourceClasseId('');
+    setAutoSourceClasseId('');
+    setTargetClasseId('');
+  }, [routeCycle]);
 
   React.useEffect(() => {
     apiFetch('/api/school-info')
@@ -130,7 +135,7 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
       const cycleQuery = cycle !== 'all' ? `&cycle=${cycle}` : '';
       apiFetch(`/api/classes?annee_id=${sourceYearId}${cycleQuery}`)
         .then(res => res.json())
-        .then(data => setSourceClasses(Array.isArray(data) ? data : []))
+        .then(data => setSourceClasses(Array.isArray(data) ? data.filter((c: any) => matchesCycleClass(c, cycle)) : []))
         .catch(() => setSourceClasses([]));
     }
   }, [sourceYearId, cycle]);
@@ -140,14 +145,14 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
       const cycleQuery = cycle !== 'all' ? `&cycle=${cycle}` : '';
       apiFetch(`/api/classes?annee_id=${targetYearId}${cycleQuery}`)
         .then(res => res.json())
-        .then(data => setTargetClasses(Array.isArray(data) ? data : []))
+        .then(data => setTargetClasses(Array.isArray(data) ? data.filter((c: any) => matchesCycleClass(c, cycle)) : []))
         .catch(() => setTargetClasses([]));
     }
   }, [targetYearId, cycle]);
 
   React.useEffect(() => {
     if (sourceClasseId) {
-      apiFetch(`/api/eleves/by-year/${sourceYearId}`)
+      apiFetch(withCycleQuery(`/api/eleves/by-year/${sourceYearId}`, cycle))
         .then(res => res.json())
         .then(data => {
           if (Array.isArray(data)) {
@@ -357,7 +362,7 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
         if (data.success) {
           showToast(`${data.count} élève(s) promu(s) avec succès`);
           // Refresh list to show statuses instead of removing
-          apiFetch(`/api/eleves/by-year/${sourceYearId}`)
+          apiFetch(withCycleQuery(`/api/eleves/by-year/${sourceYearId}`, cycle))
             .then(res => res.json())
             .then(data => {
               if (Array.isArray(data)) {
@@ -422,7 +427,7 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
 
       // Refresh student list for source class
       if (sourceClasseId && sourceYearId) {
-        apiFetch(`/api/eleves/by-year/${sourceYearId}`)
+        apiFetch(withCycleQuery(`/api/eleves/by-year/${sourceYearId}`, cycle))
           .then(r => r.json())
           .then(list => {
             if (Array.isArray(list)) {
@@ -625,7 +630,7 @@ export default function Passages({ cycle: initialCycle = 'all' }: PassagesProps)
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
-          {initialCycle === 'all' && (
+          {routeCycle === 'all' && (
             <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
               <button 
                 onClick={() => setCycle('primaire')}

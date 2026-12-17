@@ -2,6 +2,7 @@ import React from 'react';
 import { X, Save, RefreshCw, Eye, Upload, Check, Sliders, Shield, Award, Image as ImageIcon, Sparkles, CheckCircle2, RotateCcw, BookOpen, UserCheck, Users, Info, ArrowUp, ArrowDown, ChevronsUp, ChevronsDown, GripVertical, ListOrdered, Search } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
 
 interface BulletinHeaderModalProps {
   isOpen: boolean;
@@ -32,12 +33,13 @@ const COLOR_PRESETS = [
 export default function BulletinHeaderModal({
   isOpen,
   onClose,
-  defaultCycle = 'primaire',
+  defaultCycle = 'all',
   schoolInfo,
   onSaved
 }: BulletinHeaderModalProps) {
-  const isLockedCycle = defaultCycle === 'primaire' || defaultCycle === 'secondaire';
-  const initialCycle = defaultCycle === 'secondaire' ? 'secondaire' : 'primaire_maternelle';
+  const resolvedDefault = useEffectiveCycle(defaultCycle);
+  const isLockedCycle = resolvedDefault === 'primaire' || resolvedDefault === 'secondaire';
+  const initialCycle = resolvedDefault === 'secondaire' ? 'secondaire' : 'primaire_maternelle';
   
   const [activeCycle, setActiveCycle] = React.useState<'primaire_maternelle' | 'secondaire'>(initialCycle);
   const [loading, setLoading] = React.useState(false);
@@ -204,9 +206,10 @@ export default function BulletinHeaderModal({
     }
   }, []);
 
-  const fetchMatieres = React.useCallback(async () => {
+  const fetchMatieres = React.useCallback(async (cycleKey?: 'primaire_maternelle' | 'secondaire') => {
     try {
-      const res = await apiFetch('/api/matieres');
+      const targetScope = (cycleKey || activeCycle) === 'primaire_maternelle' ? 'primaire' : 'secondaire';
+      const res = await apiFetch(withCycleQuery('/api/matieres', targetScope));
       if (res.ok) {
         const data = await res.json();
         setMatieresList(Array.isArray(data) ? data : []);
@@ -214,7 +217,7 @@ export default function BulletinHeaderModal({
     } catch (e) {
       console.error("Erreur chargement matieres:", e);
     }
-  }, []);
+  }, [activeCycle]);
 
   const fetchHeader = React.useCallback(async (cycleKey: 'primaire_maternelle' | 'secondaire') => {
     setLoading(true);
@@ -300,13 +303,13 @@ export default function BulletinHeaderModal({
 
   React.useEffect(() => {
     if (isOpen) {
-      const initial = defaultCycle === 'secondaire' ? 'secondaire' : 'primaire_maternelle';
+      const initial = resolvedDefault === 'secondaire' ? 'secondaire' : 'primaire_maternelle';
       setActiveCycle(initial);
       fetchHeader(initial);
-      fetchMatieres();
+      fetchMatieres(initial);
       fetchPersonnel();
     }
-  }, [isOpen, defaultCycle, fetchHeader, fetchMatieres, fetchPersonnel]);
+  }, [isOpen, resolvedDefault, fetchHeader, fetchMatieres, fetchPersonnel]);
 
   // When personnelList is loaded and nom_directeur is empty or matches founder, auto-fill from detected signatory
   React.useEffect(() => {
@@ -325,17 +328,8 @@ export default function BulletinHeaderModal({
 
   const cycleMatieres = React.useMemo(() => {
     if (!Array.isArray(matieresList) || matieresList.length === 0) return [];
-    if (activeCycle === 'primaire_maternelle') {
-      const prims = matieresList.filter((m: any) => 
-        m.categorie === 'Primaire & Maternelle' || 
-        m.categorie === 'Primaire' ||
-        m.categorie === 'Maternelle' ||
-        ['expression écrite', 'lecture', 'est', 'edh', 'mathématiques', 'éducation artistique', 'ea/', 'eps', 'communication orale', 'dictée', 'poésie', 'conte', 'graphisme', 'dessin', 'écriture', 'anglais'].some(k => (m.nom || '').toLowerCase().includes(k))
-      );
-      return prims.length > 0 ? prims : matieresList;
-    } else {
-      return matieresList.filter((m: any) => m.categorie !== 'Primaire & Maternelle' && m.categorie !== 'Primaire' && m.categorie !== 'Maternelle');
-    }
+    const targetScope = activeCycle === 'primaire_maternelle' ? 'primaire' : 'secondaire';
+    return matieresList.filter((m: any) => matchesCycleSubject(m, targetScope));
   }, [matieresList, activeCycle]);
 
   // Subjects sorted by user-customized order
@@ -441,8 +435,10 @@ export default function BulletinHeaderModal({
   };
 
   const handleCycleChange = (newCycle: 'primaire_maternelle' | 'secondaire') => {
+    if (isLockedCycle) return;
     setActiveCycle(newCycle);
     fetchHeader(newCycle);
+    fetchMatieres(newCycle);
   };
 
   const handleSyncWithSchoolInfo = () => {

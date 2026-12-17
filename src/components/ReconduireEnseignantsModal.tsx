@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import toast from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleTeacher } from '../utils/cycleScope';
 
 interface AnneeScolaire {
   id: number;
@@ -41,6 +42,7 @@ export const ReconduireEnseignantsModal: React.FC<ReconduireEnseignantsModalProp
   allTeachers,
   cycleFilter
 }) => {
+  const effectiveCycle = useEffectiveCycle(cycleFilter);
   const [annees, setAnnees] = useState<AnneeScolaire[]>([]);
   const [loadingAnnees, setLoadingAnnees] = useState(false);
   const [fromYearId, setFromYearId] = useState<number | null>(null);
@@ -107,9 +109,14 @@ export const ReconduireEnseignantsModal: React.FC<ReconduireEnseignantsModalProp
 
   if (!isOpen) return null;
 
+  const scopedTeachers = React.useMemo(
+    () => effectiveCycle === 'all' ? allTeachers : allTeachers.filter(t => matchesCycleTeacher(t, effectiveCycle)),
+    [allTeachers, effectiveCycle]
+  );
+
   const targetTeachersCount = targetScope === 'selected' && selectedTeachers.length > 0
     ? selectedTeachers.length
-    : allTeachers.length;
+    : scopedTeachers.length;
 
   const handleSubmit = async () => {
     if (!fromYearId || !toYearId) {
@@ -131,7 +138,7 @@ export const ReconduireEnseignantsModal: React.FC<ReconduireEnseignantsModalProp
         reconduire_matieres: reconduireMatieres,
         reconduire_emplois_du_temps: reconduireEmploisDuTemps,
         creer_classes_manquantes: creerClassesManquantes,
-        cycle: cycleFilter || 'all'
+        cycle: effectiveCycle
       };
 
       if (targetScope === 'selected' && selectedTeachers.length > 0) {

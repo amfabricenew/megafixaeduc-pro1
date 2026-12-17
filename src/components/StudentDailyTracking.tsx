@@ -7,6 +7,7 @@ import {
 import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
 import StudentAbandonModal from './StudentAbandonModal';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface StudentDailyTrackingProps {
   classes: any[];
@@ -28,6 +29,7 @@ interface StudentTrackingItem {
 }
 
 export default function StudentDailyTracking({ classes, cycle = 'all' }: StudentDailyTrackingProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const [selectedClasseId, setSelectedClasseId] = React.useState<string>('');
   const [selectedDate, setSelectedDate] = React.useState<string>(new Date().toISOString().split('T')[0]);
   const [students, setStudents] = React.useState<StudentTrackingItem[]>([]);
@@ -38,27 +40,19 @@ export default function StudentDailyTracking({ classes, cycle = 'all' }: Student
 
   // Filter classes according to cycle safely
   const availableClasses = React.useMemo(() => {
-    return (Array.isArray(classes) ? classes : []).filter((c: any) => {
-      if (!c) return false;
-      const niveau = (c.niveau || '').toLowerCase();
-      const nom = (c.nom || '').toLowerCase();
-      const isPrimaire = (
-        niveau.includes('maternelle') ||
-        niveau.includes('primaire') ||
-        nom.includes('maternelle') ||
-        nom.includes('ci') || nom.includes('cp') ||
-        nom.includes('ce1') || nom.includes('ce2') ||
-        nom.includes('cm1') || nom.includes('cm2')
-      );
-      if (cycle === 'primaire') return isPrimaire;
-      if (cycle === 'secondaire') return !isPrimaire;
-      return true;
-    });
-  }, [classes, cycle]);
+    return (Array.isArray(classes) ? classes : []).filter((c: any) =>
+      matchesCycleClass(c, effectiveCycle)
+    );
+  }, [classes, effectiveCycle]);
 
-  // Set default class if available
+  // Reset or default class when cycle or classes list changes
   React.useEffect(() => {
-    if (availableClasses.length > 0 && !selectedClasseId) {
+    if (availableClasses.length === 0) {
+      if (selectedClasseId) setSelectedClasseId('');
+      return;
+    }
+    const stillValid = availableClasses.some((c: any) => String(c.id) === String(selectedClasseId));
+    if (!selectedClasseId || !stillValid) {
       setSelectedClasseId(String(availableClasses[0].id));
     }
   }, [availableClasses, selectedClasseId]);
@@ -70,12 +64,12 @@ export default function StudentDailyTracking({ classes, cycle = 'all' }: Student
 
     try {
       // 1. Fetch class students
-      const detailsRes = await apiFetch(`/api/classes/${selectedClasseId}/details`);
+      const detailsRes = await apiFetch(withCycleQuery(`/api/classes/${selectedClasseId}/details`, effectiveCycle));
       const detailsData = await detailsRes.json();
       const classStudents = detailsData.eleves || [];
 
       // 2. Fetch existing daily records for that date
-      const suiviRes = await apiFetch(`/api/suivi-eleves?classe_id=${selectedClasseId}&date=${selectedDate}`);
+      const suiviRes = await apiFetch(withCycleQuery(`/api/suivi-eleves?classe_id=${selectedClasseId}&date=${selectedDate}`, effectiveCycle));
       const existingRecords = await suiviRes.json();
       const recordsMap = new Map();
       if (Array.isArray(existingRecords)) {
@@ -110,7 +104,7 @@ export default function StudentDailyTracking({ classes, cycle = 'all' }: Student
     } finally {
       setIsLoading(false);
     }
-  }, [selectedClasseId, selectedDate]);
+  }, [selectedClasseId, selectedDate, effectiveCycle]);
 
   React.useEffect(() => {
     loadTrackingData();

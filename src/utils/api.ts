@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { handleStaticApiFallback } from './cloudFallback';
 import { observeServerHeaders, markLocalDataVersionSeen } from './appUpdater';
+import { getActiveSpaceFromBrowser } from './cycleScope';
 
 let rateLimitedUntil = 0;
 let lastNotifyDispatchAt = 0;
@@ -112,6 +113,10 @@ const recentGetCache = new Map<string, { timestamp: number; response: Response }
 
 function clearGetMicroCache() {
   recentGetCache.clear();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('activeSpaceChanged', clearGetMicroCache);
 }
 
 function drainQueue() {
@@ -503,6 +508,9 @@ const executeSingleFetch = async (
         if (!isPublicApi && selectedYearId && !headers.has('X-Academic-Year-ID')) {
           headers.set('X-Academic-Year-ID', selectedYearId);
         }
+        if (!isPublicApi && !headers.has('X-Active-Space')) {
+          headers.set('X-Active-Space', getActiveSpaceFromBrowser());
+        }
         if (!isPublicApi && !headers.has('X-Background-Poll') && !headers.has('X-User-Activity')) {
           if (hasRecentDomActivity || isMutation) {
             headers.set('X-User-Activity', '1');
@@ -742,7 +750,8 @@ export const apiFetch = async (input: RequestInfo | URL, init?: RequestInit, ret
   if (canDedupeGet) {
     const token = safeStorageGet('token') || '';
     const yearId = safeStorageGet('selected_year_id') || '';
-    const cacheKey = `${url}::${token.slice(-16)}::${yearId}`;
+    const activeSpace = getActiveSpaceFromBrowser();
+    const cacheKey = `${url}::${token.slice(-16)}::${yearId}::${activeSpace}`;
 
     const cached = recentGetCache.get(cacheKey);
     const cacheTtl = getMicroCacheTtlForUrl(url);

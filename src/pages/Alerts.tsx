@@ -2,23 +2,39 @@ import { apiFetch } from '../utils/api';
 import React, { useState, useEffect } from 'react';
 import { AlertCircle, Check, X, Filter } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 
 export default function Alerts() {
   const { years } = useAuth();
+  const effectiveCycle = useEffectiveCycle();
   const [alerts, setAlerts] = useState<any[]>([]);
   const [selectedYearId, setSelectedYearId] = useState<string | number>('all');
 
   useEffect(() => {
     // Fetch alerts from API
-    const url = `/api/alertes?annee_id=${selectedYearId}`;
-    const timetableUrl = `/api/timetable-requests?annee_id=${selectedYearId}`;
+    const url = withCycleQuery(`/api/alertes?annee_id=${selectedYearId}`, effectiveCycle);
+    const timetableUrl = withCycleQuery(`/api/timetable-requests?annee_id=${selectedYearId}`, effectiveCycle);
 
     Promise.all([
       apiFetch(url).then(res => res.json()).catch(() => []),
       apiFetch(timetableUrl).then(res => res.json()).catch(() => [])
     ]).then(([alertsData, requestsData]) => {
-      const validAlerts = Array.isArray(alertsData) ? alertsData : [];
-      const validRequests = Array.isArray(requestsData) ? requestsData : [];
+      const validAlerts = (Array.isArray(alertsData) ? alertsData : []).filter((a: any) => {
+        if (effectiveCycle === 'all') return true;
+        if (a.classe_nom || a.classe_niveau || a.classe_cycle) {
+          return matchesCycleClass({ nom: a.classe_nom, niveau: a.classe_niveau, cycle: a.classe_cycle }, effectiveCycle);
+        }
+        const rawCycle = normalizeCycleScope(a.cycle);
+        if (rawCycle !== 'all') return rawCycle === effectiveCycle;
+        return true;
+      });
+      const validRequests = (Array.isArray(requestsData) ? requestsData : []).filter((r: any) => {
+        if (effectiveCycle === 'all') return true;
+        if (r.classe_id || r.classe_nom || r.classe_niveau || r.classe_cycle) {
+          return matchesCycleClass({ nom: r.classe_nom, niveau: r.classe_niveau, cycle: r.classe_cycle }, effectiveCycle);
+        }
+        return matchesCycleTeacher({ cycle: r.enseignant_cycle || r.cycle, classes_noms: r.classe_nom }, effectiveCycle);
+      });
       const formattedAlerts = validAlerts.map((a: any) => ({
         ...a,
         title: a.title || a.titre,
@@ -29,7 +45,7 @@ export default function Alerts() {
         .map((r: any) => ({
           id: `req-${r.id}`,
           title: `Demande de modification d'emploi du temps`,
-          message: `${r.enseignant_nom} ${r.enseignant_prenom}: ${r.description}`,
+          message: `${r.enseignant_nom || r.nom || ''} ${r.enseignant_prenom || r.prenom || ''}: ${r.description}`,
           type: 'timetable',
           requestId: r.id
         }));
@@ -38,7 +54,7 @@ export default function Alerts() {
       console.error(err);
       setAlerts([]);
     });
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   const handleApprove = (alert: any) => {
     if (alert.type === 'timetable') {

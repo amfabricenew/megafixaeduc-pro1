@@ -51,6 +51,7 @@ import {
 import jsPDF from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import logo from '../LOGO_MEGFIXAEDEUC_PRO.png';
+import { useEffectiveCycle, normalizeCycleScope, withCycleQuery } from '../utils/cycleScope';
 
 // Configuration visuelle des catégories
 export const CATEGORY_CONFIG: Record<CategorieMateriel, { label: string; icon: any; color: string; bgBadge: string }> = {
@@ -82,6 +83,7 @@ export const ETAT_CONFIG: Record<EtatMateriel, { label: string; badge: string; c
 export default function MaterialResources() {
   const { user, years } = useAuth();
   const { confirm } = useConfirm();
+  const effectiveCycle = useEffectiveCycle();
   const [selectedYearId, setSelectedYearId] = useState<string | number>('all');
 
   // États principaux
@@ -144,7 +146,7 @@ export default function MaterialResources() {
     fournisseur: '',
     responsable: '',
     description: '',
-    cycle: 'all' as 'all' | 'primaire' | 'secondaire'
+    cycle: effectiveCycle as 'all' | 'primaire' | 'secondaire'
   });
 
   // Chargement des données
@@ -155,9 +157,9 @@ export default function MaterialResources() {
       const statsYearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
       
       const [respItems, respSalles, respStats, respInfo] = await Promise.all([
-        apiFetch(`/api/ressources-materielles?include_archived=true${yearParam}`),
-        apiFetch('/api/salles'),
-        apiFetch(`/api/ressources-materielles/stats${statsYearParam}`),
+        apiFetch(withCycleQuery(`/api/ressources-materielles?include_archived=true${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery('/api/salles', effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/ressources-materielles/stats${statsYearParam}`, effectiveCycle)),
         apiFetch('/api/ecole')
       ]);
 
@@ -166,7 +168,15 @@ export default function MaterialResources() {
       const resStats = await respStats.json();
       const resInfo = await respInfo.json();
 
-      if (Array.isArray(resItems)) setItems(resItems);
+      if (Array.isArray(resItems)) {
+        const scopedItems = effectiveCycle === 'all'
+          ? resItems
+          : resItems.filter((item: any) => {
+              const itemCycle = normalizeCycleScope(item.cycle);
+              return itemCycle === 'all' || itemCycle === effectiveCycle;
+            });
+        setItems(scopedItems);
+      }
       if (Array.isArray(resSalles)) setSalles(resSalles);
       if (resStats && !resStats.error) setStats(resStats);
       if (resInfo && !resInfo.error) setSchoolInfo(resInfo);
@@ -179,8 +189,9 @@ export default function MaterialResources() {
   };
 
   useEffect(() => {
+    setSelectedSalleId('all');
     fetchData();
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   // Filtrage des éléments selon les onglets et critères
   const filteredItems = useMemo(() => {
@@ -254,7 +265,7 @@ export default function MaterialResources() {
       fournisseur: '',
       responsable: '',
       description: '',
-      cycle: 'all'
+      cycle: effectiveCycle
     });
   };
 

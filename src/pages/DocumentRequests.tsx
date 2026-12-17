@@ -10,6 +10,7 @@ import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 import { toast } from 'react-hot-toast';
 import { generateDocumentPdf, downloadDocumentPdfDirectly, DocumentData, formatClasseDisplay } from '../utils/documentPdfTemplates';
+import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 
 interface DocumentRequest {
   id: number;
@@ -41,6 +42,7 @@ const DOCUMENT_TYPES = [
 
 const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministrativePage?: boolean }) => {
   const { years } = useAuth();
+  const effectiveCycle = useEffectiveCycle();
   const [requests, setRequests] = useState<DocumentRequest[]>([]);
   const [loading, setLoading] = useState(true);
   
@@ -118,8 +120,10 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
   const [schoolInfo, setSchoolInfo] = useState<any>(null);
 
   useEffect(() => {
+    setSelectedClassId('');
+    setClassStudents([]);
     fetchData();
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   // Automatically load students for the selected class
   useEffect(() => {
@@ -130,9 +134,9 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
     setLoadingClassStudents(true);
     // Fetch students using primary and fallback endpoints
     Promise.allSettled([
-      apiFetch(`/api/classes/${selectedClassId}/details`).then(r => r.ok ? r.json() : null),
-      apiFetch(`/api/classes/${selectedClassId}`).then(r => r.ok ? r.json() : null),
-      apiFetch(`/api/eleves?classeId=${selectedClassId}`).then(r => r.ok ? r.json() : null)
+      apiFetch(withCycleQuery(`/api/classes/${selectedClassId}/details`, effectiveCycle)).then(r => r.ok ? r.json() : null),
+      apiFetch(withCycleQuery(`/api/classes/${selectedClassId}`, effectiveCycle)).then(r => r.ok ? r.json() : null),
+      apiFetch(withCycleQuery(`/api/eleves?classeId=${selectedClassId}`, effectiveCycle)).then(r => r.ok ? r.json() : null)
     ]).then(([detailsRes, classRes, elevesRes]) => {
       let combined: any[] = [];
       const clsName = classes.find(c => String(c.id) === String(selectedClassId))?.nom || '';
@@ -177,17 +181,57 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
     setLoading(true);
     try {
       const [reqRes, userRes, schoolRes, benRes, classesRes] = await Promise.all([
-        apiFetch(`/api/document-requests?annee_id=${selectedYearId}`).then(r => r.json()),
+        apiFetch(withCycleQuery(`/api/document-requests?annee_id=${selectedYearId}`, effectiveCycle)).then(r => r.json()),
         apiFetch('/api/auth/me').then(r => r.json()),
         apiFetch('/api/school-info').then(r => r.json()),
-        apiFetch('/api/document-beneficiaries').then(r => r.json()).catch(() => ({ teachers: [], staff: [], students: [] })),
-        apiFetch('/api/classes').then(r => r.json()).catch(() => [])
+        apiFetch(withCycleQuery('/api/document-beneficiaries', effectiveCycle)).then(r => r.json()).catch(() => ({ teachers: [], staff: [], students: [] })),
+        apiFetch(withCycleQuery('/api/classes', effectiveCycle)).then(r => r.json()).catch(() => [])
       ]);
-      setRequests(Array.isArray(reqRes) ? reqRes : []);
+
+      const scopedClasses = Array.isArray(classesRes)
+        ? (effectiveCycle === 'all' ? classesRes : classesRes.filter((c: any) => matchesCycleClass(c, effectiveCycle)))
+        : [];
+      setClasses(scopedClasses);
+
+      const allowedClassIds = new Set(scopedClasses.map((c: any) => Number(c.id)));
+      const scopedBen = {
+        teachers: Array.isArray(benRes?.teachers)
+          ? (effectiveCycle === 'all' ? benRes.teachers : benRes.teachers.filter((t: any) => matchesCycleTeacher(t, effectiveCycle)))
+          : [],
+        staff: Array.isArray(benRes?.staff) ? benRes.staff : [],
+        students: Array.isArray(benRes?.students)
+          ? (effectiveCycle === 'all'
+              ? benRes.students
+              : benRes.students.filter((st: any) =>
+                  (st.classe_id && allowedClassIds.has(Number(st.classe_id))) ||
+                  matchesCycleClass({ nom: st.classe_nom, niveau: st.classe_niveau, cycle: st.classe_cycle }, effectiveCycle)
+                ))
+          : []
+      };
+      setBeneficiaries(scopedBen);
+
+      const rawRequests = Array.isArray(reqRes) ? reqRes : [];
+      const scopedRequests = effectiveCycle === 'all'
+        ? rawRequests
+        : rawRequests.filter((r: any) => {
+            if (r.requester_id === userRes?.id) return true;
+            if (r.e_cycle || r.teacher_cycle) {
+              return matchesCycleTeacher({ cycle: r.e_cycle || r.teacher_cycle, classes_noms: r.e_classes_noms }, effectiveCycle);
+            }
+            if (r.document_type === 'certificat_scolarite' && r.document_data) {
+              try {
+                const parsed = typeof r.document_data === 'string' ? JSON.parse(r.document_data) : r.document_data;
+                if (parsed?.classe) {
+                  return matchesCycleClass({ nom: parsed.classe, classe_nom: parsed.classe }, effectiveCycle);
+                }
+              } catch {}
+            }
+            return true;
+          });
+      setRequests(scopedRequests);
+
       setCurrentUser(userRes);
       setSchoolInfo(schoolRes);
-      if (benRes) setBeneficiaries(prev => ({ ...prev, ...benRes }));
-      setClasses(Array.isArray(classesRes) ? classesRes : []);
 
       const userIsAdmin = userRes && ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'].includes(userRes.role);
       if (!userIsAdmin) {

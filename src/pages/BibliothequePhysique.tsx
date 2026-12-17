@@ -38,6 +38,12 @@ import {
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { apiFetch } from '../utils/api';
+import {
+  useEffectiveCycle,
+  matchesCycleClass,
+  normalizeCycleScope,
+  withCycleQuery
+} from '../utils/cycleScope';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../contexts/TranslationContext';
 import { toast } from 'react-hot-toast';
@@ -134,6 +140,12 @@ interface Consultation {
 }
 
 export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp?: string }) {
+  const effectiveCycle = useEffectiveCycle(cycleProp === 'tous' ? 'all' : cycleProp);
+  const paiementsRoute = effectiveCycle === 'primaire'
+    ? '/paiements-primaire'
+    : effectiveCycle === 'secondaire'
+      ? '/paiements-secondaire'
+      : '/paiements';
   const { user } = useAuth();
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = React.useState<'dashboard' | 'livres' | 'adherents' | 'emprunts' | 'consultations'>('dashboard');
@@ -192,51 +204,85 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
     setLoading(true);
     try {
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
-      const space = (typeof window !== 'undefined' ? (localStorage.getItem('activeSpace') || '') : '').toLowerCase();
-      const effCycle = (cycleProp === 'primaire' || cycleProp === 'secondaire')
-        ? cycleProp
-        : (space.includes('secondaire') ? 'secondaire' : (space.includes('primaire') || space.includes('maternelle')) ? 'primaire' : 'all');
       const [bRes, mRes, lRes, cRes, sRes, clRes, stRes] = await Promise.all([
-        apiFetch('/api/bibliotheque-physique/livres'),
-        apiFetch('/api/bibliotheque-physique/adherents'),
-        apiFetch(`/api/bibliotheque-physique/emprunts${yearParam}`),
-        apiFetch(`/api/bibliotheque-physique/consultations${yearParam}`),
-        apiFetch(`/api/bibliotheque-physique/stats${yearParam}`),
-        apiFetch(effCycle !== 'all' ? `/api/classes?cycle=${effCycle}` : '/api/classes'),
-        apiFetch('/api/bibliotheque-physique/eleves-candidats')
+        apiFetch(withCycleQuery('/api/bibliotheque-physique/livres', effectiveCycle)),
+        apiFetch(withCycleQuery('/api/bibliotheque-physique/adherents', effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/bibliotheque-physique/emprunts${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/bibliotheque-physique/consultations${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/bibliotheque-physique/stats${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery('/api/classes', effectiveCycle)),
+        apiFetch(withCycleQuery('/api/bibliotheque-physique/eleves-candidats', effectiveCycle))
       ]);
 
-      if (bRes.ok) setBooks(await bRes.json());
-      if (mRes.ok) setMembers(await mRes.json());
-      if (lRes.ok) setLoans(await lRes.json());
-      if (cRes.ok) setConsultations(await cRes.json());
+      if (bRes.ok) {
+        const rawBooks = await bRes.json();
+        setBooks(
+          Array.isArray(rawBooks) && effectiveCycle !== 'all'
+            ? rawBooks.filter((b: any) => normalizeCycleScope(b?.cycle) === effectiveCycle)
+            : (Array.isArray(rawBooks) ? rawBooks : [])
+        );
+      }
+      if (mRes.ok) {
+        const rawMembers = await mRes.json();
+        setMembers(
+          Array.isArray(rawMembers) && effectiveCycle !== 'all'
+            ? rawMembers.filter((m: any) => m.type === 'externe' || matchesCycleClass({ nom: m.classe_nom, classe_nom: m.classe_nom, cycle: m.cycle }, effectiveCycle))
+            : (Array.isArray(rawMembers) ? rawMembers : [])
+        );
+      }
+      if (lRes.ok) {
+        const rawLoans = await lRes.json();
+        setLoans(
+          Array.isArray(rawLoans) && effectiveCycle !== 'all'
+            ? rawLoans.filter((l: any) => {
+                const lc = normalizeCycleScope(l?.livre_cycle);
+                if (lc !== 'all') return lc === effectiveCycle;
+                return matchesCycleClass({ nom: l.adherent_classe || l.classe_adherent, classe_nom: l.adherent_classe || l.classe_adherent }, effectiveCycle);
+              })
+            : (Array.isArray(rawLoans) ? rawLoans : [])
+        );
+      }
+      if (cRes.ok) {
+        const rawConsults = await cRes.json();
+        setConsultations(
+          Array.isArray(rawConsults) && effectiveCycle !== 'all'
+            ? rawConsults.filter((c: any) => {
+                const lc = normalizeCycleScope(c?.livre_cycle);
+                if (lc !== 'all') return lc === effectiveCycle;
+                return matchesCycleClass({ nom: c.classe_lecteur, classe_nom: c.classe_lecteur }, effectiveCycle);
+              })
+            : (Array.isArray(rawConsults) ? rawConsults : [])
+        );
+      }
       if (sRes.ok) setStats(await sRes.json());
       if (clRes.ok) {
         const rawClasses = await clRes.json();
-        const filtered = Array.isArray(rawClasses) && effCycle !== 'all'
-          ? rawClasses.filter((c: any) => {
-              const cyc = String(c.cycle || '').toLowerCase();
-              const combined = `${c.niveau || ''} ${c.nom || ''}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-              const isPrim = cyc === 'primaire' || cyc === 'maternelle' || cyc === 'primaire_maternelle' ||
-                ["maternelle", "primaire", "ce1", "ce2", "cm1", "cm2", "petite section", "moyenne section", "grande section", "creche", "prescolaire"].some(l => combined.includes(l)) ||
-                /\b(ci|cp|sil|ps|ms|gs|tps)\b/.test(combined);
-              return effCycle === 'primaire' ? isPrim : !isPrim;
-            })
+        const filtered = Array.isArray(rawClasses) && effectiveCycle !== 'all'
+          ? rawClasses.filter((c: any) => matchesCycleClass(c, effectiveCycle))
           : rawClasses;
         setClasses(Array.isArray(filtered) ? filtered : []);
       }
-      if (stRes.ok) setAllStudents(await stRes.json());
+      if (stRes.ok) {
+        const rawStudents = await stRes.json();
+        setAllStudents(
+          Array.isArray(rawStudents) && effectiveCycle !== 'all'
+            ? rawStudents.filter((s: any) => matchesCycleClass(s, effectiveCycle))
+            : (Array.isArray(rawStudents) ? rawStudents : [])
+        );
+      }
     } catch (error) {
       console.error('Error fetching library data:', error);
       toast.error('Erreur lors du chargement des données');
     } finally {
       setLoading(false);
     }
-  }, [cycleProp, selectedYearId]);
+  }, [effectiveCycle, selectedYearId]);
 
   React.useEffect(() => {
+    setSelectedClassId('');
+    setStudentSearchTerm('');
     fetchData();
-  }, [fetchData, selectedYearId]);
+  }, [fetchData, effectiveCycle, selectedYearId]);
 
   const fetchMemberHistory = async (memberId: number) => {
     try {
@@ -268,6 +314,9 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
 
     if (bookCoverPhoto) {
       data.couverture_url = bookCoverPhoto;
+    }
+    if (effectiveCycle !== 'all') {
+      data.cycle = effectiveCycle;
     }
 
     try {
@@ -928,7 +977,7 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
                 </div>
                 <div className="flex items-center gap-3">
                   <Link 
-                    to="/paiements"
+                    to={paiementsRoute}
                     className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-2xs"
                     title="Encaisser la cotisation et générer le reçu officiel avec code adhérent"
                   >
@@ -1984,7 +2033,7 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
                   </p>
                   <div className="pt-1">
                     <Link 
-                      to="/paiements" 
+                      to={paiementsRoute} 
                       className="font-bold text-indigo-600 hover:text-indigo-800 underline inline-flex items-center gap-1"
                     >
                       <span>Accéder au guichet Paiement & Scolarité</span>
@@ -2165,7 +2214,7 @@ export default function BibliothequePhysique({ cycleProp = 'tous' }: { cycleProp
                   </div>
                   <div className="pt-1 flex gap-2">
                     <Link 
-                      to="/paiements" 
+                      to={paiementsRoute} 
                       className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-2xs inline-flex items-center gap-1.5 transition-colors"
                     >
                       <CreditCard size={14} />

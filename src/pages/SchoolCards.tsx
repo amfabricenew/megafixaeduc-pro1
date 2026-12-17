@@ -43,8 +43,10 @@ import {
   PdfExportOptions,
   CardPdfItem
 } from '../utils/cardPdfGenerator';
+import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 
 export default function SchoolCards() {
+  const effectiveCycle = useEffectiveCycle();
   const [activeTab, setActiveTab] = React.useState<'eleves' | 'staff' | 'settings'>('eleves');
   const [staffSubTab, setStaffSubTab] = React.useState<'enseignants' | 'admin'>('enseignants');
 
@@ -118,7 +120,17 @@ export default function SchoolCards() {
   const [eleves, setEleves] = React.useState<any[]>([]);
   const [enseignants, setEnseignants] = React.useState<any[]>([]);
   const [personnelAdmin, setPersonnelAdmin] = React.useState<any[]>([]);
-  const [teacherCycleFilter, setTeacherCycleFilter] = React.useState<'all' | 'primaire_maternelle' | 'secondaire'>('all');
+  const [teacherCycleFilter, setTeacherCycleFilter] = React.useState<'all' | 'primaire_maternelle' | 'secondaire'>(() =>
+    effectiveCycle === 'primaire' ? 'primaire_maternelle' : effectiveCycle === 'secondaire' ? 'secondaire' : 'all'
+  );
+
+  React.useEffect(() => {
+    setSelectedLevelFilter('all');
+    setSelectedClassId('all');
+    setTeacherCycleFilter(
+      effectiveCycle === 'primaire' ? 'primaire_maternelle' : effectiveCycle === 'secondaire' ? 'secondaire' : 'all'
+    );
+  }, [effectiveCycle]);
 
   const [searchQuery, setSearchQuery] = React.useState('');
 
@@ -148,10 +160,10 @@ export default function SchoolCards() {
       const [schoolRes, settingsRes, classesRes, elevesRes, teachersRes, staffRes] = await Promise.all([
         apiFetch('/api/school-info').then(r => r.json()).catch(() => ({})),
         apiFetch('/api/card-settings').then(r => r.json()).catch(() => ({})),
-        apiFetch(`/api/classes${yearParam}`).then(r => r.json()).catch(() => []),
-        apiFetch(`/api/eleves${yearParam}`).then(r => r.json()).catch(() => []),
-        apiFetch(`/api/enseignants${yearParam}`).then(r => r.json()).catch(() => []),
-        apiFetch(`/api/personnel-administratif${yearParam}`).then(r => r.json()).catch(() => [])
+        apiFetch(withCycleQuery(`/api/classes${yearParam}`, effectiveCycle)).then(r => r.json()).catch(() => []),
+        apiFetch(withCycleQuery(`/api/eleves${yearParam}`, effectiveCycle)).then(r => r.json()).catch(() => []),
+        apiFetch(withCycleQuery(`/api/enseignants${yearParam}`, effectiveCycle)).then(r => r.json()).catch(() => []),
+        apiFetch(withCycleQuery(`/api/personnel-administratif${yearParam}`, effectiveCycle)).then(r => r.json()).catch(() => [])
       ]);
 
       if (schoolRes && schoolRes.nom) {
@@ -179,16 +191,30 @@ export default function SchoolCards() {
         }));
       }
 
-      if (Array.isArray(classesRes)) {
-        setClasses(classesRes);
-      }
+      const scopedClasses = Array.isArray(classesRes)
+        ? (effectiveCycle === 'all' ? classesRes : classesRes.filter((c: any) => matchesCycleClass(c, effectiveCycle)))
+        : [];
+      setClasses(scopedClasses);
 
       if (Array.isArray(elevesRes)) {
-        setEleves(elevesRes);
+        const allowedClassIds = new Set(scopedClasses.map((c: any) => Number(c.id)));
+        const scopedEleves = effectiveCycle === 'all'
+          ? elevesRes
+          : elevesRes.filter((e: any) => {
+              if (e.classe_id && allowedClassIds.has(Number(e.classe_id))) return true;
+              return matchesCycleClass(
+                { nom: e.classe_nom, niveau: e.classe_niveau, cycle: e.classe_cycle },
+                effectiveCycle
+              );
+            });
+        setEleves(scopedEleves);
       }
 
       if (Array.isArray(teachersRes)) {
-        setEnseignants(teachersRes);
+        const scopedTeachers = effectiveCycle === 'all'
+          ? teachersRes
+          : teachersRes.filter((t: any) => matchesCycleTeacher(t, effectiveCycle));
+        setEnseignants(scopedTeachers);
       }
 
       if (Array.isArray(staffRes)) {
@@ -204,7 +230,7 @@ export default function SchoolCards() {
 
   React.useEffect(() => {
     fetchData();
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   // Save Card Settings
   const handleSaveSettings = async () => {
@@ -278,10 +304,12 @@ export default function SchoolCards() {
     return 'Secondaire';
   }, []);
 
-  // Standard official levels
+  // Standard official levels scoped to active space
   const levels = React.useMemo(() => {
+    if (effectiveCycle === 'primaire') return ['Maternelle', 'Primaire'];
+    if (effectiveCycle === 'secondaire') return ['Secondaire'];
     return ['Maternelle', 'Primaire', 'Secondaire'];
-  }, []);
+  }, [effectiveCycle]);
 
   const filteredClasses = React.useMemo(() => {
     if (selectedLevelFilter === 'all') return classes;
@@ -683,7 +711,7 @@ export default function SchoolCards() {
     sexe: 'M',
     date_naissance: '2012-05-14',
     lieu_naissance: 'Cotonou',
-    classe_nom: '6ème A',
+    classe_nom: effectiveCycle === 'primaire' ? 'CM2 A' : '6ème A',
     tel_parent: '+229 97 00 11 22',
     photo: ''
   };
@@ -775,31 +803,37 @@ export default function SchoolCards() {
                   </div>
 
                   {/* Level Filters */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      onClick={() => { setSelectedLevelFilter('all'); setSelectedClassId('all'); }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                        selectedLevelFilter === 'all' 
-                          ? 'bg-slate-900 text-white' 
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      Tous les niveaux
-                    </button>
-                    {levels.map(lvl => (
+                  {levels.length > 1 ? (
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <button
-                        key={lvl}
-                        onClick={() => { setSelectedLevelFilter(lvl); setSelectedClassId('all'); }}
+                        onClick={() => { setSelectedLevelFilter('all'); setSelectedClassId('all'); }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                          selectedLevelFilter === lvl 
+                          selectedLevelFilter === 'all' 
                             ? 'bg-slate-900 text-white' 
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                         }`}
                       >
-                        {lvl}
+                        Tous les niveaux
                       </button>
-                    ))}
-                  </div>
+                      {levels.map(lvl => (
+                        <button
+                          key={lvl}
+                          onClick={() => { setSelectedLevelFilter(lvl); setSelectedClassId('all'); }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                            selectedLevelFilter === lvl 
+                              ? 'bg-slate-900 text-white' 
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      Cycle : {levels[0]}
+                    </span>
+                  )}
                 </div>
 
                 {/* Class Selection Buttons */}
@@ -1088,7 +1122,7 @@ export default function SchoolCards() {
                   </button>
 
                   {/* Cycle filters for Teachers */}
-                  {staffSubTab === 'enseignants' && (
+                  {staffSubTab === 'enseignants' && effectiveCycle === 'all' && (
                     <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 ml-1">
                       <button
                         onClick={() => setTeacherCycleFilter('all')}

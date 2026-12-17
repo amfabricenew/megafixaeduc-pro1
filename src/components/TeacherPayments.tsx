@@ -10,9 +10,11 @@ import { jsPDF } from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import toast from 'react-hot-toast';
 import TeacherTimetableModal, { generateTeacherTimetablePDF } from './TeacherTimetableModal';
+import { useEffectiveCycle, withCycleQuery, matchesCycleTeacher } from '../utils/cycleScope';
 
 interface TeacherPaymentsProps {
   schoolInfo: any;
+  cycle?: 'all' | 'primaire' | 'secondaire';
 }
 
 export interface TimetableSlotItem {
@@ -46,8 +48,17 @@ const formatFCFA = (val: number | string): string => {
   return `${formatted} FCFA`;
 };
 
-export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
-  const [activeCycle, setActiveCycle] = React.useState<'primaire' | 'secondaire'>('primaire');
+export default function TeacherPayments({ schoolInfo, cycle = 'all' }: TeacherPaymentsProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
+  const [activeCycle, setActiveCycle] = React.useState<'primaire' | 'secondaire'>(
+    effectiveCycle === 'secondaire' ? 'secondaire' : 'primaire'
+  );
+  React.useEffect(() => {
+    if (effectiveCycle === 'primaire' || effectiveCycle === 'secondaire') {
+      setActiveCycle(effectiveCycle);
+      setSelectedWeek(null);
+    }
+  }, [effectiveCycle]);
   const [activeYear, setActiveYear] = React.useState<any>(null);
   const [teachers, setTeachers] = React.useState<any[]>([]);
   const [validatedWeeks, setValidatedWeeks] = React.useState<Set<number>>(new Set());
@@ -105,18 +116,21 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
       .catch(err => console.error(err));
   };
 
-  // Fetch all teachers
+  // Fetch all teachers (scoped to effectiveCycle)
   const fetchTeachers = () => {
-    apiFetch('/api/enseignants')
+    apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
       .then(res => res.json())
-      .then(data => setTeachers(Array.isArray(data) ? data : []))
+      .then(data => {
+        const list = Array.isArray(data) ? data : [];
+        setTeachers(list.filter((t: any) => matchesCycleTeacher(t, effectiveCycle)));
+      })
       .catch(() => setTeachers([]));
   };
 
   // Fetch monthly payments for Primaire & Secondaire
   const fetchMonthlyPayments = () => {
     if (!activeYear?.id) return;
-    apiFetch(`/api/enseignant-paiements-mensuels?annee_id=${activeYear.id}`)
+    apiFetch(withCycleQuery(`/api/enseignant-paiements-mensuels?annee_id=${activeYear.id}`, effectiveCycle))
       .then(res => res.json())
       .then(data => setMonthlyPayments(Array.isArray(data) ? data : []))
       .catch(() => setMonthlyPayments([]));
@@ -124,8 +138,12 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
 
   // Fetch validated weeks for Secondaire
   const fetchWeeklyBilansForYear = () => {
-    if (!activeYear?.id) return;
-    apiFetch(`/api/enseignant-bilans-hebdo?annee_id=${activeYear.id}`)
+    if (!activeYear?.id || effectiveCycle === 'primaire') {
+      setValidatedWeeks(new Set());
+      setWeeklyBilans([]);
+      return;
+    }
+    apiFetch(withCycleQuery(`/api/enseignant-bilans-hebdo?annee_id=${activeYear.id}`, effectiveCycle))
       .then(res => res.json())
       .then(data => {
         const list = Array.isArray(data) ? data : [];
@@ -141,8 +159,12 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
       .catch(() => setWeeklyBilans([]));
   };
 
-  // Fetch Admin staff & payments
+  // Fetch Admin staff & payments (Général uniquement)
   const fetchAdminStaff = () => {
+    if (effectiveCycle !== 'all') {
+      setAdminStaffList([]);
+      return;
+    }
     apiFetch('/api/personnel-administratif')
       .then(res => res.json())
       .then(data => setAdminStaffList(Array.isArray(data) ? data : []))
@@ -150,7 +172,10 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
   };
 
   const fetchAdminPayments = () => {
-    if (!activeYear?.id) return;
+    if (!activeYear?.id || effectiveCycle !== 'all') {
+      setAdminPaymentsList([]);
+      return;
+    }
     apiFetch(`/api/personnel-paiements?annee_id=${activeYear.id}&mois=${selectedAdminMonth}`)
       .then(res => res.json())
       .then(data => setAdminPaymentsList(Array.isArray(data) ? data : []))
@@ -161,7 +186,7 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
     fetchActiveYear();
     fetchTeachers();
     fetchAdminStaff();
-  }, []);
+  }, [effectiveCycle]);
 
   React.useEffect(() => {
     if (activeYear?.id) {
@@ -169,7 +194,7 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
       fetchWeeklyBilansForYear();
       fetchAdminPayments();
     }
-  }, [activeYear, selectedAdminMonth]);
+  }, [activeYear, selectedAdminMonth, effectiveCycle]);
 
   const handleOpenAdminPayModal = (member: any) => {
     setAdminPayMember(member);
@@ -292,12 +317,14 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
 
   // Filter teachers by cycle
   const primaireTeachers = React.useMemo(() => {
-    return teachers.filter(t => (t.cycle || '').toLowerCase() === 'primaire' || (t.cycle || '').toLowerCase() === 'maternelle');
-  }, [teachers]);
+    if (effectiveCycle === 'secondaire') return [];
+    return teachers.filter(t => matchesCycleTeacher(t, 'primaire'));
+  }, [teachers, effectiveCycle]);
 
   const secondaireTeachers = React.useMemo(() => {
-    return teachers.filter(t => (t.cycle || '').toLowerCase() !== 'primaire' && (t.cycle || '').toLowerCase() !== 'maternelle');
-  }, [teachers]);
+    if (effectiveCycle === 'primaire') return [];
+    return teachers.filter(t => matchesCycleTeacher(t, 'secondaire'));
+  }, [teachers, effectiveCycle]);
 
   // Generate week groups
   const monthGroups: MonthGroup[] = React.useMemo(() => {
@@ -1030,59 +1057,74 @@ export default function TeacherPayments({ schoolInfo }: TeacherPaymentsProps) {
           </p>
         </div>
 
-        {/* Cycle Switcher */}
-        <div className="flex bg-slate-100 p-1.5 rounded-2xl border border-slate-200 shrink-0">
-          <button
-            onClick={() => {
-              setActiveCycle('primaire');
-              setSelectedWeek(null);
-            }}
-            className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
-              activeCycle === 'primaire'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Maternelle & Primaire</span>
-            <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
-              {primaireTeachers.length}
-            </span>
-          </button>
+        {/* Cycle Switcher — uniquement en Espace Général */}
+        {effectiveCycle === 'all' ? (
+          <div className="flex bg-slate-100 p-1.5 rounded-2xl border border-slate-200 shrink-0">
+            <button
+              onClick={() => {
+                setActiveCycle('primaire');
+                setSelectedWeek(null);
+              }}
+              className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
+                activeCycle === 'primaire'
+                  ? 'bg-emerald-600 text-white shadow-md'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Maternelle & Primaire</span>
+              <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
+                {primaireTeachers.length}
+              </span>
+            </button>
 
-          <button
-            onClick={() => {
-              setActiveCycle('secondaire');
-              setSelectedWeek(null);
-            }}
-            className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
-              activeCycle === 'secondaire'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Secondaire (Vacation / Taux h)</span>
-            <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
-              {secondaireTeachers.length}
-            </span>
-          </button>
+            <button
+              onClick={() => {
+                setActiveCycle('secondaire');
+                setSelectedWeek(null);
+              }}
+              className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
+                activeCycle === 'secondaire'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Secondaire (Vacation / Taux h)</span>
+              <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
+                {secondaireTeachers.length}
+              </span>
+            </button>
 
-          <button
-            onClick={() => {
-              setActiveCycle('administratif' as any);
-              setSelectedWeek(null);
-            }}
-            className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
-              (activeCycle as string) === 'administratif'
-                ? 'bg-purple-600 text-white shadow-md'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Personnel Administratif</span>
-            <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
-              {adminStaffList.length}
+            <button
+              onClick={() => {
+                setActiveCycle('administratif' as any);
+                setSelectedWeek(null);
+              }}
+              className={`px-5 py-2 rounded-xl font-bold text-xs transition-all flex items-center gap-2 ${
+                (activeCycle as string) === 'administratif'
+                  ? 'bg-purple-600 text-white shadow-md'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Personnel Administratif</span>
+              <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[10px]">
+                {adminStaffList.length}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className={`px-4 py-2 rounded-2xl text-xs font-extrabold border shrink-0 flex items-center gap-2 ${
+            effectiveCycle === 'primaire'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-blue-50 text-blue-800 border-blue-200'
+          }`}>
+            <span>{effectiveCycle === 'primaire' ? 'Maternelle & Primaire' : 'Secondaire (Vacation / Taux h)'}</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] ${
+              effectiveCycle === 'primaire' ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'
+            }`}>
+              {effectiveCycle === 'primaire' ? primaireTeachers.length : secondaireTeachers.length}
             </span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* LEVEL 1: PRIMAIRE & MATERNELLE */}

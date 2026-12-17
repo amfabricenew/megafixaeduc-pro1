@@ -40,6 +40,7 @@ import { useConfirm } from '../contexts/ConfirmContext';
 import { Batiment, Salle, EvenementSalle, ClasseItem } from '../types';
 import jsPDF from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 const ROOM_TYPES = [
   { id: 'cours', label: 'Salle de cours', icon: BookOpen, color: 'bg-blue-50 text-blue-700 border-blue-200' },
@@ -88,6 +89,7 @@ const PRESET_COLORS = [
 
 export default function BatimentsSalles() {
   const confirm = useConfirm();
+  const effectiveCycle = useEffectiveCycle();
   const [activeTab, setActiveTab] = useState<'batiments' | 'salles' | 'attribution' | 'evenements'>('batiments');
   
   const [batiments, setBatiments] = useState<Batiment[]>([]);
@@ -158,15 +160,36 @@ export default function BatimentsSalles() {
       setLoading(true);
       const yearParam = selectedYearId !== 'all' ? `?annee_id=${selectedYearId}` : '';
       const [batRes, salRes, clsRes, evtRes] = await Promise.all([
-        apiFetch(`/api/batiments${yearParam}`),
-        apiFetch(`/api/salles${yearParam}`),
-        apiFetch('/api/classes'),
-        apiFetch(`/api/evenements-salles${yearParam}`)
+        apiFetch(withCycleQuery(`/api/batiments${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/salles${yearParam}`, effectiveCycle)),
+        apiFetch(withCycleQuery('/api/classes', effectiveCycle)),
+        apiFetch(withCycleQuery(`/api/evenements-salles${yearParam}`, effectiveCycle))
       ]);
 
       if (batRes.ok) setBatiments(await batRes.json());
-      if (salRes.ok) setSalles(await salRes.json());
-      if (clsRes.ok) setClasses(await clsRes.json());
+      const clsData = clsRes.ok ? await clsRes.json() : [];
+      const scopedClasses = Array.isArray(clsData)
+        ? (effectiveCycle === 'all' ? clsData : clsData.filter((c: any) => matchesCycleClass(c, effectiveCycle)))
+        : [];
+      setClasses(scopedClasses);
+
+      if (salRes.ok) {
+        const salData = await salRes.json();
+        const allowedClassIds = new Set(scopedClasses.map((c: any) => Number(c.id)));
+        const scopedSalles = Array.isArray(salData)
+          ? (effectiveCycle === 'all'
+              ? salData
+              : salData.filter((s: any) => {
+                  if (!s.classe_attribuee_id && !s.classe_attribuee_nom) return true;
+                  if (s.classe_attribuee_id && allowedClassIds.has(Number(s.classe_attribuee_id))) return true;
+                  return matchesCycleClass(
+                    { nom: s.classe_attribuee_nom, niveau: s.classe_niveau, cycle: s.classe_cycle },
+                    effectiveCycle
+                  );
+                }))
+          : [];
+        setSalles(scopedSalles);
+      }
       if (evtRes.ok) setEvenements(await evtRes.json());
     } catch (err: any) {
       console.error("Error loading buildings and rooms:", err);
@@ -178,7 +201,7 @@ export default function BatimentsSalles() {
 
   useEffect(() => {
     fetchData();
-  }, [selectedYearId]);
+  }, [selectedYearId, effectiveCycle]);
 
   useAppSync(() => {
     fetchData();

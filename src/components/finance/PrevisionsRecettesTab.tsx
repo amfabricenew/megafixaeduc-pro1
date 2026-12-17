@@ -26,6 +26,7 @@ import {
 import toast from 'react-hot-toast';
 import { apiFetch } from '../../utils/api';
 import { useTranslation } from '../../contexts/TranslationContext';
+import { useEffectiveCycle, withCycleQuery, matchesCycleClass } from '../../utils/cycleScope';
 
 export type PrevisionCycleFilter = 'all' | 'maternelle' | 'primaire' | 'maternelle_primaire' | 'secondaire';
 
@@ -98,11 +99,21 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
   schoolCurrency = 'FCFA'
 }) => {
   const { t } = useTranslation();
+  const lockedCycle = useEffectiveCycle(initialCycle);
   const [data, setData] = useState<PrevisionsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [cycleFilter, setCycleFilter] = useState<PrevisionCycleFilter>(
-    initialCycle === 'primaire' ? 'primaire' : initialCycle === 'secondaire' ? 'secondaire' : 'all'
+    lockedCycle === 'primaire' ? 'maternelle_primaire' : lockedCycle === 'secondaire' ? 'secondaire' : 'all'
   );
+
+  useEffect(() => {
+    if (lockedCycle === 'primaire') {
+      setCycleFilter(prev => (prev === 'maternelle' || prev === 'primaire' || prev === 'maternelle_primaire') ? prev : 'maternelle_primaire');
+    } else if (lockedCycle === 'secondaire') {
+      setCycleFilter('secondaire');
+    }
+  }, [lockedCycle]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [simulatedGrowth, setSimulatedGrowth] = useState<number>(0); // e.g. -10, 0, +10, +20 percent
 
@@ -125,7 +136,7 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
   const fetchPrevisions = async () => {
     try {
       setLoading(true);
-      const res = await apiFetch('/api/finances/previsions-recettes');
+      const res = await apiFetch(withCycleQuery('/api/finances/previsions-recettes', lockedCycle));
       const json = await res.json();
       if (res.ok && json.success) {
         setData(json);
@@ -142,7 +153,7 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
 
   useEffect(() => {
     fetchPrevisions();
-  }, []);
+  }, [lockedCycle]);
 
   const handleOpenEdit = (cls: ClassPrevision) => {
     setEditingClass(cls);
@@ -196,6 +207,8 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
   const filteredClasses = useMemo(() => {
     if (!data?.classes) return [];
     return data.classes.filter(cls => {
+      if (!matchesCycleClass(cls, lockedCycle)) return false;
+
       // Cycle filter
       let matchCycle = true;
       if (cycleFilter === 'maternelle') matchCycle = cls.cycle === 'maternelle';
@@ -210,7 +223,7 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
 
       return matchCycle && matchSearch;
     });
-  }, [data, cycleFilter, searchQuery]);
+  }, [data, cycleFilter, searchQuery, lockedCycle]);
 
   // Compute live simulated metrics based on growth multiplier
   const growthMultiplier = 1 + (simulatedGrowth / 100);
@@ -313,7 +326,7 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
           </div>
         </div>
 
-        {/* Cycle Filter Pills (Maternelle, Primaire, Maternelle & Primaire, Secondaire, Ensemble) */}
+        {/* Cycle Filter Pills — isolés selon l'espace actif */}
         <div className="mt-6 pt-6 border-t border-white/10 flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold text-slate-400 uppercase tracking-wider mr-2 flex items-center gap-1.5">
             <Filter size={13} />
@@ -326,7 +339,17 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
             { id: 'maternelle' as const, icon: '🧸', label: t('Maternelle') },
             { id: 'primaire' as const, icon: '🎒', label: t('Primaire') },
             { id: 'secondaire' as const, icon: '🎓', label: t('Secondaire') },
-          ].map(btn => {
+          ]
+            .filter(btn => {
+              if (lockedCycle === 'primaire') {
+                return btn.id === 'maternelle_primaire' || btn.id === 'maternelle' || btn.id === 'primaire';
+              }
+              if (lockedCycle === 'secondaire') {
+                return btn.id === 'secondaire';
+              }
+              return true;
+            })
+            .map(btn => {
             const isSelected = cycleFilter === btn.id;
             return (
               <button
@@ -556,7 +579,7 @@ export const PrevisionsRecettesTab: React.FC<PrevisionsRecettesTabProps> = ({
                         </p>
                       </div>
                       <Link
-                        to="/classes"
+                        to={lockedCycle === 'primaire' ? '/classes-primaire' : lockedCycle === 'secondaire' ? '/classes-secondaire' : '/classes'}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all flex items-center gap-1.5"
                       >
                         <span>Gérer les classes & tarifs</span>

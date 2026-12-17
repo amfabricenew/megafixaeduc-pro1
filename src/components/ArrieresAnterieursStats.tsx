@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import toast from 'react-hot-toast';
+import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface ArrieresStatsProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -26,6 +27,7 @@ export default function ArrieresAnterieursStats({
   cycle = 'all',
   onEncaisserArriere
 }: ArrieresStatsProps) {
+  const effectiveCycle = useEffectiveCycle(cycle);
   const [loading, setLoading] = useState(true);
   const [statsData, setStatsData] = useState<any>({
     total_arrieres: 0,
@@ -42,8 +44,7 @@ export default function ArrieresAnterieursStats({
   const fetchStats = async () => {
     setLoading(true);
     try {
-      const cycleQuery = cycle !== 'all' ? `?cycle=${cycle}` : '';
-      const res = await apiFetch(`/api/stats/arrieres-anterieurs${cycleQuery}`);
+      const res = await apiFetch(withCycleQuery('/api/stats/arrieres-anterieurs', effectiveCycle));
       const data = await res.json();
       if (data.success) {
         setStatsData(data);
@@ -56,19 +57,28 @@ export default function ArrieresAnterieursStats({
   };
 
   useEffect(() => {
+    setSelectedClasseFilter('all');
     fetchStats();
-  }, [cycle]);
+  }, [effectiveCycle]);
 
-  const filteredEleves = (statsData.eleves_avec_arrieres || []).filter((el: any) => {
-    const matchesSearch = 
-      `${el.nom} ${el.prenom}`.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (el.matricule || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (el.classe_nom || '').toLowerCase().includes(searchQuery.toLowerCase());
+  const scopedRepartition = (statsData.repartition_par_classe || []).filter((c: any) =>
+    matchesCycleClass({ nom: c.classe_nom, cycle: c.classe_cycle || c.cycle }, effectiveCycle)
+  );
 
-    const matchesClass = selectedClasseFilter === 'all' || el.classe_id?.toString() === selectedClasseFilter;
+  const filteredEleves = (statsData.eleves_avec_arrieres || [])
+    .filter((el: any) =>
+      matchesCycleClass({ nom: el.classe_nom, cycle: el.classe_cycle || el.cycle }, effectiveCycle)
+    )
+    .filter((el: any) => {
+      const matchesSearch = 
+        `${el.nom} ${el.prenom}`.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (el.matricule || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (el.classe_nom || '').toLowerCase().includes(searchQuery.toLowerCase());
 
-    return matchesSearch && matchesClass;
-  });
+      const matchesClass = selectedClasseFilter === 'all' || el.classe_id?.toString() === selectedClasseFilter;
+
+      return matchesSearch && matchesClass;
+    });
 
   const exportToCSV = () => {
     if (!statsData.eleves_avec_arrieres?.length) {
@@ -189,14 +199,14 @@ export default function ArrieresAnterieursStats({
       </div>
 
       {/* Class distribution progress bars */}
-      {statsData.repartition_par_classe?.length > 0 && (
+      {scopedRepartition.length > 0 && (
         <div className="p-5 sm:p-6 border-b border-slate-100">
           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
             Répartition des Arriérés par Classe Actuelle
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {statsData.repartition_par_classe.map((c: any) => {
-              const maxArriere = Math.max(...statsData.repartition_par_classe.map((x: any) => x.total_arrieres), 1);
+            {scopedRepartition.map((c: any) => {
+              const maxArriere = Math.max(...scopedRepartition.map((x: any) => x.total_arrieres), 1);
               const percentage = Math.round((c.total_arrieres / maxArriere) * 100);
               return (
                 <div key={c.classe_nom} className="bg-slate-50 p-3 rounded-2xl border border-slate-100 space-y-1.5">
@@ -242,7 +252,7 @@ export default function ArrieresAnterieursStats({
               className="px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
             >
               <option value="all">Toutes les classes</option>
-              {statsData.repartition_par_classe?.map((c: any) => (
+              {scopedRepartition.map((c: any) => (
                 <option key={c.classe_id} value={c.classe_id?.toString() || c.classe_nom}>
                   {c.classe_nom} ({c.nb_eleves})
                 </option>
