@@ -6,6 +6,7 @@ import {
   Receipt, GraduationCap, Briefcase, CreditCard, Search
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import BackButton from '../components/BackButton';
 
 export default function DocumentVerification() {
   const [searchParams] = useSearchParams();
@@ -66,9 +67,10 @@ export default function DocumentVerification() {
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col justify-between p-4 sm:p-6 md:p-10 font-sans">
       {/* Header */}
-      <div className="max-w-2xl mx-auto w-full flex items-center justify-between pb-6 border-b border-slate-800">
+      <div className="max-w-2xl mx-auto w-full flex flex-wrap items-center justify-between gap-3 pb-6 border-b border-slate-800">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+          <BackButton fallbackTo="/" variant="dark" />
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
             <ShieldCheck size={22} />
           </div>
           <div>

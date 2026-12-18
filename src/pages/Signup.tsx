@@ -16,6 +16,7 @@ import {
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import SchoolCreationRequestModal from '../components/SchoolCreationRequestModal';
+import BackButton from '../components/BackButton';
 import { formatStudentLimit } from '../constants/productFeatures';
 import { apiFetch } from '../utils/api';
 
@@ -88,7 +89,10 @@ export default function Signup() {
       <div className="absolute -bottom-40 -left-40 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
       {/* Header Logo */}
-      <div className="sm:mx-auto sm:w-full sm:max-w-5xl z-10 mb-4">
+      <div className="sm:mx-auto sm:w-full sm:max-w-4xl z-10 mb-4 px-2">
+        <div className="mb-4">
+          <BackButton fallbackTo="/" variant="dark" />
+        </div>
         <div className="flex justify-center items-center gap-3">
           <div className="w-12 h-12 bg-amber-500/20 border border-amber-500/30 rounded-2xl flex items-center justify-center text-amber-400 shadow-lg shadow-amber-500/10">
             <GraduationCap className="w-7 h-7" />

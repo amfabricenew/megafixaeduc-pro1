@@ -37,6 +37,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { toggleAIAssistant } from '../AIAssistantWidget';
 import logo from '../../LOGO_MEGFIXAEDEUC_PRO.png';
 import { LanguageSelector } from '../LanguageSelector';
+import BackButton from '../BackButton';
 import { apiFetch, isRateLimited, markRateLimited } from '../../utils/api';
 
 function cn(...inputs: ClassValue[]) {
@@ -594,6 +595,11 @@ export default function SuperAdminLayout() {
         {/* Content Area */}
         <div ref={superAdminContentRef} data-scroll-container="main" className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 scrollbar-hide">
           <div className="max-w-7xl mx-auto">
+            {superAdminLocation.pathname.replace(/\/+$/, '') !== '/super-admin' && (
+              <div className="mb-4">
+                <BackButton fallbackTo="/super-admin" label="Retour" />
+              </div>
+            )}
             <React.Suspense
               fallback={
                 <div className="min-h-[45vh] flex items-center justify-center">

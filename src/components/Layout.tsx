@@ -2,6 +2,7 @@ import { apiFetch, isRateLimited } from '../utils/api';
 import TimeSyncWarning from './TimeSyncWarning';
 import React from 'react';
 import ErrorBoundary from './ErrorBoundary';
+import BackButton from './BackButton';
 import logo from '../LOGO_MEGFIXAEDEUC_PRO.png';
 import { 
   LayoutDashboard, 
@@ -508,6 +509,17 @@ export default function Layout() {
     }
   }, [schoolInfo]);
 
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
+  const isHomeRoute = ['/', '/welcome', '/accueil', '/accueil-primaire', '/accueil-secondaire'].includes(normalizedPath);
+  const isAdminLike = localUser?.role !== 'enseignant' && localUser?.role !== 'parent' && localUser?.role !== 'eleve';
+  const backFallback = !isAdminLike
+    ? '/accueil'
+    : normalizedPath.includes('-primaire') || activeSpace === 'primaire'
+      ? '/accueil-primaire'
+      : normalizedPath.includes('-secondaire') || activeSpace === 'secondaire'
+        ? '/accueil-secondaire'
+        : '/accueil';
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row font-school">
       {/* Mobile Header */}
@@ -846,40 +858,49 @@ export default function Layout() {
       <main ref={mainRef} data-scroll-container="main" className="flex-1 min-w-0 overflow-x-clip overflow-y-auto flex flex-col min-h-screen">
         <TimeSyncWarning />
         <SchoolOnboardingReminders />
-        <div className="hidden md:flex items-center justify-end px-8 pt-6 gap-3">
-          {/* Academic Year Selector */}
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
-            <Calendar size={14} className="text-slate-400" />
-            <select
-              value={selectedYearId || ''}
-              onChange={async (e) => {
-                const targetId = Number(e.target.value);
-                if (targetId) {
-                  try {
-                    await apiFetch(`/api/annees/${targetId}/activate`, { method: 'PATCH' });
-                  } catch (err) {
-                    console.warn("Auto-activation error on backend:", err);
+        <div className={cn("hidden md:flex items-center px-8 pt-6 gap-3", isHomeRoute ? "justify-end" : "justify-between")}>
+          {!isHomeRoute && (
+            <BackButton fallbackTo={backFallback} label={t('Retour')} />
+          )}
+          <div className="flex items-center gap-3">
+            {/* Academic Year Selector */}
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+              <Calendar size={14} className="text-slate-400" />
+              <select
+                value={selectedYearId || ''}
+                onChange={async (e) => {
+                  const targetId = Number(e.target.value);
+                  if (targetId) {
+                    try {
+                      await apiFetch(`/api/annees/${targetId}/activate`, { method: 'PATCH' });
+                    } catch (err) {
+                      console.warn("Auto-activation error on backend:", err);
+                    }
+                    setSelectedYearId(targetId);
                   }
-                  setSelectedYearId(targetId);
-                }
-              }}
-              className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer"
-            >
-              {years.map((y: any) => (
-                <option key={y.id} value={y.id}>
-                  Année {y.libelle} {y.est_active_effective || y.est_active ? '(Active)' : ''}
-                </option>
-              ))}
-            </select>
+                }}
+                className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer"
+              >
+                {years.map((y: any) => (
+                  <option key={y.id} value={y.id}>
+                    Année {y.libelle} {y.est_active_effective || y.est_active ? '(Active)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <LanguageSelector variant="dropdown" />
+            <PWAInstallButton />
+            <NotificationBell />
           </div>
-
-
-          <LanguageSelector variant="dropdown" />
-          <PWAInstallButton />
-          <NotificationBell />
         </div>
-        
+
         <div className="p-3 sm:p-4 md:px-8 md:pb-8 flex-1 w-full max-w-7xl mx-auto">
+          {!isHomeRoute && (
+            <div className="md:hidden mb-3">
+              <BackButton fallbackTo={backFallback} label={t('Retour')} />
+            </div>
+          )}
           {/* First Login Password Change Reminder Banner */}
           {(localUser?.role === 'enseignant' || localUser?.role === 'admin') && (localUser?.is_first_login === 1 || localUser?.is_first_login === true || localUser?.is_first_login === '1') && location.pathname !== '/mon-compte' && (
             <div className="mb-6 p-4 sm:p-5 bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 rounded-2xl text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-amber-400/40 animate-in fade-in slide-in-from-top-2">
