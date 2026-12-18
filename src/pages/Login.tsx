@@ -57,6 +57,7 @@ export default function Login() {
   const [showActivateKeyModal, setShowActivateKeyModal] = useState(false);
   const [activateKeyInput, setActivateKeyInput] = useState('');
   const [activateEmailInput, setActivateEmailInput] = useState('');
+  const [pendingActivationPassword, setPendingActivationPassword] = useState('');
   const [activatingKey, setActivatingKey] = useState(false);
   const [activatedPlanResult, setActivatedPlanResult] = useState<any>(null);
 
@@ -78,12 +79,29 @@ export default function Login() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           license_key: activateKeyInput.trim(),
-          admin_email: activateEmailInput.trim() || email.trim() || undefined
+          admin_email: activateEmailInput.trim() || email.trim() || undefined,
+          password: pendingActivationPassword || undefined
         })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Échec de l'activation de la clé");
+      }
+      setPendingActivationPassword('');
+      if (data.token && data.user) {
+        login(data.token, data.user);
+        setShowActivateKeyModal(false);
+        if (data.mustChangePassword || data.user.must_change_password || data.user.is_first_login) {
+          toast.success("Compte école activé ! Veuillez maintenant modifier votre mot de passe.");
+          navigate('/mon-compte', {
+            replace: true,
+            state: { mustChangePassword: true, fromActivation: true }
+          });
+        } else {
+          toast.success(data.message || "Compte école activé avec succès !");
+          navigate('/accueil', { replace: true });
+        }
+        return;
       }
       setActivatedPlanResult(data);
       if (activateEmailInput.trim()) {
@@ -296,15 +314,13 @@ export default function Login() {
           return;
         }
         if (data.requiresActivation) {
+          setActivatedPlanResult(null);
+          setActivateKeyInput('');
+          setPendingActivationPassword(password.trim());
+          setActivateEmailInput(data.email || email.trim());
           setShowActivateKeyModal(true);
-          if (data.schoolKey) {
-            setActivateKeyInput(data.schoolKey);
-          }
-          if (email.trim()) {
-            setActivateEmailInput(email.trim());
-          }
           setError(data.error);
-          toast.error(data.error || "Activation du compte école requise.", { duration: 6000 });
+          toast(data.message || "Veuillez saisir la clé d'abonnement reçue par email.", { icon: '🔑', duration: 6000 });
           return;
         }
         if (data.requiresOtp) {
@@ -962,7 +978,10 @@ export default function Login() {
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg p-6 sm:p-8 space-y-6 shadow-2xl relative">
             <button
               type="button"
-              onClick={() => setShowActivateKeyModal(false)}
+              onClick={() => {
+                setShowActivateKeyModal(false);
+                setPendingActivationPassword('');
+              }}
               className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-all"
             >
               <X size={18} />
@@ -972,9 +991,17 @@ export default function Login() {
               <div className="w-12 h-12 bg-amber-500/20 text-amber-400 rounded-2xl flex items-center justify-center mx-auto border border-amber-500/40 shadow-md">
                 <KeyRound size={24} />
               </div>
-              <h3 className="text-lg font-black text-white">Activation Unique du Compte École</h3>
+              <h3 className="text-lg font-black text-white">Activation du Compte École</h3>
               <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">
-                Cette clé d'activation est valable <strong>une seule fois</strong> pour activer votre compte école. Après cette activation, vous utiliserez <strong>librement votre adresse email avec votre mot de passe</strong> pour accéder à votre espace école.
+                {pendingActivationPassword ? (
+                  <>
+                    Saisissez la <strong>clé d'abonnement</strong> reçue dans votre email de validation pour activer votre établissement. La page de <strong>modification du mot de passe</strong> s'ouvrira automatiquement ensuite.
+                  </>
+                ) : (
+                  <>
+                    Cette clé d'activation est valable <strong>une seule fois</strong> pour activer votre compte école. Après activation, connectez-vous avec votre email et le mot de passe généré pour définir votre mot de passe personnel.
+                  </>
+                )}
               </p>
             </div>
 
@@ -989,7 +1016,9 @@ export default function Login() {
                     Formule {activatedPlanResult.plan}
                   </p>
                   <p className="text-[11px] text-slate-300 mt-2 leading-relaxed">
-                    Votre clé à usage unique a été validée. Votre adresse email est désormais reconnue et autorisée. Connectez-vous librement avec votre email et votre mot de passe.
+                    {activatedPlanResult.requiresPasswordChange
+                      ? "Votre compte est activé. Connectez-vous maintenant avec votre email et le mot de passe reçu par email pour définir votre nouveau mot de passe personnel."
+                      : "Votre clé à usage unique a été validée. Votre adresse email est désormais autorisée. Connectez-vous avec votre email et votre mot de passe."}
                   </p>
                 </div>
                 <button
@@ -1041,7 +1070,10 @@ export default function Login() {
                 <div className="pt-2 flex gap-3">
                   <button
                     type="button"
-                    onClick={() => setShowActivateKeyModal(false)}
+                    onClick={() => {
+                      setShowActivateKeyModal(false);
+                      setPendingActivationPassword('');
+                    }}
                     className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl transition-all"
                   >
                     Annuler

@@ -37,11 +37,14 @@ import {
   CreditCard,
   KeyRound,
   Copy,
-  RotateCcw
+  RotateCcw,
+  Stamp
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from '../contexts/TranslationContext';
 import SchoolCarousel, { SCHOOL_SLIDES } from '../components/SchoolCarousel';
+import ElectronicStampStudio from '../components/ElectronicStampStudio';
 import { formatAcademicYearLibelle, getDefaultDatesForAcademicYear } from '../utils/academicYear';
 import { APIProvider, Map, AdvancedMarker, useMap, useAdvancedMarkerRef } from '@vis.gl/react-google-maps';
 
@@ -231,10 +234,21 @@ const MapComponent = ({ formData, setFormData, onDetectPosition }: { formData: a
 
 export default function SchoolInfo() {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
+  const [searchParams, setSearchParams] = useSearchParams();
   const pathPermission = user.permissions?.find((p: any) => (typeof p === 'string' ? p === '/ecole' : p.path === '/ecole'));
-  const canWrite = ['admin', 'super_admin', 'directeur', 'fondateur', 'direction'].includes(user.role) || (pathPermission && (typeof pathPermission === 'object' ? pathPermission.can_write : true));
+  const isStampManager = ['admin', 'fonde', 'fondateur', 'super_admin', 'direction'].includes(String(user.role || '').toLowerCase());
+  const canWrite = ['admin', 'fonde', 'super_admin', 'directeur', 'fondateur', 'direction'].includes(String(user.role || '').toLowerCase()) || (pathPermission && (typeof pathPermission === 'object' ? pathPermission.can_write : true));
   const { t, setLanguage } = useTranslation();
-  const [activeTab, setActiveTab] = React.useState('general');
+  const initialTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = React.useState(
+    initialTabParam === 'cachet' && isStampManager ? 'cachet' : 'general'
+  );
+  React.useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'cachet' && isStampManager) {
+      setActiveTab('cachet');
+    }
+  }, [searchParams, isStampManager]);
   const [loading, setLoading] = React.useState(true);
   const [selectedYearId, setSelectedYearId] = React.useState<string | number>('all');
   const [yearsList, setYearsList] = React.useState<any[]>([]);
@@ -695,7 +709,7 @@ export default function SchoolInfo() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
+    <div className={`${activeTab === 'cachet' ? 'max-w-6xl' : 'max-w-4xl'} mx-auto space-y-8`}>
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">{t('school_info')}</h1>
@@ -716,23 +730,25 @@ export default function SchoolInfo() {
             </div>
           </div>
         </div>
-        <div className="flex gap-3">
-          <button 
-            onClick={() => fetchSchoolInfo()}
-            disabled={saving}
-            className="px-6 py-3 bg-slate-100 text-slate-600 rounded-2xl font-bold hover:bg-slate-200 transition-all disabled:opacity-50"
-          >
-            {t('cancel')}
-          </button>
-          <button 
-            onClick={handleSubmit}
-            disabled={saving}
-            className="bg-primary-600 text-white px-6 py-3 rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-primary-700 transition-all shadow-lg shadow-primary-200 disabled:opacity-50"
-          >
-            {saving ? <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div> : <Save size={20} />}
-            {t('save')}
-          </button>
-        </div>
+        {activeTab !== 'cachet' && (
+          <div className="flex gap-3">
+            <button 
+              onClick={() => fetchSchoolInfo()}
+              disabled={saving}
+              className="px-6 py-3 bg-slate-100 text-slate-600 rounded-2xl font-bold hover:bg-slate-200 transition-all disabled:opacity-50"
+            >
+              {t('cancel')}
+            </button>
+            <button 
+              onClick={handleSubmit}
+              disabled={saving}
+              className="bg-primary-600 text-white px-6 py-3 rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-primary-700 transition-all shadow-lg shadow-primary-200 disabled:opacity-50"
+            >
+              {saving ? <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div> : <Save size={20} />}
+              {t('save')}
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Carrousel d'immersion scolaire & administration */}
@@ -744,19 +760,19 @@ export default function SchoolInfo() {
 
       <div className="flex flex-wrap gap-2 p-1 bg-slate-100 rounded-2xl w-fit">
         <button 
-          onClick={() => setActiveTab('general')}
+          onClick={() => { setActiveTab('general'); if (searchParams.get('tab')) setSearchParams({}); }}
           className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'general' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
         >
           {t('general_contacts')}
         </button>
         <button 
-          onClick={() => setActiveTab('appearance')}
+          onClick={() => { setActiveTab('appearance'); if (searchParams.get('tab')) setSearchParams({}); }}
           className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all ${activeTab === 'appearance' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
         >
           {t('appearance_language')}
         </button>
         <button 
-          onClick={() => setActiveTab('gallery')}
+          onClick={() => { setActiveTab('gallery'); if (searchParams.get('tab')) setSearchParams({}); }}
           className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${activeTab === 'gallery' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
         >
           <Camera size={16} />
@@ -764,19 +780,32 @@ export default function SchoolInfo() {
           <span className="text-[10px] bg-primary-100 text-primary-700 px-2 py-0.5 rounded-full font-extrabold">5</span>
         </button>
         <button 
-          onClick={() => setActiveTab('academic_year')}
+          onClick={() => { setActiveTab('academic_year'); if (searchParams.get('tab')) setSearchParams({}); }}
           className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${activeTab === 'academic_year' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
         >
           <Calendar size={18} />
           Année & Période
         </button>
         <button 
-          onClick={() => setActiveTab('data_management')}
+          onClick={() => { setActiveTab('data_management'); if (searchParams.get('tab')) setSearchParams({}); }}
           className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 ${activeTab === 'data_management' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
         >
           <Database size={18} />
           Gestion des Données
         </button>
+        {isStampManager && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('cachet');
+              setSearchParams({ tab: 'cachet' });
+            }}
+            className={`px-6 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === 'cachet' ? 'bg-white text-primary-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+          >
+            <Stamp size={18} />
+            Cachet Électronique
+          </button>
+        )}
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-8">
@@ -1456,6 +1485,10 @@ export default function SchoolInfo() {
           </div>
         ) : null}
       </form>
+
+      {activeTab === 'cachet' && isStampManager && (
+        <ElectronicStampStudio schoolInfo={formData} />
+      )}
 
       {/* Modal Transition */}
       <AnimatePresence>

@@ -589,6 +589,18 @@ export default function TeacherAccount() {
               </div>
             </div>
 
+            {(location.state as any)?.fromActivation && (
+              <div className="mb-4 p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-black text-emerald-900 uppercase tracking-tight">Compte École Activé</p>
+                  <p className="text-[11px] text-emerald-800 font-medium leading-relaxed">
+                    Votre clé d'abonnement a été validée. Dernière étape : remplacez le mot de passe généré par le système par votre nouveau mot de passe personnel.
+                  </p>
+                </div>
+              </div>
+            )}
+
             {(user?.must_change_password || (location.state as any)?.mustChangePassword) && (
               <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-3 animate-pulse">
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />

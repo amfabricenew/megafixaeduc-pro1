@@ -1067,7 +1067,26 @@ export default function SchoolRequestsManagement({ onSchoolApproved }: SchoolReq
                       </button>
                     </div>
                   </div>
+                  {approvedCredentialsResult.subscription_key && (
+                    <div className="flex justify-between items-center gap-2">
+                      <span className="text-slate-400">Clé d'abonnement :</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-sky-400 select-all">{approvedCredentialsResult.subscription_key}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(approvedCredentialsResult.subscription_key, "Clé d'abonnement")}
+                          className="p-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-200"
+                          title="Copier la clé d'abonnement"
+                        >
+                          {copiedField === "Clé d'abonnement" ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  L'école est créée en attente d'activation. Après la première connexion avec le mot de passe généré, l'administrateur devra saisir cette clé d'abonnement pour activer le compte et ouvrir la page de modification du mot de passe.
+                </p>
                 <button onClick={() => { setApprovingRequest(null); setApprovedCredentialsResult(null); }} className="w-full py-3 bg-slate-900 text-white font-bold text-xs rounded-xl shadow-lg">Terminer</button>
               </div>
             ) : (

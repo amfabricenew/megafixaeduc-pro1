@@ -5611,6 +5611,25 @@ try { db.prepare("ALTER TABLE plans ADD COLUMN description TEXT").run(); } catch
 try { db.prepare("ALTER TABLE school_info ADD COLUMN latitude REAL").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN longitude REAL").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN geofence_radius INTEGER DEFAULT 200").run(); } catch(e){}
+try { db.prepare("ALTER TABLE school_info ADD COLUMN cachet TEXT").run(); } catch(e){}
+try { db.prepare("ALTER TABLE school_info ADD COLUMN cachet_config TEXT").run(); } catch(e){}
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS school_stamps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      nom TEXT NOT NULL,
+      template TEXT NOT NULL,
+      color TEXT NOT NULL,
+      config_json TEXT NOT NULL,
+      image_data TEXT NOT NULL,
+      is_default INTEGER DEFAULT 0,
+      created_by INTEGER,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+} catch(e){}
 
 try { db.prepare("ALTER TABLE classes ADD COLUMN salle_id INTEGER").run(); } catch(e){}
 try { db.prepare("ALTER TABLE reunions ADD COLUMN salle_id INTEGER").run(); } catch(e){}
@@ -11933,6 +11952,245 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
+  // Electronic Stamp Studio (Cachets électroniques du Fondé / Admin de l'école)
+  const STAMP_ALLOWED_ROLES = new Set(['admin', 'fonde', 'fondateur', 'super_admin', 'direction']);
+  const STAMP_ALLOWED_TEMPLATES = new Set([
+    'round_classic',
+    'round_seal',
+    'oval_admin',
+    'rect_framed',
+    'octagonal_seal',
+    'banner_validation'
+  ]);
+  const MAX_STAMP_IMAGE_BYTES = 2 * 1024 * 1024;
+
+  const isAllowedStampManager = (role: any): boolean =>
+    STAMP_ALLOWED_ROLES.has(String(role || '').toLowerCase());
+
+  const ensureSchoolStampsTable = () => {
+    try { db.prepare("ALTER TABLE school_info ADD COLUMN cachet TEXT").run(); } catch {}
+    try { db.prepare("ALTER TABLE school_info ADD COLUMN cachet_config TEXT").run(); } catch {}
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS school_stamps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id INTEGER NOT NULL,
+        nom TEXT NOT NULL,
+        template TEXT NOT NULL,
+        color TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        image_data TEXT NOT NULL,
+        is_default INTEGER DEFAULT 0,
+        created_by INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+  };
+
+  app.get("/api/school-stamps", authenticateToken, (req: any, res) => {
+    try {
+      if (!isAllowedStampManager(req.user?.role)) {
+        return res.status(403).json({ error: "Accès réservé au fondé / administrateur de l'école." });
+      }
+      if (!req.schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      ensureSchoolStampsTable();
+      const rows = db.prepare(
+        "SELECT id, nom, template, color, config_json, image_data, is_default, created_at, updated_at FROM school_stamps WHERE school_id = ? ORDER BY is_default DESC, updated_at DESC, id DESC"
+      ).all(req.schoolId) as any[];
+      const stamps = rows.map(r => {
+        let config = null;
+        try { config = JSON.parse(r.config_json); } catch {}
+        return {
+          id: r.id,
+          nom: r.nom,
+          template: r.template,
+          color: r.color,
+          config,
+          image_data: r.image_data,
+          is_default: Boolean(r.is_default),
+          created_at: r.created_at,
+          updated_at: r.updated_at
+        };
+      });
+      res.json(stamps);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors du chargement des cachets" });
+    }
+  });
+
+  app.post("/api/school-stamps", authenticateToken, async (req: any, res) => {
+    try {
+      if (!isAllowedStampManager(req.user?.role)) {
+        return res.status(403).json({ error: "Action réservée au fondé / administrateur de l'école." });
+      }
+      if (!req.schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      ensureSchoolStampsTable();
+
+      const nom = String(req.body?.nom || '').trim().slice(0, 100);
+      const template = String(req.body?.template || '');
+      const color = String(req.body?.color || '');
+      const config = req.body?.config;
+      const imageData = String(req.body?.image_data || '');
+      const setAsDefault = Boolean(req.body?.setAsDefault);
+
+      if (!nom) return res.status(400).json({ error: "Le nom du cachet est requis" });
+      if (!STAMP_ALLOWED_TEMPLATES.has(template)) return res.status(400).json({ error: "Modèle de cachet invalide" });
+      if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: "Couleur d'encre invalide" });
+      if (!config || typeof config !== 'object') return res.status(400).json({ error: "Configuration du cachet manquante" });
+      if (!imageData.startsWith('data:image/png;base64,')) return res.status(400).json({ error: "Image PNG invalide" });
+      if (imageData.length > MAX_STAMP_IMAGE_BYTES) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
+
+      const configJson = JSON.stringify(config);
+      if (configJson.length > 1024 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
+
+      const tx = db.transaction(() => {
+        if (setAsDefault) {
+          db.prepare("UPDATE school_stamps SET is_default = 0 WHERE school_id = ?").run(req.schoolId);
+        }
+        const info = db.prepare(`
+          INSERT INTO school_stamps (school_id, nom, template, color, config_json, image_data, is_default, created_by, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        `).run(req.schoolId, nom, template, color, configJson, imageData, setAsDefault ? 1 : 0, req.userId || null);
+
+        if (setAsDefault) {
+          db.prepare("UPDATE school_info SET cachet = ?, cachet_config = ? WHERE id = ?").run(imageData, configJson, req.schoolId);
+        }
+        return info.lastInsertRowid;
+      });
+
+      const newId = tx();
+      logActivity(req.userId, 'CREATE', 'SCHOOL_STAMP', newId, { nom, template, setAsDefault }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'school_stamp_create');
+      res.status(201).json({
+        success: true,
+        id: newId,
+        is_default: setAsDefault
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de l'enregistrement du cachet" });
+    }
+  });
+
+  app.put("/api/school-stamps/:id", authenticateToken, async (req: any, res) => {
+    try {
+      if (!isAllowedStampManager(req.user?.role)) {
+        return res.status(403).json({ error: "Action réservée au fondé / administrateur de l'école." });
+      }
+      if (!req.schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      ensureSchoolStampsTable();
+
+      const stampId = Number(req.params.id);
+      const existing = db.prepare("SELECT id, is_default FROM school_stamps WHERE id = ? AND school_id = ?").get(stampId, req.schoolId) as any;
+      if (!existing) return res.status(404).json({ error: "Cachet introuvable" });
+
+      const nom = String(req.body?.nom || '').trim().slice(0, 100);
+      const template = String(req.body?.template || '');
+      const color = String(req.body?.color || '');
+      const config = req.body?.config;
+      const imageData = String(req.body?.image_data || '');
+      const setAsDefault = req.body?.setAsDefault !== undefined ? Boolean(req.body.setAsDefault) : Boolean(existing.is_default);
+
+      if (!nom) return res.status(400).json({ error: "Le nom du cachet est requis" });
+      if (!STAMP_ALLOWED_TEMPLATES.has(template)) return res.status(400).json({ error: "Modèle de cachet invalide" });
+      if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: "Couleur d'encre invalide" });
+      if (!config || typeof config !== 'object') return res.status(400).json({ error: "Configuration du cachet manquante" });
+      if (!imageData.startsWith('data:image/png;base64,')) return res.status(400).json({ error: "Image PNG invalide" });
+      if (imageData.length > MAX_STAMP_IMAGE_BYTES) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
+
+      const configJson = JSON.stringify(config);
+      if (configJson.length > 1024 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
+
+      const tx = db.transaction(() => {
+        if (setAsDefault) {
+          db.prepare("UPDATE school_stamps SET is_default = 0 WHERE school_id = ?").run(req.schoolId);
+        }
+        db.prepare(`
+          UPDATE school_stamps
+          SET nom = ?, template = ?, color = ?, config_json = ?, image_data = ?, is_default = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND school_id = ?
+        `).run(nom, template, color, configJson, imageData, setAsDefault ? 1 : 0, stampId, req.schoolId);
+
+        if (setAsDefault) {
+          db.prepare("UPDATE school_info SET cachet = ?, cachet_config = ? WHERE id = ?").run(imageData, configJson, req.schoolId);
+        }
+      });
+
+      tx();
+      logActivity(req.userId, 'UPDATE', 'SCHOOL_STAMP', stampId, { nom, template, setAsDefault }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'school_stamp_update');
+      res.json({ success: true, id: stampId, is_default: setAsDefault });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du cachet" });
+    }
+  });
+
+  app.post("/api/school-stamps/:id/set-default", authenticateToken, async (req: any, res) => {
+    try {
+      if (!isAllowedStampManager(req.user?.role)) {
+        return res.status(403).json({ error: "Action réservée au fondé / administrateur de l'école." });
+      }
+      if (!req.schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      ensureSchoolStampsTable();
+
+      const stampId = Number(req.params.id);
+      const stamp = db.prepare(
+        "SELECT id, nom, config_json, image_data FROM school_stamps WHERE id = ? AND school_id = ?"
+      ).get(stampId, req.schoolId) as any;
+      if (!stamp) return res.status(404).json({ error: "Cachet introuvable" });
+
+      const tx = db.transaction(() => {
+        db.prepare("UPDATE school_stamps SET is_default = 0 WHERE school_id = ?").run(req.schoolId);
+        db.prepare("UPDATE school_stamps SET is_default = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND school_id = ?").run(stampId, req.schoolId);
+        db.prepare("UPDATE school_info SET cachet = ?, cachet_config = ? WHERE id = ?").run(stamp.image_data, stamp.config_json, req.schoolId);
+      });
+      tx();
+
+      logActivity(req.userId, 'SET_DEFAULT', 'SCHOOL_STAMP', stampId, { nom: stamp.nom }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'school_stamp_default');
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de l'activation du cachet officiel" });
+    }
+  });
+
+  app.delete("/api/school-stamps/:id", authenticateToken, async (req: any, res) => {
+    try {
+      if (!isAllowedStampManager(req.user?.role)) {
+        return res.status(403).json({ error: "Action réservée au fondé / administrateur de l'école." });
+      }
+      if (!req.schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      ensureSchoolStampsTable();
+
+      const stampId = Number(req.params.id);
+      const stamp = db.prepare("SELECT id, nom, is_default FROM school_stamps WHERE id = ? AND school_id = ?").get(stampId, req.schoolId) as any;
+      if (!stamp) return res.status(404).json({ error: "Cachet introuvable" });
+
+      const tx = db.transaction(() => {
+        db.prepare("DELETE FROM school_stamps WHERE id = ? AND school_id = ?").run(stampId, req.schoolId);
+        if (stamp.is_default) {
+          db.prepare("UPDATE school_info SET cachet = NULL, cachet_config = NULL WHERE id = ?").run(req.schoolId);
+        }
+      });
+      tx();
+
+      logActivity(req.userId, 'DELETE', 'SCHOOL_STAMP', stampId, { nom: stamp.nom }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'school_stamp_delete');
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de la suppression du cachet" });
+    }
+  });
+
   // School Subscription Endpoints
   app.get("/api/school-subscription", authenticateToken, (req: any, res) => {
     try {
@@ -15816,40 +16074,140 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.get("/api/eleves/:id/parent-account", authenticateToken, (req: any, res) => {
     try {
-      const account = db.prepare("SELECT email FROM utilisateurs WHERE eleve_id = ? AND role = 'parent' AND school_id = ?").get(req.params.id, req.schoolId) as any;
-      res.json({ identifier: account?.email || null });
+      const canSeeInitialPwd = req.user?.role !== 'parent' && req.user?.role !== 'eleve';
+      const userCols = db.prepare("PRAGMA table_info(utilisateurs)").all() as any[];
+      const hasIdentifiant = userCols.some(c => c.name === 'identifiant');
+      const hasInitialPwd = userCols.some(c => c.name === 'mot_de_passe_initial');
+      const hasPwdChanged = userCols.some(c => c.name === 'default_password_changed');
+      const selectParts = [
+        hasIdentifiant ? "COALESCE(NULLIF(identifiant, ''), email) as identifier" : "email as identifier",
+        hasInitialPwd ? "mot_de_passe_initial" : "NULL as mot_de_passe_initial",
+        hasPwdChanged ? "COALESCE(default_password_changed, 0) as default_password_changed" : "0 as default_password_changed"
+      ];
+      const account = db.prepare(
+        `SELECT ${selectParts.join(', ')} FROM utilisateurs WHERE eleve_id = ? AND role = 'parent' AND school_id = ? ORDER BY id DESC LIMIT 1`
+      ).get(req.params.id, req.schoolId) as any;
+      if (!account) {
+        return res.json({ identifier: null, password: null, password_changed: false });
+      }
+      const passwordChanged = Number(account.default_password_changed) === 1 || !account.mot_de_passe_initial;
+      res.json({
+        identifier: account.identifier || null,
+        password: (canSeeInitialPwd && !passwordChanged) ? account.mot_de_passe_initial : null,
+        password_changed: passwordChanged
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
+  const stripAccentsForId = (value: string): string =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const abbreviateSchoolNameForParentId = (rawName: string): string => {
+    const cleaned = stripAccentsForId(rawName || 'Ecole').trim();
+    const words = cleaned
+      .split(/[^a-zA-Z0-9]+/)
+      .filter(Boolean);
+    if (words.length === 0) return 'Ecole';
+    const compact = words.join('');
+    if (compact.length <= 15) return compact;
+
+    const stopWords = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'a', 'au', 'aux', 'en', 'pour', 'sur']);
+    const significant = words.filter(w => !stopWords.has(w.toLowerCase()));
+    const sourceWords = significant.length > 0 ? significant : words;
+
+    // Build acronym from significant words first
+    const acronym = sourceWords.map(w => w[0].toUpperCase()).join('');
+    if (acronym.length >= 3 && acronym.length <= 15) {
+      return acronym;
+    }
+    if (acronym.length > 15) {
+      return acronym.slice(0, 15);
+    }
+
+    // If acronym is too short (e.g. 1-2 long words), take capitalized prefix chunks up to 15 chars
+    const joined = sourceWords
+      .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join('');
+    return joined.slice(0, 15) || 'Ecole';
+  };
+
+  const formatPersonPartForParentId = (value: string): string => {
+    const tokens = stripAccentsForId(value || '')
+      .split(/[^a-zA-Z0-9]+/)
+      .filter(Boolean)
+      .map(tok => tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase());
+    return tokens.join('_');
+  };
+
+  const getShortestStudentFirstName = (prenom: string): string => {
+    const rawTokens = stripAccentsForId(prenom || '')
+      .split(/[\s,'\-]+/)
+      .map(t => t.replace(/[^a-zA-Z0-9]/g, ''))
+      .filter(Boolean);
+    if (rawTokens.length === 0) return 'Eleve';
+    const candidates = rawTokens.filter(t => t.length >= 2);
+    const pool = candidates.length > 0 ? candidates : rawTokens;
+    let shortest = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].length < shortest.length) {
+        shortest = pool[i];
+      }
+    }
+    return shortest.charAt(0).toUpperCase() + shortest.slice(1).toLowerCase();
+  };
+
+  const generateParentPassword = (prenom: string): string => {
+    const shortName = getShortestStudentFirstName(prenom);
+    const minDigits = Math.max(4, 8 - shortName.length - 1);
+    const minVal = Math.pow(10, minDigits - 1);
+    const maxVal = Math.pow(10, minDigits);
+    const digits = crypto.randomInt(minVal, maxVal).toString();
+    return `${shortName}@${digits}`;
+  };
+
   // Eleves
   app.post("/api/eleves/generate-accounts", authenticateToken, async (req: any, res) => {
+    if (req.user?.role === 'parent' || req.user?.role === 'eleve') {
+      return res.status(403).json({ error: "Accès non autorisé" });
+    }
     const { studentIds } = req.body;
     if (!studentIds || !Array.isArray(studentIds) || studentIds.length === 0) {
       return res.status(400).json({ error: "Aucun élève sélectionné" });
     }
 
     try {
-      // DEBUG: Check table info
-      const tableInfo = db.prepare("PRAGMA table_info(utilisateurs)").all();
-      const hasEleveId = tableInfo.some((col: any) => col.name === 'eleve_id');
-      if (!hasEleveId) {
-        try {
-          db.prepare("ALTER TABLE utilisateurs ADD COLUMN eleve_id INTEGER REFERENCES eleves(id)").run();
-        } catch(e) { /* ignore */ }
+      const tableInfo = db.prepare("PRAGMA table_info(utilisateurs)").all() as any[];
+      const existingCols = new Set(tableInfo.map((col: any) => col.name));
+      if (!existingCols.has('eleve_id')) {
+        try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN eleve_id INTEGER REFERENCES eleves(id)").run(); } catch (e) { /* ignore */ }
+      }
+      if (!existingCols.has('identifiant')) {
+        try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN identifiant TEXT").run(); } catch (e) { /* ignore */ }
+      }
+      if (!existingCols.has('mot_de_passe_initial')) {
+        try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN mot_de_passe_initial TEXT").run(); } catch (e) { /* ignore */ }
+      }
+      if (!existingCols.has('default_password_changed')) {
+        try { db.prepare("ALTER TABLE utilisateurs ADD COLUMN default_password_changed INTEGER DEFAULT 0").run(); } catch (e) { /* ignore */ }
       }
 
       const school = db.prepare("SELECT nom FROM school_info WHERE id = ?").get(req.schoolId) as any;
-      const schoolName = (school?.nom || "Ecole").replace(/\s+/g, "");
-      
+      const schoolAbbr = abbreviateSchoolNameForParentId(school?.nom || "Ecole");
+
       const results: any[] = [];
       const errors: any[] = [];
 
       const insertUser = db.prepare(`
-        INSERT INTO utilisateurs (nom, email, mot_de_passe, role, approuve, is_first_login, permissions, school_id, eleve_id, can_write)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO utilisateurs (nom, email, identifiant, mot_de_passe, mot_de_passe_initial, role, approuve, is_first_login, default_password_changed, permissions, school_id, eleve_id, can_write)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
+      const checkIdentifierExists = db.prepare(
+        "SELECT id FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?)) LIMIT 1"
+      );
 
       for (const id of studentIds) {
         const student = db.prepare("SELECT * FROM eleves WHERE id = ? AND school_id = ?").get(id, req.schoolId) as any;
@@ -15858,38 +16216,50 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           continue;
         }
 
-        // identifier format: Nom&prénoms_élève@nom_école
-        const safeNom = (student.nom || "").replace(/\s+/g, '');
-        const safePrenom = (student.prenom || "").replace(/\s+/g, '');
-        const identifier = `${safeNom}&${safePrenom}_${student.id}@${schoolName}`;
-        
-        // Generate a random 8-character password
-        const password = Math.random().toString(36).slice(-2) + Math.floor(100000 + Math.random() * 900000).toString();
+        // Check if parent account already exists for this student
+        const existing = db.prepare(
+          "SELECT id FROM utilisateurs WHERE eleve_id = ? AND role = 'parent' AND school_id = ?"
+        ).get(student.id, req.schoolId);
+        if (existing) {
+          errors.push({ student: `${student.nom} ${student.prenom}`, error: "Compte déjà existant" });
+          continue;
+        }
+
+        // identifier format: Nom_prenoms@ecole (school name abbreviated if > 15 chars)
+        const safeNom = formatPersonPartForParentId(student.nom || '') || 'Eleve';
+        const safePrenom = formatPersonPartForParentId(student.prenom || '') || String(student.id);
+        const baseLocal = `${safeNom}_${safePrenom}`;
+        let identifier = `${baseLocal}@${schoolAbbr}`;
+        let suffix = 2;
+        while (checkIdentifierExists.get(identifier, identifier)) {
+          identifier = `${baseLocal}_${suffix}@${schoolAbbr}`;
+          suffix++;
+        }
+
+        // Password starts with the student's shortest first name
+        const password = generateParentPassword(student.prenom || student.nom || '');
         const hashedPassword = bcrypt.hashSync(password, 10);
 
         try {
-          // Check if account already exists for this student
-          const existing = db.prepare("SELECT id FROM utilisateurs WHERE eleve_id = ? AND school_id = ?").get(student.id, req.schoolId);
-          if (existing) {
-            errors.push({ student: `${student.nom} ${student.prenom}`, error: "Compte déjà existant" });
-            continue;
-          }
-
           insertUser.run(
-            `${student.nom} ${student.prenom}`,
+            `${student.nom} ${student.prenom}`.trim(),
+            identifier,
             identifier,
             hashedPassword,
+            password,
             'parent',
             1, // auto approve
-            0, // not first login
-            JSON.stringify(['/notes', '/mon-enfant']), // matching the new route
+            0, // not first login forced redirect
+            0, // default password not yet changed
+            JSON.stringify(['/notes', '/mon-enfant']),
             req.schoolId,
             student.id,
             0 // cannot write
           );
 
           results.push({
-            student: `${student.nom} ${student.prenom}`,
+            studentId: student.id,
+            student: `${student.nom} ${student.prenom}`.trim(),
             identifier,
             password
           });
@@ -16030,6 +16400,38 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const { classeId } = req.query;
       const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
+      const canSeeParentCreds = req.user?.role !== 'parent' && req.user?.role !== 'eleve';
+      const userCols = db.prepare("PRAGMA table_info(utilisateurs)").all() as any[];
+      const hasIdentifiantCol = userCols.some(c => c.name === 'identifiant');
+      const hasInitialPwdCol = userCols.some(c => c.name === 'mot_de_passe_initial');
+      const hasPwdChangedCol = userCols.some(c => c.name === 'default_password_changed');
+      const hasEleveIdCol = userCols.some(c => c.name === 'eleve_id');
+
+      const parentSelectCols = (hasEleveIdCol && canSeeParentCreds)
+        ? `,
+          pu.id as parent_account_id,
+          ${hasIdentifiantCol ? "COALESCE(NULLIF(pu.identifiant, ''), pu.email)" : "pu.email"} as parent_identifiant,
+          ${hasInitialPwdCol ? "pu.mot_de_passe_initial" : "NULL"} as parent_mot_de_passe_initial,
+          ${hasPwdChangedCol ? "COALESCE(pu.default_password_changed, 0)" : "0"} as parent_default_password_changed`
+        : `,
+          NULL as parent_account_id,
+          NULL as parent_identifiant,
+          NULL as parent_mot_de_passe_initial,
+          0 as parent_default_password_changed`;
+
+      const parentJoinSql = (hasEleveIdCol && canSeeParentCreds)
+        ? `
+        LEFT JOIN (
+          SELECT eleve_id, MAX(id) as parent_user_id
+          FROM utilisateurs
+          WHERE role = 'parent'
+            AND eleve_id IS NOT NULL
+            AND (school_id = ? OR school_id IS NULL)
+          GROUP BY eleve_id
+        ) pua ON pua.eleve_id = e.id
+        LEFT JOIN utilisateurs pu ON pu.id = pua.parent_user_id`
+        : '';
+
       let query = `
         SELECT 
           e.*, 
@@ -16056,7 +16458,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           adh.numero_adherent as adherent_biblio_code,
           adh.statut as adherent_biblio_statut,
           adh.date_expiration as adherent_biblio_expiration,
-          adh.montant_cotisation_du as adherent_biblio_cotisation_due
+          adh.montant_cotisation_du as adherent_biblio_cotisation_due${parentSelectCols}
         FROM eleves e 
         LEFT JOIN eleve_annees ea ON (e.id = ea.eleve_id AND ea.annee_id = ?)
         LEFT JOIN classes c ON COALESCE(NULLIF(ea.classe_id, 0), NULLIF(e.classe_id, 0)) = c.id 
@@ -16080,13 +16482,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           FROM adherents_bibliotheque
           WHERE school_id = ? OR school_id IS NULL
           GROUP BY eleve_id
-        ) adh ON adh.eleve_id = e.id
+        ) adh ON adh.eleve_id = e.id${parentJoinSql}
         WHERE (? IS NULL OR ? = 0 OR e.school_id = ? OR e.school_id IS NULL) ${cycleFilter}
       `;
       const params: any[] = [
         yearId,
         yearId, schoolId,
         schoolId,
+        ...(hasEleveIdCol && canSeeParentCreds ? [schoolId] : []),
         schoolId, schoolId, schoolId
       ];
       
@@ -16112,8 +16515,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const scolaritePayee = Number(e.total_paye_scolarite || 0);
         const resteScolarite = Math.max(0, scolariteDue - scolaritePayee);
 
+        const parentPasswordChanged = Boolean(e.parent_account_id) && (Number(e.parent_default_password_changed) === 1 || !e.parent_mot_de_passe_initial);
+
         return {
           ...e,
+          parent_account_id: canSeeParentCreds ? (e.parent_account_id || null) : null,
+          parent_identifiant: canSeeParentCreds ? (e.parent_identifiant || null) : null,
+          parent_mot_de_passe_initial: (canSeeParentCreds && !parentPasswordChanged) ? (e.parent_mot_de_passe_initial || null) : null,
+          parent_password_changed: parentPasswordChanged,
           arrieres_scolarite: arrieresRestant,
           arrieres_initial: arrieresInitial,
           arrieres_paye: arrieresPaye,
@@ -26292,14 +26701,15 @@ function executeYearTransition(
 
     // Check if the school account is awaiting manual key activation
     if (user.role !== 'super_admin' && user.school_id) {
-      const userSchool = db.prepare("SELECT nom, statut_abonnement, subscription_key FROM school_info WHERE id = ?").get(user.school_id) as any;
+      const userSchool = db.prepare("SELECT nom, statut_abonnement FROM school_info WHERE id = ?").get(user.school_id) as any;
       if (userSchool && userSchool.statut_abonnement === 'en_attente_activation') {
         return res.status(403).json({
           success: false,
           requiresActivation: true,
-          schoolKey: userSchool.subscription_key,
-          error: `Votre compte pour « ${userSchool.nom} » a été créé mais nécessite l'activation manuelle avec votre clé reçue.`,
-          message: "Veuillez valider votre clé d'abonnement pour finaliser l'activation de votre compte école."
+          schoolName: userSchool.nom,
+          email: user.email,
+          error: `Votre compte pour « ${userSchool.nom} » nécessite l'activation avec la clé d'abonnement envoyée par email.`,
+          message: "Saisissez votre clé d'abonnement pour activer votre compte école et définir votre nouveau mot de passe personnel."
         });
       }
     }
@@ -28213,6 +28623,7 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
     try {
       const keyInput = req.body.license_key || req.body.licenseKey || req.body.key;
       const emailInput = req.body.admin_email || req.body.email;
+      const passwordInput = typeof req.body.password === 'string' ? req.body.password.trim() : '';
       const schoolIdInput = req.body.school_id || req.body.schoolId;
       const schoolNameInput = req.body.school_name || req.body.schoolName;
 
@@ -28230,29 +28641,101 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
         return res.status(400).json({ success: false, error: "Cette clé d'abonnement a été révoquée par l'administrateur." });
       }
 
-      // Determine target school
-      let targetSchoolId = schoolIdInput || req.schoolId;
+      // Resolve caller school (if provided or implied by email)
+      let callerSchoolId = schoolIdInput || req.schoolId;
+      let callerUser: any = null;
+      if (emailInput) {
+        callerUser = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(emailInput.trim()) as any;
+        if (callerUser && !callerSchoolId) {
+          callerSchoolId = callerUser.school_id;
+        }
+      }
+
+      // Determine target school and prevent cross-school key hijack
+      let targetSchoolId = callerSchoolId;
+      if (license.school_id) {
+        if (callerSchoolId && Number(callerSchoolId) !== Number(license.school_id)) {
+          return res.status(403).json({
+            success: false,
+            error: "Cette clé d'abonnement n'est pas associée à votre établissement."
+          });
+        }
+        targetSchoolId = license.school_id;
+      }
 
       if (!targetSchoolId && schoolNameInput) {
         const found = db.prepare("SELECT id FROM school_info WHERE LOWER(TRIM(nom)) = LOWER(TRIM(?))").get(schoolNameInput.trim()) as any;
         if (found) targetSchoolId = found.id;
       }
 
-      if (!targetSchoolId && emailInput) {
-        const user = db.prepare("SELECT school_id FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(emailInput.trim()) as any;
-        if (user) targetSchoolId = user.school_id;
+      // Verify password strictly before mutating or issuing a session when password is supplied
+      let verifiedLoginUser: any = null;
+      if (passwordInput && callerUser) {
+        let isPwdValid = false;
+        try {
+          isPwdValid = bcrypt.compareSync(passwordInput, callerUser.mot_de_passe);
+        } catch {
+          isPwdValid = false;
+        }
+        if (!isPwdValid && callerUser.mot_de_passe === passwordInput) isPwdValid = true;
+        if (!isPwdValid && callerUser.mot_de_passe_initial === passwordInput) isPwdValid = true;
+        if (!isPwdValid) {
+          return res.status(401).json({
+            success: false,
+            error: "Mot de passe initial incorrect. Veuillez vous reconnecter avec le mot de passe reçu par email."
+          });
+        }
+        verifiedLoginUser = callerUser;
       }
 
-      if (!targetSchoolId && license.school_id) {
-        targetSchoolId = license.school_id;
-      }
+      const buildPostActivationAuth = async (targetUser: any) => {
+        if (!targetUser) return {};
+        const rolePerms = db.prepare("SELECT permissions FROM role_permissions WHERE role = ? AND school_id = ?").get(targetUser.role, targetUser.school_id) as any;
+        const defaultPermissions = rolePerms ? JSON.parse(rolePerms.permissions) : [];
+        let parsedPermissions = defaultPermissions;
+        try {
+          if (targetUser.permissions) parsedPermissions = JSON.parse(targetUser.permissions);
+        } catch {}
+
+        await waitForCanonicalJwtSecretSync(!hasSyncedCanonicalJwtSecret || !lastJwtSyncSucceeded, 6000);
+        const sid = createAuthSession(targetUser.id);
+        const token = signSessionJwt({
+          id: targetUser.id,
+          email: targetUser.email,
+          role: targetUser.role,
+          schoolId: targetUser.school_id,
+          eleve_id: targetUser.eleve_id,
+          enseignant_id: targetUser.enseignant_id,
+          sid,
+          lastSeen: new Date().toISOString()
+        });
+
+        const mustChange = Number(targetUser.must_change_password || 0) === 1 || Number(targetUser.default_password_changed || 0) === 0;
+        return {
+          token,
+          mustChangePassword: mustChange,
+          user: {
+            id: targetUser.id,
+            nom: targetUser.nom,
+            email: targetUser.email,
+            role: targetUser.role,
+            school_id: targetUser.school_id,
+            is_first_login: mustChange ? 1 : Number(targetUser.is_first_login || 0),
+            must_change_password: mustChange ? 1 : Number(targetUser.must_change_password || 0),
+            can_write: targetUser.can_write,
+            is_test_account: targetUser.is_test_account || 0,
+            enseignant_id: targetUser.enseignant_id || null,
+            eleve_id: targetUser.eleve_id || null,
+            permissions: parsedPermissions
+          }
+        };
+      };
 
       // Enforce single-use rule for subscription activation keys
       if (license.status === 'used') {
         const alreadySchool = license.school_id ? db.prepare("SELECT id, nom, statut_abonnement FROM school_info WHERE id = ?").get(license.school_id) as any : null;
         const schoolNameInfo = alreadySchool?.nom || license.school_name || "votre établissement";
         
-        // If this key is being activated/re-checked for this same school, return a clear success status rather than a blocking error
         let isSameSchool = false;
         if (targetSchoolId && alreadySchool && Number(targetSchoolId) === Number(alreadySchool.id)) {
           isSameSchool = true;
@@ -28265,15 +28748,17 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
         }
 
         if (isSameSchool) {
+          const authBundle = verifiedLoginUser ? await buildPostActivationAuth(verifiedLoginUser) : {};
           return res.json({ 
             success: true, 
             already_active: true,
-            message: `Votre compte école pour « ${schoolNameInfo} » est déjà activé avec succès pour la formule « ${license.plan_name} ». Vous pouvez vous connecter librement avec votre adresse email et votre mot de passe.`,
+            message: `Votre compte école pour « ${schoolNameInfo} » est déjà activé avec succès pour la formule « ${license.plan_name} ».`,
             plan: license.plan_name,
             license_key: cleanKey,
             school_id: alreadySchool?.id || targetSchoolId,
             expires_at: license.expires_at,
-            features: typeof license.features === 'string' ? JSON.parse(license.features || '[]') : license.features
+            features: typeof license.features === 'string' ? JSON.parse(license.features || '[]') : license.features,
+            ...authBundle
           });
         }
 
@@ -28290,7 +28775,6 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
       }
 
       if (!targetSchoolId) {
-        // If still no school, pick the first school or create one
         const firstSchool = db.prepare("SELECT id FROM school_info ORDER BY id ASC LIMIT 1").get() as any;
         if (firstSchool) {
           targetSchoolId = firstSchool.id;
@@ -28301,10 +28785,9 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
         }
       }
 
-      // Apply subscription formula and expiry date to the school
       const expiryDate = license.expires_at || new Date(Date.now() + (license.duration_days || 365) * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
-      // Atomic activation transaction
+      // Atomic activation transaction — preserve must_change_password & is_first_login until user sets their own password
       const activateTx = db.transaction(() => {
         db.prepare(`
           UPDATE school_info 
@@ -28312,36 +28795,44 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
           WHERE id = ?
         `).run(license.plan_name, expiryDate, cleanKey, targetSchoolId);
 
-        // Unlock all features for this school
         try {
           db.prepare("DELETE FROM school_feature_locks WHERE school_id = ?").run(targetSchoolId);
         } catch (e) {}
 
-        // Update license record with school association and mark as USED (single-use)
         db.prepare(`
           UPDATE subscription_licenses 
           SET school_id = ?, used_at = CURRENT_TIMESTAMP, status = 'used'
           WHERE license_key = ?
         `).run(targetSchoolId, cleanKey);
 
-        // Automatically approve and authorize the school admin user so they log in freely with email and password
         if (emailInput) {
           db.prepare(`
             UPDATE utilisateurs 
-            SET approuve = 1, is_first_login = 0, otp_code = NULL, otp_expiry = NULL, school_id = ?
+            SET approuve = 1,
+                otp_code = NULL,
+                otp_expiry = NULL,
+                is_first_login = CASE WHEN COALESCE(must_change_password, 0) = 1 OR COALESCE(default_password_changed, 0) = 0 THEN 1 ELSE 0 END,
+                school_id = ?
             WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
           `).run(targetSchoolId, emailInput.trim());
         }
         if (license.client_email) {
           db.prepare(`
             UPDATE utilisateurs 
-            SET approuve = 1, is_first_login = 0, otp_code = NULL, otp_expiry = NULL, school_id = ?
+            SET approuve = 1,
+                otp_code = NULL,
+                otp_expiry = NULL,
+                is_first_login = CASE WHEN COALESCE(must_change_password, 0) = 1 OR COALESCE(default_password_changed, 0) = 0 THEN 1 ELSE 0 END,
+                school_id = ?
             WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
           `).run(targetSchoolId, license.client_email.trim());
         }
         db.prepare(`
           UPDATE utilisateurs 
-          SET approuve = 1, is_first_login = 0, otp_code = NULL, otp_expiry = NULL 
+          SET approuve = 1,
+              otp_code = NULL,
+              otp_expiry = NULL,
+              is_first_login = CASE WHEN COALESCE(must_change_password, 0) = 1 OR COALESCE(default_password_changed, 0) = 0 THEN 1 ELSE 0 END
           WHERE school_id = ? AND role = 'admin'
         `).run(targetSchoolId);
       });
@@ -28352,8 +28843,19 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
       (req as any)._checkpointSaved = true;
       await saveCheckpoint('activate_license_key');
 
-      // Log activity
-      logActivity(req.userId || 1, 'LICENSE_KEY_ACTIVATED', 'SCHOOL', targetSchoolId, {
+      const refreshedAdmin = verifiedLoginUser
+        ? (db.prepare("SELECT * FROM utilisateurs WHERE id = ?").get(verifiedLoginUser.id) as any)
+        : (db.prepare("SELECT id, must_change_password, default_password_changed, is_first_login FROM utilisateurs WHERE school_id = ? AND role = 'admin' ORDER BY id ASC LIMIT 1").get(targetSchoolId) as any);
+
+      const authBundle = verifiedLoginUser && refreshedAdmin
+        ? await buildPostActivationAuth(refreshedAdmin)
+        : {};
+
+      const requiresPasswordChange = Boolean(
+        refreshedAdmin && (Number(refreshedAdmin.must_change_password || 0) === 1 || Number(refreshedAdmin.default_password_changed || 0) === 0)
+      );
+
+      logActivity(verifiedLoginUser?.id || req.userId || 1, 'LICENSE_KEY_ACTIVATED', 'SCHOOL', targetSchoolId, {
         license_key: cleanKey,
         plan: license.plan_name,
         school_id: targetSchoolId
@@ -28363,12 +28865,16 @@ L'équipe MégafixaEduc Pro vous souhaite une excellente réussite académique !
 
       res.json({
         success: true,
-        message: `Félicitations ! Votre compte école a été activé avec succès pour la formule « ${license.plan_name} ». La clé a été validée (usage unique). Vous pouvez désormais vous connecter librement avec votre adresse email et votre mot de passe pour accéder à votre espace école.`,
+        requiresPasswordChange,
+        message: requiresPasswordChange
+          ? `Félicitations ! Votre compte école a été activé avec succès pour la formule « ${license.plan_name} ». Veuillez maintenant définir votre nouveau mot de passe personnel.`
+          : `Félicitations ! Votre compte école a été activé avec succès pour la formule « ${license.plan_name} ».`,
         plan: license.plan_name,
         license_key: cleanKey,
         school_id: targetSchoolId,
         expires_at: expiryDate,
-        features: features || getPlanFeaturesList(license.plan_name)
+        features: features || getPlanFeaturesList(license.plan_name),
+        ...authBundle
       });
     } catch (err: any) {
       console.error("Error activating license key:", err);
@@ -37321,12 +37827,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       let newSchoolId = 0;
 
       const approveTx = db.transaction(() => {
-        // 1. Create School Record
+        // 1. Create School Record (pending subscription key activation)
         const schoolResult = db.prepare(`
           INSERT INTO school_info (
             nom, code_ecole, email, telephone, adresse, pays, devise,
             plan_abonnement, statut_abonnement, date_fin_abonnement, subscription_key
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'actif', ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'en_attente_activation', ?, ?)
         `).run(
           request.nom_ecole.trim(),
           finalCode,
@@ -37355,12 +37861,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           newSchoolId
         );
 
-        // 3. Create Subscription License Record
+        // 3. Create Subscription License Record (available for first-login activation)
         try {
           db.prepare(`
             INSERT INTO subscription_licenses (
               license_key, plan_name, plan_code, school_name, school_id, client_email, client_name, client_phone, duration_days, status, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
           `).run(
             subscriptionKey,
             plan,
@@ -37419,22 +37925,29 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         try {
           const mailRes = await sendMailWithFallback({
             to: approveRecipients,
-            subject: `🎉 Bienvenue sur MégafixaEduc Pro ! Votre compte école « ${request.nom_ecole} » est actif`,
-            text: `Bonjour ${request.demandeur_nom},\n\nFélicitations ! Votre demande pour « ${request.nom_ecole} » (Réf: ${request.reference}) a été acceptée et votre compte établissement est désormais actif.\n\nVos identifiants sécurisés :\n- Code École : ${finalCode}\n- Email Admin : ${cleanEmail}\n- Mot de passe unique : ${defaultPassword}\n\nConnectez-vous ici : ${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}\n\nPour votre sécurité, il vous sera demandé de modifier ce mot de passe dès votre première connexion.\n\nCordialement,\nL'équipe MégafixaEduc Pro`,
+            subject: `🎉 Votre compte école « ${request.nom_ecole} » est validé — Clé d'activation incluse`,
+            text: `Bonjour ${request.demandeur_nom},\n\nFélicitations ! Votre demande pour « ${request.nom_ecole} » (Réf: ${request.reference}) a été acceptée.\n\nVos identifiants et votre clé d'activation :\n- Code École : ${finalCode}\n- Email Admin : ${cleanEmail}\n- Mot de passe unique généré : ${defaultPassword}\n- Clé d'abonnement (Activation unique) : ${subscriptionKey}\n\nÉtapes pour démarrer :\n1. Connectez-vous ici : ${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}\n2. Saisissez votre clé d'abonnement ci-dessus pour activer votre compte école.\n3. La page de modification du mot de passe s'ouvrira automatiquement juste après l'activation.\n\nCordialement,\nL'équipe MégafixaEduc Pro`,
             html: `<div style="font-family:sans-serif;padding:24px;background:#f8fafc;border-radius:16px;max-width:560px;margin:auto;">
               <h2 style="color:#0f172a;margin-top:0;">Félicitations et bienvenue ! 🎉</h2>
               <p style="color:#334155;font-size:14px;line-height:1.6;">Bonjour <strong>${request.demandeur_nom}</strong>,</p>
-              <p style="color:#334155;font-size:14px;line-height:1.6;">Votre demande pour <strong>${request.nom_ecole}</strong> (Réf: ${request.reference}) a été validée et votre compte est actif.</p>
+              <p style="color:#334155;font-size:14px;line-height:1.6;">Votre demande pour <strong>${request.nom_ecole}</strong> (Réf: ${request.reference}) a été validée. Votre compte est prêt à être activé.</p>
               <div style="background:#ffffff;border:1px solid #cbd5e1;padding:18px;border-radius:12px;margin:20px 0;">
-                <h4 style="margin-top:0;color:#4f46e5;">Vos Accès Administrateur Uniques</h4>
+                <h4 style="margin-top:0;color:#4f46e5;">Vos Accès Administrateur &amp; Clé d'Activation</h4>
                 <p style="margin:6px 0;font-size:13px;"><strong>Code École :</strong> ${finalCode}</p>
                 <p style="margin:6px 0;font-size:13px;"><strong>Identifiant :</strong> ${cleanEmail}</p>
-                <p style="margin:6px 0;font-size:13px;"><strong>Mot de passe sécurisé généré :</strong> <code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;">${defaultPassword}</code></p>
+                <p style="margin:6px 0;font-size:13px;"><strong>Mot de passe unique généré :</strong> <code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;">${defaultPassword}</code></p>
+                <p style="margin:10px 0 4px 0;font-size:13px;"><strong>Clé d'abonnement (Activation unique) :</strong></p>
+                <p style="margin:0;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;padding:10px 12px;border-radius:8px;font-family:monospace;font-size:14px;font-weight:bold;letter-spacing:0.5px;">${subscriptionKey}</p>
+              </div>
+              <div style="background:#eff6ff;border:1px solid #bfdbfe;padding:14px 16px;border-radius:12px;margin:16px 0;font-size:12px;color:#1e3a8a;line-height:1.6;">
+                <strong>Étapes d'activation :</strong><br />
+                1. Connectez-vous avec votre email et le mot de passe généré ci-dessus.<br />
+                2. Saisissez votre <strong>clé d'abonnement</strong> lorsque demandée.<br />
+                3. Définissez ensuite votre <strong>nouveau mot de passe personnel</strong> sur la page qui s'ouvrira automatiquement.
               </div>
               <p style="text-align:center;margin-top:20px;">
-                <a href="${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}" style="display:inline-block;padding:12px 24px;background:#4f46e5;color:white;text-decoration:none;border-radius:10px;font-weight:bold;">Se connecter</a>
+                <a href="${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}" style="display:inline-block;padding:12px 24px;background:#4f46e5;color:white;text-decoration:none;border-radius:10px;font-weight:bold;">Se connecter et activer</a>
               </p>
-              <p style="color:#64748b;font-size:11px;margin-top:20px;">Pour votre sécurité, ce mot de passe est unique à votre compte et devra être personnalisé dès votre première connexion.</p>
             </div>`,
             attachments: pdfBuffer ? [{
               filename: `Fiche_Creation_Compte_${finalCode}.pdf`,
@@ -37455,7 +37968,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       // Send WhatsApp
       try {
-        const waMessage = `🎉 Félicitations ${request.demandeur_nom} ! Votre compte école « ${request.nom_ecole} » est prêt.\n\n🔑 Vos accès :\n- Code École : ${finalCode}\n- Email : ${cleanEmail}\n- Mot de passe : ${defaultPassword}\n\n🔗 Connectez-vous ici : ${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}\n\n⚠️ Veuillez changer votre mot de passe après connexion.`;
+        const waMessage = `🎉 Félicitations ${request.demandeur_nom} ! Votre demande pour « ${request.nom_ecole} » est validée.\n\n🔑 Vos accès :\n- Code École : ${finalCode}\n- Email : ${cleanEmail}\n- Mot de passe généré : ${defaultPassword}\n- Clé d'abonnement (activation) : ${subscriptionKey}\n\n🔗 Connectez-vous ici : ${approveBaseUrl}/login?code=${finalCode}&email=${cleanEmail}\n\n📌 Saisissez votre clé d'abonnement après votre première connexion pour activer le compte et modifier votre mot de passe.`;
         sendWhatsAppSimulation({ to: request.demandeur_whatsapp || request.demandeur_telephone, message: waMessage, reference: request.reference });
       } catch (e) {}
 
@@ -37472,7 +37985,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       res.json({
         success: true,
-        message: `L'établissement ${request.nom_ecole} a été validé et activé avec succès.`,
+        message: `L'établissement ${request.nom_ecole} a été validé. La clé d'abonnement et les accès ont été transmis pour activation.`,
         schoolId: newSchoolId,
         emailStatus: approveEmailStatus,
         credentials: {
@@ -37480,6 +37993,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           code_ecole: finalCode,
           email: cleanEmail,
           default_password: defaultPassword,
+          subscription_key: subscriptionKey,
           plan,
           expiry_date: expiryDate
         }

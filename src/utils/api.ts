@@ -223,7 +223,7 @@ const safeStorageGet = (key: string): string | null => {
   }
 };
 
-function getJwtRemainingMs(token: string | null): number | null {
+export function getJwtRemainingMs(token: string | null): number | null {
   if (!token || typeof token !== 'string') return null;
   try {
     const parts = token.split('.');
@@ -619,6 +619,20 @@ const executeSingleFetch = async (
             return executeSingleFetch(input, { ...init, headers: retryHeaders }, retryCount + 1);
           }
         }
+      }
+
+      if (
+        (errBody?.code === 'TOKEN_EXPIRED' || errBody?.code === 'TOKEN_INVALID') &&
+        typeof window !== 'undefined'
+      ) {
+        window.dispatchEvent(
+          new CustomEvent('megafixa-force-logout', {
+            detail: {
+              reason: 'revoked',
+              message: errBody?.error || "Votre session a expiré. Veuillez vous reconnecter.",
+            },
+          })
+        );
       }
     }
 

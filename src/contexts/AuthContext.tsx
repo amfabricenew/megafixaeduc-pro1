@@ -8,6 +8,7 @@ import {
   markUserActivity,
   getLastUserActivityAt,
   clearLastUserActivity,
+  getJwtRemainingMs,
 } from '../utils/api';
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { SchoolPlanDetails } from '../utils/subscriptions';
@@ -32,6 +33,8 @@ interface User {
   cycle?: string | null;
   google_id?: string | null;
   is_test_account?: boolean | number;
+  is_first_login?: boolean | number;
+  must_change_password?: boolean | number;
 }
 
 interface AuthContextType {
@@ -110,26 +113,77 @@ const isPublicUnblockedRoute = (): boolean => {
   );
 };
 
-const getInitialCachedUser = (): { user: User | null; serialized: string } => {
-  if (typeof window === 'undefined') return { user: null, serialized: '' };
-  if (safeGet('logged_out') === 'true' || !getValidToken()) {
-    return { user: null, serialized: '' };
+const isBackForwardNavigation = (): boolean => {
+  if (typeof window === 'undefined' || !window.performance) return false;
+  try {
+    const entries = window.performance.getEntriesByType?.('navigation') as PerformanceNavigationTiming[] | undefined;
+    if (entries && entries.length > 0 && entries[0].type === 'back_forward') {
+      return true;
+    }
+    const legacyNav = (window.performance as any).navigation;
+    if (legacyNav && legacyNav.type === 2) {
+      return true;
+    }
+  } catch {}
+  return false;
+};
+
+const clearStoredSession = (reason?: 'manual' | 'inactivity' | 'revoked', message?: string): void => {
+  safeSet('logged_out', 'true');
+  safeRemove('token');
+  safeRemove('user');
+  safeRemove('selected_year_id');
+  safeRemove('activeSpace');
+  clearLastUserActivity();
+  if (reason === 'inactivity' || reason === 'revoked') {
+    try {
+      window.sessionStorage?.setItem(
+        LOGOUT_REASON_SESSION_KEY,
+        message ||
+          (reason === 'inactivity'
+            ? "Votre compte a été déconnecté automatiquement après 15 minutes d'inactivité."
+            : "Votre session a expiré. Veuillez vous reconnecter.")
+      );
+    } catch {}
+  }
+};
+
+const getStoredSessionExpiry = (): { expired: boolean; reason?: 'manual' | 'inactivity' | 'revoked'; message?: string } => {
+  if (typeof window === 'undefined') return { expired: false };
+  if (safeGet('logged_out') === 'true') {
+    return { expired: true, reason: 'manual' };
+  }
+  const token = getValidToken();
+  if (!token) {
+    return { expired: true, reason: 'manual' };
+  }
+  const remainingMs = getJwtRemainingMs(token);
+  if (remainingMs !== null && remainingMs <= 0) {
+    return {
+      expired: true,
+      reason: 'revoked',
+      message: "Votre session a expiré. Veuillez vous reconnecter.",
+    };
   }
   const lastActRaw = safeGet(LAST_ACTIVITY_STORAGE_KEY);
   const lastActMs = lastActRaw ? Number(lastActRaw) : 0;
   if (Number.isFinite(lastActMs) && lastActMs > 0 && Date.now() - lastActMs >= INACTIVITY_TIMEOUT_MS) {
-    safeSet('logged_out', 'true');
-    safeRemove('token');
-    safeRemove('user');
-    safeRemove('selected_year_id');
-    safeRemove('activeSpace');
-    clearLastUserActivity();
-    try {
-      window.sessionStorage?.setItem(
-        LOGOUT_REASON_SESSION_KEY,
-        "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité."
-      );
-    } catch {}
+    return {
+      expired: true,
+      reason: 'inactivity',
+      message: "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité.",
+    };
+  }
+  return { expired: false };
+};
+
+const getInitialCachedUser = (): { user: User | null; serialized: string } => {
+  if (typeof window === 'undefined') return { user: null, serialized: '' };
+  const expiry = getStoredSessionExpiry();
+  if (expiry.expired) {
+    if (expiry.reason === 'inactivity' || expiry.reason === 'revoked') {
+      clearStoredSession(expiry.reason, expiry.message);
+    }
     return { user: null, serialized: '' };
   }
   const raw = safeGet('user');
@@ -137,7 +191,6 @@ const getInitialCachedUser = (): { user: User | null; serialized: string } => {
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && parsed.id) {
-      markUserActivity(false);
       return { user: parsed as User, serialized: raw };
     }
   } catch {
@@ -151,8 +204,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(initialCache.user);
   const [loading, setLoading] = useState<boolean>(() => {
     if (isPublicUnblockedRoute()) return false;
-    if (safeGet('logged_out') === 'true' || !getValidToken()) return false;
-    return !initialCache.user;
+    if (getStoredSessionExpiry().expired) return false;
+    if (!initialCache.user) return true;
+    // When returning via browser history, validate session with the server before displaying any protected page
+    if (isBackForwardNavigation()) return true;
+    const lastActRaw = safeGet(LAST_ACTIVITY_STORAGE_KEY);
+    const lastActMs = lastActRaw ? Number(lastActRaw) : 0;
+    if (!lastActMs || Date.now() - lastActMs >= 60 * 1000) return true;
+    return false;
   });
   const [schoolPlan, setSchoolPlan] = useState<string | null>(null);
   const [schoolPlanDetails, setSchoolPlanDetails] = useState<SchoolPlanDetails | null>(null);
@@ -274,7 +333,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         } else if (response.status === 401) {
           const errPayload = await response.clone().json().catch(() => null);
-          if (errPayload?.code === 'SESSION_INACTIVE' || errPayload?.code === 'SESSION_REVOKED') {
+          if (
+            errPayload?.code === 'SESSION_INACTIVE' ||
+            errPayload?.code === 'SESSION_REVOKED' ||
+            errPayload?.code === 'TOKEN_EXPIRED' ||
+            errPayload?.code === 'TOKEN_INVALID'
+          ) {
             logout(
               errPayload.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked',
               errPayload?.error
@@ -486,6 +550,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(safetyTimer);
   }, []);
 
+  // Guard against browser history / Back-Forward cache (bfcache) restoring an expired authenticated view
+  useEffect(() => {
+    const checkSessionOnHistoryRestore = (event?: Event) => {
+      if (isPublicUnblockedRoute()) return;
+      const expiry = getStoredSessionExpiry();
+      if (expiry.expired) {
+        if (expiry.reason === 'inactivity' || expiry.reason === 'revoked') {
+          logout(expiry.reason, expiry.message);
+        } else {
+          clearStoredSession('manual');
+          setUser(null);
+          setLoading(false);
+        }
+        return;
+      }
+      const persisted = Boolean((event as PageTransitionEvent | undefined)?.persisted);
+      if (persisted || event?.type === 'pageshow') {
+        refreshUser().catch(() => {});
+      }
+    };
+
+    window.addEventListener('pageshow', checkSessionOnHistoryRestore);
+    window.addEventListener('popstate', checkSessionOnHistoryRestore);
+    return () => {
+      window.removeEventListener('pageshow', checkSessionOnHistoryRestore);
+      window.removeEventListener('popstate', checkSessionOnHistoryRestore);
+    };
+  }, [logout]);
+
   // Polling for updates and listening for permission & cross-level sync events
   const lastSyncRef = React.useRef<number>(0);
   const lastIdentifiedEmailRef = React.useRef<string | null>(null);
@@ -557,7 +650,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .then(async (res) => {
           if (res.status === 401) {
             const payload = await res.json().catch(() => null);
-            if (payload?.code === 'SESSION_INACTIVE' || payload?.code === 'SESSION_REVOKED') {
+            if (
+              payload?.code === 'SESSION_INACTIVE' ||
+              payload?.code === 'SESSION_REVOKED' ||
+              payload?.code === 'TOKEN_EXPIRED' ||
+              payload?.code === 'TOKEN_INVALID'
+            ) {
               logout(payload?.code === 'SESSION_INACTIVE' ? 'inactivity' : 'revoked', payload?.error);
             }
           }

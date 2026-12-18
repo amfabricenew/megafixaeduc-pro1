@@ -58,7 +58,8 @@ import {
   BookOpenText,
   Layers,
   CheckSquare, 
-  Lock
+  Lock,
+  Stamp
 } from 'lucide-react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { clsx, type ClassValue } from 'clsx';
@@ -333,6 +334,7 @@ export default function Layout() {
     { group: 'Administration', icon: UserCheck, label: 'Collecte Enseignants', path: '/collecte-enseignants' },
     { group: 'Administration', icon: UserCog, label: 'Personnel Admin.', path: '/personnel-administratif' },
     { group: 'Administration', icon: School, label: 'Info École', path: '/ecole' },
+    { group: 'Administration', icon: Stamp, label: 'Cachet électronique', path: '/ecole?tab=cachet' },
     { group: 'Communication', icon: BookOpen, label: 'Bibliothèque Numérique', path: '/bibliotheque' },
     { group: 'Communication', icon: BookMarked, label: 'Bibliothèque Scolaire', path: '/bibliotheque-physique' },
     { group: 'Communication', icon: BookOpenCheck, label: 'Banque d\'Épreuves', path: '/epreuves' },
@@ -455,6 +457,10 @@ export default function Layout() {
 
   const filteredSidebarItems = uniqueSpaceItems.filter(item => {
     const currentUser = localUser || { role: 'user' };
+    if (item.path === '/ecole?tab=cachet') {
+      const roleLower = String(currentUser.role || '').toLowerCase();
+      return ['admin', 'fonde', 'fondateur', 'super_admin', 'direction'].includes(roleLower);
+    }
     const allowedByRole = hasPageAccess(currentUser.permissions, item.path, currentUser.role);
     if (!allowedByRole) return false;
     if (isTestOrSuperAdmin) return true;
@@ -731,7 +737,9 @@ export default function Layout() {
                 </h3>
                 <div className="space-y-1">
                   {groupedSidebarItems[groupName].map((item: any) => {
-                    const isActive = location.pathname === item.path;
+                    const isActive = item.path.includes('?')
+                      ? `${location.pathname}${location.search}` === item.path
+                      : location.pathname === item.path && !(item.path === '/ecole' && location.search.includes('tab=cachet'));
                     const notifCount = getUnreadCountForPath(item.path);
                     const isReadOnly = item.accessMode === 'read_only' && localUser?.role !== 'admin' && localUser?.role !== 'super_admin' && localUser?.role !== 'fonde';
                     return (

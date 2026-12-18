@@ -1,6 +1,6 @@
 import { apiFetch, notifyAppUpdate } from '../utils/api';
 import React from 'react';
-import { Plus, Search, Filter, MoreVertical, UserPlus, GraduationCap, Phone, MapPin, ArrowRightLeft, X, Edit2, Eye, Camera, Trash2, CreditCard, Printer, FileText, Download, ShieldCheck, Key, CheckSquare, Square, Users, CalendarCheck, BarChart3, UserX, UserCheck, History, Sparkles, BookOpen, Library, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Plus, Search, Filter, MoreVertical, UserPlus, GraduationCap, Phone, MapPin, ArrowRightLeft, X, Edit2, Eye, Camera, Trash2, CreditCard, Printer, FileText, Download, ShieldCheck, Key, CheckSquare, Square, Users, CalendarCheck, BarChart3, UserX, UserCheck, History, Sparkles, BookOpen, Library, AlertCircle, CheckCircle2, Copy, Check, LayoutGrid, Table2 } from 'lucide-react';
 import { jsPDF } from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { getPrimaryColor, hexToRgb } from '../utils/theme';
@@ -56,7 +56,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   const [showReceipt, setShowReceipt] = React.useState(false);
   const [lastPayment, setLastPayment] = React.useState<any>(null);
   const [selectedStudent, setSelectedStudent] = React.useState<any>(null);
-  const [parentAccount, setParentAccount] = React.useState<string | null>(null);
+  const [parentAccount, setParentAccount] = React.useState<{ identifier: string | null; password: string | null; password_changed?: boolean } | null>(null);
   const [selectedStudents, setSelectedStudents] = React.useState<number[]>([]);
   const [showBatchPhotoModal, setShowBatchPhotoModal] = React.useState(false);
   const [batchPhotoFiles, setBatchPhotoFiles] = React.useState<FileList | null>(null);
@@ -66,6 +66,9 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   const [generatedAccounts, setGeneratedAccounts] = React.useState<any[]>([]);
   const [generationErrors, setGenerationErrors] = React.useState<any[]>([]);
   const [isGeneratingAccounts, setIsGeneratingAccounts] = React.useState(false);
+  const [generatingSingleId, setGeneratingSingleId] = React.useState<number | null>(null);
+  const [copiedCredKey, setCopiedCredKey] = React.useState<string | null>(null);
+  const [viewMode, setViewMode] = React.useState<'table' | 'cards'>('table');
   const [isEditing, setIsEditing] = React.useState(false);
   const [newClasseId, setNewClasseId] = React.useState('');
   const [searchTerm, setSearchTerm] = React.useState('');
@@ -84,6 +87,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     prenom: '',
     sexe: 'M',
     date_naissance: '',
+    lieu_naissance: '',
     classe_id: '',
     nom_parent: '',
     tel_parent: '',
@@ -288,9 +292,48 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       .sort((a: any, b: any) => (a.nom || '').localeCompare(b.nom || ''));
   }, [cycleFilteredActifs, searchTerm, selectedClassFilter, selectedSeniorityFilter]);
 
+  const formatBirthDate = React.useCallback((raw: string | null | undefined) => {
+    if (!raw) return '—';
+    const str = String(raw).trim();
+    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+    return str;
+  }, []);
+
+  const copyCredential = React.useCallback((value: string, key: string, label: string) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(value)
+      .then(() => {
+        setCopiedCredKey(key);
+        toast.success(`${label} copié`);
+        setTimeout(() => setCopiedCredKey(prev => (prev === key ? null : prev)), 1800);
+      })
+      .catch(() => {
+        toast.error("Impossible de copier");
+      });
+  }, []);
+
+  const groupedElevesByClass = React.useMemo(() => {
+    const groups = new Map<string, { key: string; classId: string | number | null; className: string; students: any[] }>();
+    for (const eleve of filteredEleves as any[]) {
+      const classId = eleve.classe_id ?? null;
+      const key = classId !== null && classId !== undefined && classId !== '' ? `c-${classId}` : 'unassigned';
+      const className = eleve.classe_nom || 'Non assignés';
+      if (!groups.has(key)) {
+        groups.set(key, { key, classId, className, students: [] });
+      }
+      groups.get(key)!.students.push(eleve);
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.key === 'unassigned') return 1;
+      if (b.key === 'unassigned') return -1;
+      return a.className.localeCompare(b.className, 'fr', { sensitivity: 'base' });
+    });
+  }, [filteredEleves]);
+
   const resetForm = () => {
     setFormData({
-      matricule: '', nom: '', prenom: '', sexe: 'M', date_naissance: '',
+      matricule: '', nom: '', prenom: '', sexe: 'M', date_naissance: '', lieu_naissance: '',
       classe_id: '', nom_parent: '', tel_parent: '', email_parent: '', adresse: '', photo: '', statut: 'Passant',
       regime_inscription: 'Nouveau'
     });
@@ -761,45 +804,104 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     }
   };
 
-  const handleGenerateAccounts = async () => {
-    if (selectedStudents.length === 0) return;
-    
+  const handleGenerateAccountsForIds = async (targetIds: number[], title: string, message: string, isSingleStudentId?: number) => {
+    if (!targetIds || targetIds.length === 0) return;
+
     if (!await confirm({
-      title: "Génération des comptes élèves",
-      message: `Générer des comptes d'accès pour les ${selectedStudents.length} élèves sélectionnés ?`,
-      confirmText: "Générer les comptes",
+      title,
+      message,
+      confirmText: "Générer",
       variant: "primary",
       icon: "help"
     })) return;
 
-    setIsGeneratingAccounts(true);
-    apiFetch('/api/eleves/generate-accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ studentIds: selectedStudents })
-    })
-    .then(res => res.json())
-    .then(data => {
+    if (isSingleStudentId) {
+      setGeneratingSingleId(isSingleStudentId);
+    } else {
+      setIsGeneratingAccounts(true);
+    }
+
+    try {
+      const res = await apiFetch('/api/eleves/generate-accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentIds: targetIds })
+      });
+      const data = await res.json();
       if (data.success) {
-        setGeneratedAccounts(data.results || []);
-        setGenerationErrors(data.errors || []);
-        setShowAccountsModal(true);
+        const createdList = Array.isArray(data.results) ? data.results : [];
+        if (createdList.length > 0) {
+          setEleves((prev: any) =>
+            (Array.isArray(prev) ? prev : []).map((st: any) => {
+              const found = createdList.find((r: any) => String(r.studentId) === String(st.id));
+              if (!found) return st;
+              return {
+                ...st,
+                parent_account_id: st.parent_account_id || -1,
+                parent_identifiant: found.identifier,
+                parent_mot_de_passe_initial: found.password,
+                parent_password_changed: false
+              };
+            })
+          );
+          if (selectedStudent) {
+            const matchedSelected = createdList.find((r: any) => String(r.studentId) === String(selectedStudent.id));
+            if (matchedSelected) {
+              setParentAccount({
+                identifier: matchedSelected.identifier,
+                password: matchedSelected.password || null,
+                password_changed: false
+              });
+            }
+          }
+          fetchEleves();
+        }
+        if (isSingleStudentId && createdList.length > 0) {
+          const created = createdList[0];
+          toast.success(`Compte parent créé : ${created.identifier}`, { duration: 4000 });
+        } else {
+          setGeneratedAccounts(createdList);
+          setGenerationErrors(data.errors || []);
+          setShowAccountsModal(true);
+        }
       } else {
         toast.error("Erreur lors de la génération des comptes: " + data.error);
       }
-    })
-    .catch(err => {
+    } catch (err) {
       console.error("Error generating accounts:", err);
       toast.error("Erreur réseau");
-    })
-    .finally(() => setIsGeneratingAccounts(false));
+    } finally {
+      if (isSingleStudentId) {
+        setGeneratingSingleId(null);
+      } else {
+        setIsGeneratingAccounts(false);
+      }
+    }
+  };
+
+  const handleGenerateAccounts = async () => {
+    await handleGenerateAccountsForIds(
+      selectedStudents,
+      "Génération des comptes parents",
+      `Générer des comptes d'accès parents pour les ${selectedStudents.length} élèves sélectionnés ?`
+    );
   };
 
   React.useEffect(() => {
     if (showDetailsModal && selectedStudent) {
       apiFetch(`/api/eleves/${selectedStudent.id}/parent-account`)
         .then(res => res.json())
-        .then(data => setParentAccount(data.identifier))
+        .then(data => {
+          if (data?.identifier) {
+            setParentAccount({
+              identifier: data.identifier,
+              password: data.password || null,
+              password_changed: Boolean(data.password_changed)
+            });
+          } else {
+            setParentAccount(null);
+          }
+        })
         .catch(err => console.error("Error fetching parent account:", err));
     } else {
       setParentAccount(null);
@@ -814,6 +916,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       prenom: eleve.prenom ?? '',
       sexe: eleve.sexe ?? 'M',
       date_naissance: eleve.date_naissance ?? '',
+      lieu_naissance: eleve.lieu_naissance ?? '',
       classe_id: eleve.classe_id ?? '',
       nom_parent: eleve.nom_parent ?? '',
       tel_parent: eleve.tel_parent ?? '',
@@ -1194,13 +1297,345 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                 <option value="ancien">Anciens élèves</option>
               </select>
 
-              <button className="p-2 bg-slate-50 text-slate-600 rounded-xl hover:bg-slate-100" title="Filtres">
-                <Filter size={20} />
-              </button>
+              <div className="flex items-center bg-slate-100 rounded-xl p-1 gap-0.5" role="group" aria-label="Mode d'affichage">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                    viewMode === 'table'
+                      ? 'bg-white text-primary-700 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title="Vue tableau par classe"
+                >
+                  <Table2 size={15} />
+                  <span className="hidden sm:inline">Tableau</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cards')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                    viewMode === 'cards'
+                      ? 'bg-white text-primary-700 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title="Vue cartes"
+                >
+                  <LayoutGrid size={15} />
+                  <span className="hidden sm:inline">Cartes</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Students List */}
+          {/* Students List - Table View Grouped by Class */}
+          {viewMode === 'table' ? (
+            <div className="space-y-6">
+              {groupedElevesByClass.map((group) => {
+                const classStudentIds = group.students.map((s: any) => s.id);
+                const allSelectedInClass = classStudentIds.length > 0 && classStudentIds.every((id: number) => selectedStudents.includes(id));
+                const missingAccountIds = group.students
+                  .filter((s: any) => !s.parent_identifiant)
+                  .map((s: any) => s.id);
+
+                return (
+                  <div key={group.key} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="p-1.5 bg-primary-100 text-primary-700 rounded-lg shrink-0">
+                          <GraduationCap size={18} />
+                        </div>
+                        <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">{group.className}</h3>
+                        <span className="px-2 py-0.5 bg-primary-50 text-primary-700 border border-primary-100 rounded-full text-[11px] font-bold whitespace-nowrap">
+                          {group.students.length} élève{group.students.length > 1 ? 's' : ''}
+                        </span>
+                      </div>
+                      {canWrite && missingAccountIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isGeneratingAccounts}
+                          onClick={() => handleGenerateAccountsForIds(
+                            missingAccountIds,
+                            `Générer les comptes parents (${group.className})`,
+                            `Générer automatiquement les comptes parents manquants pour ${missingAccountIds.length} élève(s) de ${group.className} ?`
+                          )}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-60"
+                        >
+                          <Key size={13} />
+                          <span>Générer manquants ({missingAccountIds.length})</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[1120px] text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50/70 border-b border-slate-200 text-[11px] uppercase tracking-wider font-bold text-slate-500">
+                            <th className="py-3 pl-4 pr-2 w-10">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (allSelectedInClass) {
+                                    setSelectedStudents(prev => prev.filter(id => !classStudentIds.includes(id)));
+                                  } else {
+                                    setSelectedStudents(prev => Array.from(new Set([...prev, ...classStudentIds])));
+                                  }
+                                }}
+                                className="text-slate-400 hover:text-primary-600 transition-colors"
+                                title={allSelectedInClass ? "Désélectionner la classe" : "Sélectionner la classe"}
+                              >
+                                {allSelectedInClass ? <CheckSquare size={16} className="text-primary-600" /> : <Square size={16} />}
+                              </button>
+                            </th>
+                            <th className="py-3 px-3 whitespace-nowrap">Nom</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Prénoms</th>
+                            <th className="py-3 px-3 whitespace-nowrap text-center">Sexe</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Date de naissance</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Lieu de naissance</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Statut</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Email &amp; Téléphone parent</th>
+                            <th className="py-3 px-3 whitespace-nowrap">Compte parent</th>
+                            <th className="py-3 pl-3 pr-4 whitespace-nowrap text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                          {group.students.map((eleve: any) => {
+                            const isSelected = selectedStudents.includes(eleve.id);
+                            const isAncien = eleve.anciennete === 'Ancien' || eleve.regime_inscription === 'Ancien';
+                            const ancienneteLabel = eleve.anciennete_libelle || (isAncien ? (eleve.sexe === 'F' ? 'Ancienne' : 'Ancien') : (eleve.sexe === 'F' ? 'Nouvelle' : 'Nouveau'));
+                            const isAbandoned = eleve.statut_scolaire === 'Abandon';
+                            const parentId = eleve.parent_identifiant || null;
+                            const parentPwd = eleve.parent_mot_de_passe_initial || null;
+                            const parentPwdChanged = Boolean(eleve.parent_password_changed);
+                            const isGeneratingThis = generatingSingleId === eleve.id;
+
+                            return (
+                              <tr
+                                key={eleve.id}
+                                className={`transition-colors ${
+                                  isSelected
+                                    ? 'bg-primary-50/60'
+                                    : isAbandoned
+                                    ? 'bg-red-50/30 hover:bg-red-50/50'
+                                    : 'hover:bg-slate-50/80'
+                                }`}
+                              >
+                                <td className="py-3 pl-4 pr-2 align-middle">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleStudentSelection(eleve.id)}
+                                    className="text-slate-400 hover:text-primary-600 transition-colors"
+                                  >
+                                    {isSelected ? <CheckSquare size={16} className="text-primary-600" /> : <Square size={16} />}
+                                  </button>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  <div className="flex items-center gap-2.5">
+                                    <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 overflow-hidden shrink-0 border border-slate-200">
+                                      {eleve.photo ? (
+                                        <img src={eleve.photo} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                      ) : (
+                                        <span className="text-[11px] font-bold text-slate-500">
+                                          {`${(eleve.nom || '')[0] || ''}${(eleve.prenom || '')[0] || ''}`.toUpperCase() || '?'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-slate-900 uppercase leading-tight">{eleve.nom || '—'}</p>
+                                      {eleve.matricule && (
+                                        <p className="text-[10px] font-mono text-primary-600 font-semibold leading-tight mt-0.5">{eleve.matricule}</p>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap font-medium text-slate-800">
+                                  {eleve.prenom || '—'}
+                                </td>
+                                <td className="py-3 px-3 align-middle text-center whitespace-nowrap">
+                                  <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold ${
+                                    eleve.sexe === 'F'
+                                      ? 'bg-pink-50 text-pink-700 border border-pink-200'
+                                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+                                  }`}>
+                                    {eleve.sexe === 'F' ? 'F' : 'M'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap text-slate-700">
+                                  {formatBirthDate(eleve.date_naissance)}
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap text-slate-700">
+                                  {eleve.lieu_naissance || '—'}
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  <div className="flex items-center gap-1.5">
+                                    {canWrite ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeclareSingleSeniority(eleve, isAncien ? 'Nouveau' : 'Ancien')}
+                                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold border transition-colors ${
+                                          isAncien
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                            : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                                        }`}
+                                        title="Cliquer pour basculer entre Nouveau et Ancien"
+                                      >
+                                        {ancienneteLabel}
+                                      </button>
+                                    ) : (
+                                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                        isAncien
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-sky-50 text-sky-700 border-sky-200'
+                                      }`}>
+                                        {ancienneteLabel}
+                                      </span>
+                                    )}
+                                    {isAbandoned && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700 border border-red-200 uppercase">
+                                        Abandon
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center gap-1.5 text-xs text-slate-700">
+                                      <Mail size={12} className="text-slate-400 shrink-0" />
+                                      <span>{eleve.email_parent || '—'}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-xs text-slate-700">
+                                      <Phone size={12} className="text-slate-400 shrink-0" />
+                                      <span>{eleve.tel_parent || '—'}</span>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  {parentId ? (
+                                    <div className="space-y-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400">ID:</span>
+                                        <span className="font-mono text-xs font-bold text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100 select-all">
+                                          {parentId}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => copyCredential(parentId, `id-${eleve.id}`, 'Identifiant')}
+                                          className="p-0.5 text-slate-400 hover:text-primary-600 transition-colors"
+                                          title="Copier l'identifiant"
+                                        >
+                                          {copiedCredKey === `id-${eleve.id}` ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                                        </button>
+                                      </div>
+                                      {parentPwd ? (
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-[10px] font-bold uppercase text-slate-400">MDP:</span>
+                                          <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 select-all">
+                                            {parentPwd}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => copyCredential(parentPwd, `pwd-${eleve.id}`, 'Mot de passe')}
+                                            className="p-0.5 text-slate-400 hover:text-amber-700 transition-colors"
+                                            title="Copier le mot de passe"
+                                          >
+                                            {copiedCredKey === `pwd-${eleve.id}` ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                                          </button>
+                                        </div>
+                                      ) : parentPwdChanged ? (
+                                        <span className="inline-block text-[10px] italic text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                          Modifié par le parent
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ) : canWrite ? (
+                                    <button
+                                      type="button"
+                                      disabled={isGeneratingThis}
+                                      onClick={() => handleGenerateAccountsForIds(
+                                        [eleve.id],
+                                        "Générer un compte parent",
+                                        `Générer un compte d'accès parent pour ${eleve.nom} ${eleve.prenom} ?`,
+                                        eleve.id
+                                      )}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary-50 hover:bg-primary-100 text-primary-700 border border-primary-200 rounded-lg text-xs font-bold transition-colors disabled:opacity-60"
+                                    >
+                                      <Key size={12} />
+                                      <span>{isGeneratingThis ? 'Création...' : 'Générer'}</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-slate-400 italic">Non créé</span>
+                                  )}
+                                </td>
+                                <td className="py-3 pl-3 pr-4 align-middle whitespace-nowrap text-right">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedStudent(eleve);
+                                        setShowDetailsModal(true);
+                                      }}
+                                      className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                                      title="Voir la fiche"
+                                    >
+                                      <Eye size={15} />
+                                    </button>
+                                    {canWrite && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditModal(eleve)}
+                                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                          title="Modifier"
+                                        >
+                                          <Edit2 size={15} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedStudent(eleve);
+                                            setShowTransferModal(true);
+                                          }}
+                                          className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                                          title="Transférer"
+                                        >
+                                          <ArrowRightLeft size={15} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setAbandonModalStudent(eleve)}
+                                          className={`p-1.5 rounded-lg transition-colors ${
+                                            isAbandoned
+                                              ? 'text-emerald-600 hover:bg-emerald-50'
+                                              : 'text-amber-600 hover:bg-amber-50'
+                                          }`}
+                                          title={isAbandoned ? 'Marquer reprise' : 'Déclarer abandon'}
+                                        >
+                                          {isAbandoned ? <UserCheck size={15} /> : <UserX size={15} />}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDelete(eleve.id)}
+                                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                          title="Supprimer"
+                                        >
+                                          <Trash2 size={15} />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+          /* Students List - Cards View */
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredEleves.map((eleve: any) => (
                 <div 
@@ -1406,6 +1841,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                 </div>
               ))}
           </div>
+          )}
 
           {filteredEleves.length === 0 && (
             <div className="text-center py-10 px-4 bg-white rounded-2xl border border-dashed border-slate-200 shadow-sm">
@@ -1854,7 +2290,11 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                 </div>
                 <div className="space-y-1">
                   <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Date de naissance</p>
-                  <p className="text-sm font-medium text-slate-700">{selectedStudent.date_naissance || 'Non renseignée'}</p>
+                  <p className="text-sm font-medium text-slate-700">{formatBirthDate(selectedStudent.date_naissance)}</p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Lieu de naissance</p>
+                  <p className="text-sm font-medium text-slate-700">{selectedStudent.lieu_naissance || 'Non renseigné'}</p>
                 </div>
                 <div className="space-y-1">
                   <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Parent</p>
@@ -1931,41 +2371,33 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                   </div>
                   <div>
                     <p className="text-[10px] uppercase font-bold text-primary-400 tracking-wider">Compte Parent</p>
-                    {parentAccount ? (
-                      <p className="text-sm font-bold text-slate-900">{parentAccount}</p>
+                    {parentAccount?.identifier ? (
+                      <div className="space-y-1 mt-0.5">
+                        <p className="text-xs font-mono font-bold text-slate-900 select-all">ID : {parentAccount.identifier}</p>
+                        {parentAccount.password ? (
+                          <p className="text-xs font-mono font-bold text-amber-700 select-all">MDP : {parentAccount.password}</p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 italic">Mot de passe modifié par le parent</p>
+                        )}
+                      </div>
                     ) : (
                       <p className="text-xs text-slate-400 italic">Aucun compte généré</p>
                     )}
                   </div>
                 </div>
-                {!parentAccount && (
-                  <button 
-                    onClick={async () => {
-                      if (await confirm({
-                        title: "Générer un compte parent",
-                        message: "Générer un compte d'accès parent pour cet élève ?",
-                        confirmText: "Générer",
-                        variant: "primary"
-                      })) {
-                        apiFetch('/api/eleves/generate-accounts', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ studentIds: [selectedStudent.id] })
-                        })
-                        .then(res => res.json())
-                        .then(data => {
-                          if (data.success && data.results.length > 0) {
-                            setParentAccount(data.results[0].identifier);
-                            toast.success(`Compte créé ! Identifiant: ${data.results[0].identifier}, Mot de passe: ${data.results[0].password}`, { duration: 6000 });
-                          } else {
-                            toast.error("Erreur: " + (data.error || "Impossible de créer le compte"));
-                          }
-                        });
-                      }
-                    }}
-                    className="px-3 py-1 bg-white text-primary-600 border border-primary-200 rounded-lg text-[10px] font-bold hover:bg-primary-50 transition-colors"
+                {!parentAccount?.identifier && canWrite && (
+                  <button
+                    type="button"
+                    disabled={generatingSingleId === selectedStudent.id}
+                    onClick={() => handleGenerateAccountsForIds(
+                      [selectedStudent.id],
+                      "Générer un compte parent",
+                      "Générer un compte d'accès parent pour cet élève ?",
+                      selectedStudent.id
+                    )}
+                    className="px-3 py-1 bg-white text-primary-600 border border-primary-200 rounded-lg text-[10px] font-bold hover:bg-primary-50 transition-colors disabled:opacity-60"
                   >
-                    Générer
+                    {generatingSingleId === selectedStudent.id ? 'Création...' : 'Générer'}
                   </button>
                 )}
               </div>
@@ -2376,6 +2808,16 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                     value={formData.date_naissance}
                     onChange={e => setFormData({...formData, date_naissance: e.target.value})}
                     type="date" className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500" 
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-slate-700">Lieu de naissance</label>
+                  <input 
+                    value={formData.lieu_naissance}
+                    onChange={e => setFormData({...formData, lieu_naissance: e.target.value})}
+                    type="text"
+                    placeholder="Ex: Lomé, Cotonou, Abidjan..."
+                    className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500" 
                   />
                 </div>
                 <div className="space-y-2">
