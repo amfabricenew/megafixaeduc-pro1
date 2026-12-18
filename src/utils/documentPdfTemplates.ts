@@ -23,6 +23,7 @@ export interface DocumentData {
   reference?: string;
   issueDate?: string;
   isVierge?: boolean;
+  stampImage?: string | null;
   specificData?: {
     reference?: string;
     assiduite?: string;
@@ -239,7 +240,7 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
   doc.setTextColor(71, 85, 105);
   doc.text(`Fait à ${lieuSignature}, le ${issueDateFormatted}`, pageWidth - margin, curY + 6.5, { align: 'right' });
 
-  curY += refBoxHeight + 5;
+  curY += refBoxHeight + 8;
 
   // ==================== 3. TITRE DU DOCUMENT ====================
   let docTitle = "DOCUMENT ADMINISTRATIF OFFICIEL";
@@ -252,23 +253,24 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
   else if (data.type === 'autorisation_absence') docTitle = "AUTORISATION D'ABSENCE / CONGÉ";
   else if (sData.titrePerso) docTitle = sData.titrePerso.toUpperCase();
 
+  const titleBoxHeight = 13;
   doc.setFillColor(241, 245, 249); // Slate-100
-  doc.roundedRect(margin + 8, curY - 4.5, contentWidth - 16, 12, 1.5, 1.5, 'F');
+  doc.roundedRect(margin + 8, curY, contentWidth - 16, titleBoxHeight, 1.5, 1.5, 'F');
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.3);
-  doc.roundedRect(margin + 8, curY - 4.5, contentWidth - 16, 12, 1.5, 1.5, 'D');
+  doc.roundedRect(margin + 8, curY, contentWidth - 16, titleBoxHeight, 1.5, 1.5, 'D');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(docTitle, pageWidth / 2, curY + 1.8, { align: 'center' });
+  doc.text(docTitle, pageWidth / 2, curY + 6.3, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
-  doc.text(`Réf. : ${refNumber}`, pageWidth / 2, curY + 5.8, { align: 'center' });
+  doc.text(`Réf. : ${refNumber}`, pageWidth / 2, curY + 10.4, { align: 'center' });
 
-  curY += 15;
+  curY += titleBoxHeight + 10;
 
   // ==================== 4. CORPS DU TEXTE ====================
   const beneficiaryNom = isVierge ? '' : (data.nom || '').toUpperCase();
@@ -750,10 +752,36 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
     doc.text(signataireNomAffiche, pageWidth - margin - 45, curY + 8, { align: 'center' });
   }
 
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text("[Cachet & Signature]", pageWidth - margin - 45, curY + (signataireNomAffiche ? 16 : 13), { align: 'center' });
+  const stampCandidate = data.stampImage;
+  let stampRendered = false;
+  if (stampCandidate && typeof stampCandidate === 'string' && stampCandidate.startsWith('data:image/')) {
+    try {
+      const props = (doc as any).getImageProperties ? doc.getImageProperties(stampCandidate) : null;
+      const natW = props?.width || 1;
+      const natH = props?.height || 1;
+      const maxW = 36;
+      const maxH = 24;
+      const scale = Math.min(maxW / natW, maxH / natH);
+      const drawW = Math.max(1, natW * scale);
+      const drawH = Math.max(1, natH * scale);
+      const stampCenterX = pageWidth - margin - 45;
+      const stampTopY = curY + (signataireNomAffiche ? 10 : 7);
+      const drawX = stampCenterX - drawW / 2;
+      const drawY = stampTopY + (maxH - drawH) / 2;
+      const fmt = stampCandidate.startsWith('data:image/jpeg') || stampCandidate.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+      doc.addImage(stampCandidate, fmt, drawX, drawY, drawW, drawH);
+      stampRendered = true;
+    } catch (stampErr) {
+      console.warn("Could not embed stamp image in administrative PDF:", stampErr);
+    }
+  }
+
+  if (!stampRendered) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text("[Cachet & Signature]", pageWidth - margin - 45, curY + (signataireNomAffiche ? 16 : 13), { align: 'center' });
+  }
 
   // Bas de page avec numéro d'authenticité et instruction de vérification
   doc.setFont('helvetica', 'normal');

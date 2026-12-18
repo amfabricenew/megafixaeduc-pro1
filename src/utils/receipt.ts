@@ -2,7 +2,15 @@ import { jsPDF } from './compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { generateQRCodeDataUrl } from './qrAuth';
 
-export const generateReceiptPDF = async (payment: any, schoolInfo: any): Promise<jsPDF> => {
+export interface ReceiptPDFOptions {
+  stampImage?: string | null;
+}
+
+export const generateReceiptPDF = async (
+  payment: any,
+  schoolInfo: any,
+  options?: ReceiptPDFOptions
+): Promise<jsPDF> => {
     // Format A5 portrait (148mm x 210mm)
     const doc = new jsPDF({
       orientation: 'portrait',
@@ -329,10 +337,36 @@ export const generateReceiptPDF = async (payment: any, schoolInfo: any): Promise
     doc.setFontSize(7.5);
     doc.setTextColor(30, 41, 59);
     doc.text('Pour l\'Établissement / La Caisse', pageWidth - 14, authBoxY + 6.5, { align: 'right' });
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(6.5);
-    doc.setTextColor(148, 163, 184);
-    doc.text('[Cachet & Signature]', pageWidth - 14, authBoxY + 21, { align: 'right' });
+
+    const stampCandidate = options?.stampImage;
+    let stampRendered = false;
+    if (stampCandidate && typeof stampCandidate === 'string' && stampCandidate.startsWith('data:image/')) {
+      try {
+        const props = (doc as any).getImageProperties ? doc.getImageProperties(stampCandidate) : null;
+        const natW = props?.width || 1;
+        const natH = props?.height || 1;
+        const maxW = 36;
+        const maxH = 16;
+        const scale = Math.min(maxW / natW, maxH / natH);
+        const drawW = Math.max(1, natW * scale);
+        const drawH = Math.max(1, natH * scale);
+        const boxRightX = pageWidth - 14;
+        const drawX = boxRightX - drawW;
+        const drawY = authBoxY + 8.5 + (maxH - drawH) / 2;
+        const fmt = stampCandidate.startsWith('data:image/jpeg') || stampCandidate.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+        doc.addImage(stampCandidate, fmt, drawX, drawY, drawW, drawH);
+        stampRendered = true;
+      } catch (stampErr) {
+        console.warn("Could not embed stamp image in receipt PDF:", stampErr);
+      }
+    }
+
+    if (!stampRendered) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(6.5);
+      doc.setTextColor(148, 163, 184);
+      doc.text('[Cachet & Signature]', pageWidth - 14, authBoxY + 21, { align: 'right' });
+    }
 
     // 8. Pied de page
     doc.setFont('helvetica', 'normal');
@@ -350,7 +384,8 @@ export const generateReceiptPDF = async (payment: any, schoolInfo: any): Promise
 export const downloadReceiptPDF = async (
   paymentOrDoc: any, 
   schoolInfo?: any, 
-  customFilename?: string
+  customFilename?: string,
+  options?: ReceiptPDFOptions
 ): Promise<void> => {
   let doc: jsPDF;
   let p: any = {};
@@ -359,7 +394,7 @@ export const downloadReceiptPDF = async (
     doc = paymentOrDoc;
   } else {
     p = paymentOrDoc || {};
-    doc = await generateReceiptPDF(p, schoolInfo);
+    doc = await generateReceiptPDF(p, schoolInfo, options);
   }
 
   const safeName = `${p.eleve_nom || ''}_${p.eleve_prenom || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_') || 'Eleve';
@@ -390,12 +425,16 @@ export const downloadReceiptPDF = async (
 /**
  * Impression sécurisée du reçu A5 sans utiliser window.open bloqué en iframe
  */
-export const printReceiptPDF = async (paymentOrDoc: any, schoolInfo?: any): Promise<void> => {
+export const printReceiptPDF = async (
+  paymentOrDoc: any,
+  schoolInfo?: any,
+  options?: ReceiptPDFOptions
+): Promise<void> => {
   let doc: jsPDF;
   if (paymentOrDoc instanceof jsPDF || (paymentOrDoc && typeof paymentOrDoc.save === 'function')) {
     doc = paymentOrDoc;
   } else {
-    doc = await generateReceiptPDF(paymentOrDoc, schoolInfo);
+    doc = await generateReceiptPDF(paymentOrDoc, schoolInfo, options);
   }
 
   doc.autoPrint();

@@ -36,6 +36,7 @@ import { buildVerificationUrl } from '../utils/qrAuth';
 import toast from 'react-hot-toast';
 import ScolaritePaymentModal from '../components/ScolaritePaymentModal';
 import ArrieresAnterieursStats from '../components/ArrieresAnterieursStats';
+import StampPicker from '../components/StampPicker';
 import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface PaymentsProps {
@@ -50,6 +51,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   const [showModal, setShowModal] = React.useState(false);
   const [showReceipt, setShowReceipt] = React.useState(false);
   const [lastPayment, setLastPayment] = React.useState<any>(null);
+  const [selectedReceiptStamp, setSelectedReceiptStamp] = React.useState<string | null>(null);
   const [selectedClassDetails, setSelectedClassDetails] = React.useState<any>(null);
   const [studentSearch, setStudentSearch] = React.useState('');
   const [showStudentResults, setShowStudentResults] = React.useState(false);
@@ -387,7 +389,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
 
   const handlePrint = async () => {
     try {
-      await printReceiptPDF(lastPayment, schoolInfo);
+      await printReceiptPDF(lastPayment, schoolInfo, { stampImage: selectedReceiptStamp });
     } catch (e) {
       console.error("Print receipt error:", e);
       toast.error("Erreur lors de l'impression du reçu");
@@ -397,7 +399,7 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
   const handleSavePDF = async () => {
     try {
       const safeName = `${lastPayment.eleve_nom || ''}_${lastPayment.eleve_prenom || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_');
-      await downloadReceiptPDF(lastPayment, schoolInfo, `recu_A5_${safeName}_${lastPayment.id}.pdf`);
+      await downloadReceiptPDF(lastPayment, schoolInfo, `recu_A5_${safeName}_${lastPayment.id}.pdf`, { stampImage: selectedReceiptStamp });
       toast.success("Reçu A5 téléchargé en PDF !");
     } catch (e) {
       console.error("Save receipt error:", e);
@@ -1868,6 +1870,16 @@ export default function Payments({ cycle = 'all' }: PaymentsProps) {
                   </span>
                 </div>
               </div>
+            </div>
+
+            <div className="px-6 py-3 bg-white border-t border-slate-100">
+              <StampPicker
+                value={selectedReceiptStamp}
+                onChange={setSelectedReceiptStamp}
+                label="Cachet sur le reçu PDF (optionnel)"
+                helperText="Appliqué au téléchargement et à l'impression."
+                emptyOptionLabel="Sans cachet"
+              />
             </div>
 
             <div className="p-6 bg-slate-50 border-t flex gap-3">

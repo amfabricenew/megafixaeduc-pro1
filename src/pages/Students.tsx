@@ -17,6 +17,7 @@ import StudentMonthlyReport from '../components/StudentMonthlyReport';
 import StudentAbandonModal from '../components/StudentAbandonModal';
 import StudentAbandonList from '../components/StudentAbandonList';
 import { DuplicateVerificationModal } from '../components/DuplicateVerificationModal';
+import StampPicker from '../components/StampPicker';
 import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface StudentsProps {
@@ -55,6 +56,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   const [showPaymentModal, setShowPaymentModal] = React.useState(false);
   const [showReceipt, setShowReceipt] = React.useState(false);
   const [lastPayment, setLastPayment] = React.useState<any>(null);
+  const [selectedReceiptStamp, setSelectedReceiptStamp] = React.useState<string | null>(null);
   const [selectedStudent, setSelectedStudent] = React.useState<any>(null);
   const [parentAccount, setParentAccount] = React.useState<{ identifier: string | null; password: string | null; password_changed?: boolean } | null>(null);
   const [selectedStudents, setSelectedStudents] = React.useState<number[]>([]);
@@ -565,12 +567,12 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   };
 
   const generatePDF = async () => {
-    return generateReceiptPDF(lastPayment, schoolInfo);
+    return generateReceiptPDF(lastPayment, schoolInfo, { stampImage: selectedReceiptStamp });
   };
 
   const handlePrint = async () => {
     try {
-      await printReceiptPDF(lastPayment, schoolInfo);
+      await printReceiptPDF(lastPayment, schoolInfo, { stampImage: selectedReceiptStamp });
     } catch (e) {
       console.error(e);
       toast.error("Erreur impression reçu");
@@ -580,7 +582,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
   const handleSavePDF = async () => {
     try {
       const safeName = `${lastPayment.eleve_nom || ''}_${lastPayment.eleve_prenom || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_');
-      await downloadReceiptPDF(lastPayment, schoolInfo, `recu_A5_${safeName}_${lastPayment.id}.pdf`);
+      await downloadReceiptPDF(lastPayment, schoolInfo, `recu_A5_${safeName}_${lastPayment.id}.pdf`, { stampImage: selectedReceiptStamp });
       toast.success("Reçu A5 téléchargé en PDF !");
     } catch (e) {
       console.error(e);
@@ -3014,6 +3016,16 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="px-6 py-3 bg-white border-t border-slate-100">
+              <StampPicker
+                value={selectedReceiptStamp}
+                onChange={setSelectedReceiptStamp}
+                label="Cachet sur le reçu PDF (optionnel)"
+                helperText="Appliqué au téléchargement et à l'impression."
+                emptyOptionLabel="Sans cachet"
+              />
             </div>
 
             <div className="p-6 bg-slate-50 border-t flex gap-3">

@@ -3,6 +3,7 @@ import { X, Save, RefreshCw, Eye, Upload, Check, Sliders, Shield, Award, Image a
 import { apiFetch } from '../utils/api';
 import { toast } from 'react-hot-toast';
 import { useEffectiveCycle, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
+import StampPicker from './StampPicker';
 
 interface BulletinHeaderModalProps {
   isOpen: boolean;
@@ -1530,6 +1531,16 @@ export default function BulletinHeaderModal({
                       <span>{headerData.signature_tampon ? "Changer signature" : "Téléverser signature"}</span>
                       <input type="file" accept="image/*" onChange={e => handleImageUpload('signature_tampon', e)} className="hidden" />
                     </label>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-200">
+                    <StampPicker
+                      value={headerData.signature_tampon || null}
+                      onChange={(img) => setHeaderData({ ...headerData, signature_tampon: img || '' })}
+                      label="Ou choisir un cachet de votre bibliothèque (optionnel)"
+                      helperText="Ce cachet sera apposé sur tous les bulletins générés pour ce cycle."
+                      emptyOptionLabel="Aucun cachet"
+                    />
                   </div>
                 </div>
 

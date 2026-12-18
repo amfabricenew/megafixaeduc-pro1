@@ -11954,6 +11954,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   // Electronic Stamp Studio (Cachets électroniques du Fondé / Admin de l'école)
   const STAMP_ALLOWED_ROLES = new Set(['admin', 'fonde', 'fondateur', 'super_admin', 'direction']);
+  const STAMP_READ_ROLES = new Set([
+    'admin', 'fonde', 'fondateur', 'super_admin', 'direction',
+    'directeur', 'secretaire', 'comptable', 'censeur', 'surveillant', 'enseignant'
+  ]);
   const STAMP_ALLOWED_TEMPLATES = new Set([
     'round_classic',
     'round_seal',
@@ -11966,6 +11970,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   const isAllowedStampManager = (role: any): boolean =>
     STAMP_ALLOWED_ROLES.has(String(role || '').toLowerCase());
+
+  const isAllowedStampReader = (role: any): boolean =>
+    STAMP_READ_ROLES.has(String(role || '').toLowerCase());
 
   const ensureSchoolStampsTable = () => {
     try { db.prepare("ALTER TABLE school_info ADD COLUMN cachet TEXT").run(); } catch {}
@@ -11989,8 +11996,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
   app.get("/api/school-stamps", authenticateToken, (req: any, res) => {
     try {
-      if (!isAllowedStampManager(req.user?.role)) {
-        return res.status(403).json({ error: "Accès réservé au fondé / administrateur de l'école." });
+      if (!isAllowedStampReader(req.user?.role)) {
+        return res.status(403).json({ error: "Accès réservé au personnel autorisé de l'école." });
       }
       if (!req.schoolId) {
         return res.status(400).json({ error: "ID de l'école manquant dans la session" });

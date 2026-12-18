@@ -13,6 +13,7 @@ import { toast } from 'react-hot-toast';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import BulletinHeaderModal from '../components/BulletinHeaderModal';
+import StampPicker from '../components/StampPicker';
 import { generateQRCodeDataUrl } from '../utils/qrAuth';
 import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 import { findCatalogMatch, getCanonicalSubjectBase } from '../utils/subjectCatalog';
@@ -237,6 +238,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [showAnnualBilan, setShowAnnualBilan] = React.useState(false);
   const [showBulletinHeaderModal, setShowBulletinHeaderModal] = React.useState(false);
   const [bulletinHeaderData, setBulletinHeaderData] = React.useState<any>(null);
+  const [selectedBulletinStamp, setSelectedBulletinStamp] = React.useState<string | null>(null);
 
   // Result Publication state
   const [publications, setPublications] = React.useState<any[]>([]);
@@ -2353,16 +2355,23 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       const directorNom = bulletinHeaderData?.nom_directeur || schoolInfo?.nom_directeur || schoolInfo?.nom_fondateur || '';
 
       // Digital Signature / Stamp centered in the box if available
-      const sigData = bulletinHeaderData?.signature_tampon || bulletinHeaderData?.signature || schoolInfo?.signature || schoolInfo?.tampon || schoolInfo?.cachet;
-      const showSignature = bulletinHeaderData?.afficher_signature !== 0;
+      const sigData = selectedBulletinStamp || bulletinHeaderData?.signature_tampon || bulletinHeaderData?.signature || schoolInfo?.signature || schoolInfo?.tampon || schoolInfo?.cachet;
+      const showSignature = Boolean(selectedBulletinStamp) || bulletinHeaderData?.afficher_signature !== 0;
 
       if (showSignature && sigData && typeof sigData === 'string' && sigData.startsWith('data:image')) {
         try {
-          const sigImgW = 38;
-          const sigImgH = 14;
+          const props = (doc as any).getImageProperties ? doc.getImageProperties(sigData) : null;
+          const natW = props?.width || 38;
+          const natH = props?.height || 14;
+          const maxW = selectedBulletinStamp ? 30 : 38;
+          const maxH = selectedBulletinStamp ? 16 : 14;
+          const scale = Math.min(maxW / natW, maxH / natH);
+          const sigImgW = Math.max(1, natW * scale);
+          const sigImgH = Math.max(1, natH * scale);
           const sigImgX = 108 + (sigBoxW - sigImgW) / 2;
-          const sigImgY = sigY + 5.0 + (sigBoxH - 9.5 - sigImgH) / 2;
-          doc.addImage(sigData, 'PNG', sigImgX, sigImgY, sigImgW, sigImgH);
+          const sigImgY = sigY + 4.8 + (sigBoxH - 9.0 - sigImgH) / 2;
+          const imgFmt = sigData.startsWith('data:image/jpeg') || sigData.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+          doc.addImage(sigData, imgFmt, sigImgX, sigImgY, sigImgW, sigImgH);
         } catch (sigErr) {
           console.warn("Could not embed signature image in PDF:", sigErr);
         }
@@ -2816,16 +2825,23 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       const directorNom = bulletinHeaderData?.nom_directeur || schoolInfo?.nom_directeur || schoolInfo?.nom_fondateur || '';
 
       // Digital Signature / Stamp centered in the box if available
-      const sigData = bulletinHeaderData?.signature_tampon || bulletinHeaderData?.signature || schoolInfo?.signature || schoolInfo?.tampon || schoolInfo?.cachet;
-      const showSignature = bulletinHeaderData?.afficher_signature !== 0;
+      const sigData = selectedBulletinStamp || bulletinHeaderData?.signature_tampon || bulletinHeaderData?.signature || schoolInfo?.signature || schoolInfo?.tampon || schoolInfo?.cachet;
+      const showSignature = Boolean(selectedBulletinStamp) || bulletinHeaderData?.afficher_signature !== 0;
 
       if (showSignature && sigData && typeof sigData === 'string' && sigData.startsWith('data:image')) {
         try {
-          const sigImgW = 38;
-          const sigImgH = 14;
+          const props = (doc as any).getImageProperties ? doc.getImageProperties(sigData) : null;
+          const natW = props?.width || 38;
+          const natH = props?.height || 14;
+          const maxW = selectedBulletinStamp ? 30 : 38;
+          const maxH = selectedBulletinStamp ? 16 : 14;
+          const scale = Math.min(maxW / natW, maxH / natH);
+          const sigImgW = Math.max(1, natW * scale);
+          const sigImgH = Math.max(1, natH * scale);
           const sigImgX = 108 + (sigBoxW - sigImgW) / 2;
-          const sigImgY = sigY + 5.0 + (sigBoxH - 9.5 - sigImgH) / 2;
-          doc.addImage(sigData, 'PNG', sigImgX, sigImgY, sigImgW, sigImgH);
+          const sigImgY = sigY + 4.8 + (sigBoxH - 9.0 - sigImgH) / 2;
+          const imgFmt = sigData.startsWith('data:image/jpeg') || sigData.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+          doc.addImage(sigData, imgFmt, sigImgX, sigImgY, sigImgW, sigImgH);
         } catch (sigErr) {
           console.warn("Could not embed signature image in PDF:", sigErr);
         }
@@ -6260,6 +6276,15 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     <Sliders size={18} />
                     <span>En-tête Bulletins</span>
                   </button>
+                )}
+                {user?.role !== 'enseignant' && viewMode !== 'stats' && (
+                  <StampPicker
+                    compact
+                    emptyOptionLabel="Cachet par défaut"
+                    value={selectedBulletinStamp}
+                    onChange={setSelectedBulletinStamp}
+                    label="Cachet pour les bulletins (optionnel)"
+                  />
                 )}
                 {viewMode === 'stats' ? (
                   <button 

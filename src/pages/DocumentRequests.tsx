@@ -11,6 +11,7 @@ import { fr } from 'date-fns/locale';
 import { toast } from 'react-hot-toast';
 import { generateDocumentPdf, downloadDocumentPdfDirectly, DocumentData, formatClasseDisplay } from '../utils/documentPdfTemplates';
 import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
+import StampPicker from '../components/StampPicker';
 
 interface DocumentRequest {
   id: number;
@@ -102,7 +103,8 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
     titrePerso: 'DOCUMENT OFFICIEL',
     signataireTitre: "Le Chef d'Établissement",
     signataireNom: '',
-    headerLines: ''
+    headerLines: '',
+    stampImage: null
   });
 
   // Beneficiaries data
@@ -377,7 +379,8 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
       titrePerso: existingData.titrePerso || 'DOCUMENT ADMINISTRATIF',
       signataireTitre: existingData.signataireTitre || "Le Chef d'Établissement",
       signataireNom: existingData.signataireNom || schoolInfo?.nom_directeur || '',
-      headerLines: existingData.headerLines || ''
+      headerLines: existingData.headerLines || '',
+      stampImage: existingData.stampImage || null
     });
 
     setShowProcessModal(true);
@@ -475,6 +478,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
       type: parsedData.document_type || req.document_type || 'certificat_scolarite',
       issueDate: req.processed_date || req.request_date || new Date().toISOString(),
       isVierge,
+      stampImage: parsedData.stampImage || null,
       specificData: {
         ...parsedData,
         isVierge,
@@ -640,7 +644,8 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                   signataireTitre: "Le Chef d'Établissement",
                   signataireNom: schoolInfo?.nom_directeur || '',
                   lieuSignature: schoolInfo?.adresse?.split(',')[0] || 'Cotonou',
-                  isVierge: false
+                  isVierge: false,
+                  stampImage: null
                 });
                 setShowDirectIssueModal(true);
               }}
@@ -1582,6 +1587,14 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                       />
                     </div>
                   </div>
+
+                  {/* Cachet électronique optionnel */}
+                  <div className="pt-3 border-t border-indigo-100">
+                    <StampPicker
+                      value={editFields.stampImage || null}
+                      onChange={(img) => setEditFields((prev: any) => ({ ...prev, stampImage: img }))}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -2031,6 +2044,14 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                     />
                   </div>
                 </div>
+
+                {/* Cachet électronique optionnel */}
+                <div className="pt-3 border-t border-slate-200">
+                  <StampPicker
+                    value={editFields.stampImage || null}
+                    onChange={(img) => setEditFields((prev: any) => ({ ...prev, stampImage: img }))}
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-slate-100">
@@ -2120,10 +2141,31 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
               </div>
             </div>
 
-            <div className="bg-amber-50 px-4 py-2 text-xs text-amber-800 border-b border-amber-200 flex items-center justify-between">
+            <div className="bg-amber-50 px-4 py-2 text-xs text-amber-800 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
               <span>
                 💡 Si votre navigateur bloque la prévisualisation dans la fenêtre ci-dessous, utilisez le bouton <strong>"Télécharger PDF"</strong> en haut à droite.
               </span>
+              {activeDocData && (
+                <StampPicker
+                  compact
+                  emptyOptionLabel="Sans cachet"
+                  value={activeDocData.stampImage || null}
+                  onChange={async (img) => {
+                    const updated: DocumentData = { ...activeDocData, stampImage: img };
+                    setActiveDocData(updated);
+                    try {
+                      const doc = await generateDocumentPdf(updated);
+                      if (pdfPreviewUrl && pdfPreviewUrl.startsWith('blob:')) {
+                        URL.revokeObjectURL(pdfPreviewUrl);
+                      }
+                      const blob = doc.output('blob');
+                      setPdfPreviewUrl(URL.createObjectURL(blob));
+                    } catch {
+                      toast.error("Erreur lors de la mise à jour de l'aperçu");
+                    }
+                  }}
+                />
+              )}
             </div>
 
               {/* PDF Viewer */}

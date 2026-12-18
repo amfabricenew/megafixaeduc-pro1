@@ -22,6 +22,7 @@ import {
 import toast from 'react-hot-toast';
 import { apiFetch, notifyAppUpdate } from '../utils/api';
 import { generateReceiptPDF, downloadReceiptPDF, printReceiptPDF } from '../utils/receipt';
+import StampPicker from './StampPicker';
 import { useEffectiveCycle, matchesCycleClass, withCycleQuery } from '../utils/cycleScope';
 
 interface ScolaritePaymentModalProps {
@@ -70,6 +71,7 @@ export default function ScolaritePaymentModal({
   const [loadingArrieres, setLoadingArrieres] = useState(false);
   const [selectedAnneeConcerneeId, setSelectedAnneeConcerneeId] = useState<number | string>(initialAnneeConcerneeId || '');
   const [selectedAnneeConcerneeLibelle, setSelectedAnneeConcerneeLibelle] = useState<string>(initialAnneeConcerneeLibelle || '');
+  const [selectedReceiptStamp, setSelectedReceiptStamp] = useState<string | null>(null);
 
   // Payment details
   const [selectedTranche, setSelectedTranche] = useState<string>(initialIsArrieres ? 'Arriérés de scolarité (années antérieures)' : 'Tranche 1');
@@ -416,12 +418,12 @@ export default function ScolaritePaymentModal({
       // Trigger automatic receipt PDF download immediately (Format A5)!
       try {
         setGeneratingPdf(true);
-        const doc = await generateReceiptPDF(paymentForReceipt, schoolInfo);
+        const doc = await generateReceiptPDF(paymentForReceipt, schoolInfo, { stampImage: selectedReceiptStamp });
         const safeName = `${selectedStudent.nom || ''}_${selectedStudent.prenom || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_');
         const filename = isArrieresOnly && selectedAnneeConcerneeLibelle
           ? `Recu_A5_Arrieres_${selectedAnneeConcerneeLibelle}_${safeName}_${data.id || Date.now()}.pdf`
           : `Recu_A5_Paiement_${safeName}_${data.id || Date.now()}.pdf`;
-        await downloadReceiptPDF(doc, schoolInfo, filename);
+        await downloadReceiptPDF(doc, schoolInfo, filename, { stampImage: selectedReceiptStamp });
         toast.success("Reçu de paiement A5 téléchargé en PDF !");
       } catch (pdfErr) {
         console.error("Erreur génération PDF auto:", pdfErr);
@@ -447,7 +449,7 @@ export default function ScolaritePaymentModal({
       setGeneratingPdf(true);
       const safeName = `${successPayment.eleve_nom || ''}_${successPayment.eleve_prenom || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_');
       const filename = `Recu_A5_Paiement_${safeName}_${successPayment.id || Date.now()}.pdf`;
-      await downloadReceiptPDF(successPayment, schoolInfo, filename);
+      await downloadReceiptPDF(successPayment, schoolInfo, filename, { stampImage: selectedReceiptStamp });
       toast.success("Reçu A5 téléchargé !");
     } catch (e) {
       console.error("Erreur téléchargement PDF:", e);
@@ -461,7 +463,7 @@ export default function ScolaritePaymentModal({
     if (!successPayment) return;
     try {
       setGeneratingPdf(true);
-      await printReceiptPDF(successPayment, schoolInfo);
+      await printReceiptPDF(successPayment, schoolInfo, { stampImage: selectedReceiptStamp });
     } catch (e) {
       console.error("Erreur impression PDF:", e);
       toast.error("Erreur impression PDF.");
@@ -566,6 +568,16 @@ export default function ScolaritePaymentModal({
                   </div>
                 )}
               </div>
+            </div>
+
+            <div className="text-left bg-white border border-slate-200 rounded-xl p-3">
+              <StampPicker
+                value={selectedReceiptStamp}
+                onChange={setSelectedReceiptStamp}
+                label="Cachet sur le reçu PDF (optionnel)"
+                helperText="Sélectionnez un cachet puis retéléchargez ou imprimez le reçu."
+                emptyOptionLabel="Sans cachet"
+              />
             </div>
 
             {/* Action buttons */}

@@ -333,6 +333,7 @@ export default function Layout() {
     { group: 'Administration', icon: UserPlus, label: 'Recrutement & Inscriptions', path: '/recrutement-inscriptions' },
     { group: 'Administration', icon: UserCheck, label: 'Collecte Enseignants', path: '/collecte-enseignants' },
     { group: 'Administration', icon: UserCog, label: 'Personnel Admin.', path: '/personnel-administratif' },
+    { group: 'Administration', icon: FileStack, label: 'Documents administratifs', path: '/documents-demandes' },
     { group: 'Administration', icon: School, label: 'Info École', path: '/ecole' },
     { group: 'Administration', icon: Stamp, label: 'Cachet électronique', path: '/ecole?tab=cachet' },
     { group: 'Communication', icon: BookOpen, label: 'Bibliothèque Numérique', path: '/bibliotheque' },
@@ -527,7 +528,7 @@ export default function Layout() {
         : '/accueil';
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row font-school">
+    <div className="min-h-screen md:h-screen md:overflow-hidden bg-slate-50 flex flex-col md:flex-row font-school">
       {/* Mobile Header */}
       <header className="md:hidden bg-white border-b border-slate-200 px-2.5 sm:px-4 py-2.5 flex items-center justify-between gap-2 sticky top-0 z-40 shadow-sm safe-top">
         <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -568,10 +569,10 @@ export default function Layout() {
 
       {/* Sidebar */}
       <aside className={cn(
-        "fixed inset-y-0 left-0 z-50 md:z-auto w-72 max-w-[85vw] md:w-64 bg-white border-r shadow-2xl md:shadow-none transform transition-transform duration-200 ease-in-out md:relative md:translate-x-0",
+        "fixed inset-y-0 left-0 z-50 md:z-auto w-72 max-w-[85vw] md:w-64 md:h-screen md:shrink-0 md:overflow-hidden bg-white border-r shadow-2xl md:shadow-none transform transition-transform duration-200 ease-in-out md:relative md:translate-x-0",
         isSidebarOpen ? "translate-x-0" : "-translate-x-full"
       )}>
-        <div className="h-full flex flex-col">
+        <div className="h-full flex flex-col overflow-hidden">
           {/* Mobile Drawer Top Bar */}
           <div className="p-4 border-b border-slate-100 flex md:hidden items-center justify-between gap-2 bg-slate-50/70">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -729,7 +730,7 @@ export default function Layout() {
             </div>
           )}
 
-          <nav className="flex-1 px-4 py-4 space-y-6 overflow-y-auto custom-scrollbar">
+          <nav className="flex-1 min-h-0 px-4 py-4 space-y-6 overflow-y-auto overscroll-contain custom-scrollbar">
             {sortedGroupNames.map((groupName) => (
               <div key={groupName} className="space-y-1">
                 <h3 className="px-3 text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 flex items-center justify-between">
@@ -863,7 +864,7 @@ export default function Layout() {
       </aside>
 
       {/* Main Content */}
-      <main ref={mainRef} data-scroll-container="main" className="flex-1 min-w-0 overflow-x-clip overflow-y-auto flex flex-col min-h-screen">
+      <main ref={mainRef} data-scroll-container="main" className="flex-1 min-w-0 overflow-x-clip overflow-y-auto flex flex-col min-h-screen md:h-screen md:min-h-0">
         <TimeSyncWarning />
         <SchoolOnboardingReminders />
         <div className={cn("hidden md:flex items-center px-8 pt-6 gap-3", isHomeRoute ? "justify-end" : "justify-between")}>
