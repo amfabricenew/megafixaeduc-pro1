@@ -781,7 +781,18 @@ export default function ElectronicStampStudio({ schoolInfo, onOfficialStampChang
     }
     setSaving(true);
     try {
-      const imageData = await renderStampToPngDataUrl(config, 2.5);
+      let imageData = await renderStampToPngDataUrl(config, 2.0);
+      if (imageData.length > 1_800_000) {
+        imageData = await renderStampToPngDataUrl(config, 1.5);
+      }
+      if (imageData.length > 1_800_000) {
+        imageData = await renderStampToPngDataUrl(config, 1.0);
+      }
+
+      // Never duplicate the school's full base64 logo inside config_json;
+      // it is already stored in school_info.logo and baked into image_data.
+      const { logoDataUrl: _omittedLogo, ...compactConfig } = config;
+
       const isUpdate = Boolean(editingStampId);
       const url = isUpdate ? `/api/school-stamps/${editingStampId}` : '/api/school-stamps';
       const method = isUpdate ? 'PUT' : 'POST';
@@ -793,7 +804,7 @@ export default function ElectronicStampStudio({ schoolInfo, onOfficialStampChang
           nom: name,
           template: config.template,
           color: config.color,
-          config,
+          config: compactConfig,
           image_data: imageData,
           setAsDefault,
         }),
@@ -867,9 +878,14 @@ export default function ElectronicStampStudio({ schoolInfo, onOfficialStampChang
 
   const handleLoadStampForEdit = (stamp: SavedStamp, duplicate = false) => {
     if (!stamp.config) return;
+    const schoolLogo =
+      schoolInfo?.logo && typeof schoolInfo.logo === 'string' && schoolInfo.logo.startsWith('data:image/')
+        ? schoolInfo.logo
+        : undefined;
     setConfig({
       ...createDefaultStampConfig(schoolInfo),
       ...stamp.config,
+      logoDataUrl: stamp.config.logoDataUrl || schoolLogo,
       name: duplicate ? `${stamp.nom} (copie)` : stamp.nom,
     });
     setEditingStampId(duplicate ? null : stamp.id);

@@ -12042,10 +12042,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: "Couleur d'encre invalide" });
       if (!config || typeof config !== 'object') return res.status(400).json({ error: "Configuration du cachet manquante" });
       if (!imageData.startsWith('data:image/png;base64,')) return res.status(400).json({ error: "Image PNG invalide" });
-      if (imageData.length > MAX_STAMP_IMAGE_BYTES) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
+      if (imageData.length > 4 * 1024 * 1024) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
 
-      const configJson = JSON.stringify(config);
-      if (configJson.length > 1024 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
+      const { logoDataUrl: _omittedLogo, ...sanitizedConfig } = config as Record<string, any>;
+      const configJson = JSON.stringify(sanitizedConfig);
+      if (configJson.length > 64 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
 
       const tx = db.transaction(() => {
         if (setAsDefault) {
@@ -12101,10 +12102,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: "Couleur d'encre invalide" });
       if (!config || typeof config !== 'object') return res.status(400).json({ error: "Configuration du cachet manquante" });
       if (!imageData.startsWith('data:image/png;base64,')) return res.status(400).json({ error: "Image PNG invalide" });
-      if (imageData.length > MAX_STAMP_IMAGE_BYTES) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
+      if (imageData.length > 4 * 1024 * 1024) return res.status(413).json({ error: "Image du cachet trop volumineuse" });
 
-      const configJson = JSON.stringify(config);
-      if (configJson.length > 1024 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
+      const { logoDataUrl: _omittedLogo, ...sanitizedConfig } = config as Record<string, any>;
+      const configJson = JSON.stringify(sanitizedConfig);
+      if (configJson.length > 64 * 1024) return res.status(413).json({ error: "Configuration du cachet trop volumineuse" });
 
       const tx = db.transaction(() => {
         if (setAsDefault) {
