@@ -559,6 +559,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
   // Notes Locking & Teacher Permission State
   const [isNotesLocked, setIsNotesLocked] = React.useState(false);
+  const [lockedTrimesters, setLockedTrimesters] = React.useState<{ [key: number]: boolean }>({ 1: false, 2: false, 3: false });
   const [canManageLock, setCanManageLock] = React.useState(false);
   const [hasApprovedPermission, setHasApprovedPermission] = React.useState(false);
   const [approvedPermissions, setApprovedPermissions] = React.useState<any[]>([]);
@@ -576,6 +577,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   // New states for refined modals
   const [showLockConfirmModal, setShowLockConfirmModal] = React.useState(false);
   const [lockNextState, setLockNextState] = React.useState(false);
+  const [lockTargetTrimestre, setLockTargetTrimestre] = React.useState<number | null>(null);
 
   const [showBulletinWarningModal, setShowBulletinWarningModal] = React.useState(false);
   const [bulletinWarningData, setBulletinWarningData] = React.useState<{
@@ -588,6 +590,21 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [showMotifModal, setShowMotifModal] = React.useState(false);
   const [bulletinMotif, setBulletinMotif] = React.useState('');
 
+  const hasApprovedPermissionForTrim = (t?: number | null) => {
+    if (!approvedPermissions || approvedPermissions.length === 0) return false;
+    if (!t) return hasApprovedPermission;
+    return approvedPermissions.some((p: any) => !p.trimestre || Number(p.trimestre) === Number(t));
+  };
+
+  const isTrimesterLocked = (t?: number | null) => {
+    if (isNotesLocked) return true;
+    if (!t) return false;
+    return Boolean(lockedTrimesters[Number(t)]);
+  };
+
+  const isTrimesterEntryRestricted = (t?: number | null) =>
+    Boolean(user?.role === 'enseignant' && isTrimesterLocked(t) && !hasApprovedPermissionForTrim(t));
+
   const isEntryRestricted = Boolean(user?.role === 'enseignant' && isNotesLocked && !hasApprovedPermission);
 
   const fetchNotesLockStatus = React.useCallback(async () => {
@@ -596,6 +613,11 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       if (res.ok) {
         const data = await res.json();
         setIsNotesLocked(Boolean(data.is_locked));
+        setLockedTrimesters({
+          1: Boolean(data.trimestres_verrouilles?.[1] ?? data.notes_verrouillees_t1 === 1),
+          2: Boolean(data.trimestres_verrouilles?.[2] ?? data.notes_verrouillees_t2 === 1),
+          3: Boolean(data.trimestres_verrouilles?.[3] ?? data.notes_verrouillees_t3 === 1),
+        });
         setCanManageLock(Boolean(data.can_manage));
         setHasApprovedPermission(Boolean(data.has_approved_request));
         setApprovedPermissions(data.approved_requests || []);
@@ -683,18 +705,30 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   };
 
   const handleToggleNotesLock = () => {
+    setLockTargetTrimestre(null);
     setLockNextState(!isNotesLocked);
     setShowLockConfirmModal(true);
   };
 
+  const handleToggleTrimesterLock = (trimestre: number) => {
+    setLockTargetTrimestre(trimestre);
+    setLockNextState(!lockedTrimesters[trimestre]);
+    setShowLockConfirmModal(true);
+  };
+
   const confirmToggleNotesLock = async () => {
+    const targetTrim = lockTargetTrimestre;
     setShowLockConfirmModal(false);
     setIsTogglingLock(true);
     try {
+      const payload: any = { notes_verrouillees: lockNextState ? 1 : 0 };
+      if (targetTrim !== null) {
+        payload.trimestre = targetTrim;
+      }
       const res = await apiFetch('/api/notes-lock-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes_verrouillees: lockNextState ? 1 : 0 })
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         const err = await res.json();
@@ -702,14 +736,29 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       }
       const data = await res.json();
       setIsNotesLocked(data.notes_verrouillees === 1);
-      toast.success(data.notes_verrouillees === 1 
-        ? "La saisie et l'importation des notes ont été VERROUILLÉES avec succès." 
-        : "La saisie et l'importation des notes ont été DÉVERROUILLÉES avec succès."
-      );
+      if (data.trimestres_verrouilles) {
+        setLockedTrimesters({
+          1: Boolean(data.trimestres_verrouilles[1]),
+          2: Boolean(data.trimestres_verrouilles[2]),
+          3: Boolean(data.trimestres_verrouilles[3]),
+        });
+      }
+      if (targetTrim !== null) {
+        toast.success(lockNextState
+          ? `Le Trimestre ${targetTrim} a été VERROUILLÉ avec succès.`
+          : `Le Trimestre ${targetTrim} a été DÉVERROUILLÉ avec succès.`
+        );
+      } else {
+        toast.success(data.notes_verrouillees === 1 
+          ? "La saisie et l'importation des notes ont été VERROUILLÉES avec succès." 
+          : "La saisie et l'importation des notes ont été DÉVERROUILLÉES avec succès."
+        );
+      }
     } catch (err: any) {
       toast.error(err.message || "Erreur lors de la mise à jour");
     } finally {
       setIsTogglingLock(false);
+      setLockTargetTrimestre(null);
     }
   };
 
@@ -884,10 +933,15 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isEntryRestricted) {
+    if (isTrimesterEntryRestricted(modalFormData.trimestre)) {
       setShowModal(false);
+      setPermissionForm(prev => ({ ...prev, trimestre: Number(modalFormData.trimestre || 1) }));
       setShowPermissionModal(true);
-      toast.error("La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission.");
+      toast.error(
+        lockedTrimesters[Number(modalFormData.trimestre)]
+          ? `La saisie des notes du Trimestre ${modalFormData.trimestre} est verrouillée par l'administration. Veuillez soumettre une demande de permission.`
+          : "La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission."
+      );
       return;
     }
     const user = JSON.parse(localStorage.getItem('user') || '{}');
@@ -3281,9 +3335,15 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   }, [formatGrade]);
 
   const openRapidEntry = (targetMatiereId?: string | number, targetTrim?: number, targetEval?: string) => {
-    if (isEntryRestricted) {
+    const trimToCheck = targetTrim || selectedTrimestre || selectedTrimestreRapid || 1;
+    if (isTrimesterEntryRestricted(trimToCheck)) {
+      setPermissionForm(prev => ({ ...prev, trimestre: Number(trimToCheck) }));
       setShowPermissionModal(true);
-      toast.error("La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission.");
+      toast.error(
+        lockedTrimesters[Number(trimToCheck)]
+          ? `La saisie des notes du Trimestre ${trimToCheck} est verrouillée par l'administration. Veuillez soumettre une demande de permission.`
+          : "La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission."
+      );
       return;
     }
     if (!selectedClasse) {
@@ -3448,10 +3508,15 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   };
 
   const handleRapidSubmit = async () => {
-    if (isEntryRestricted) {
+    if (isTrimesterEntryRestricted(selectedTrimestreRapid)) {
       setShowGridModal(false);
+      setPermissionForm(prev => ({ ...prev, trimestre: Number(selectedTrimestreRapid || 1) }));
       setShowPermissionModal(true);
-      toast.error("La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission.");
+      toast.error(
+        lockedTrimesters[Number(selectedTrimestreRapid)]
+          ? `La saisie des notes du Trimestre ${selectedTrimestreRapid} est verrouillée par l'administration. Veuillez soumettre une demande de permission.`
+          : "La saisie des notes est verrouillée par l'administration. Veuillez soumettre une demande de permission."
+      );
       return;
     }
     if (!selectedMatiereRapid) {
@@ -4308,10 +4373,15 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   }, [importFileSubjects, importPreview]);
 
   const handleImportSubmit = async () => {
-    if (isEntryRestricted) {
+    if (isTrimesterEntryRestricted(importTrimestre)) {
       setShowImportModal(false);
+      setPermissionForm(prev => ({ ...prev, trimestre: Number(importTrimestre || 1) }));
       setShowPermissionModal(true);
-      toast.error("L'importation des notes est actuellement verrouillée par l'administration. Veuillez soumettre une demande de permission.");
+      toast.error(
+        lockedTrimesters[Number(importTrimestre)]
+          ? `L'importation des notes du Trimestre ${importTrimestre} est verrouillée par l'administration. Veuillez soumettre une demande de permission.`
+          : "L'importation des notes est actuellement verrouillée par l'administration. Veuillez soumettre une demande de permission."
+      );
       return;
     }
     const validData = importPreview.filter(p => p.exists && p.hasNotes);
@@ -4742,6 +4812,37 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           </div>
         </div>
 
+        {canManageLock && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+              <Lock size={14} className="text-slate-500" />
+              <span>Verrouillage par trimestre :</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[1, 2, 3].map((t) => {
+                const locked = Boolean(lockedTrimesters[t]);
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={isTogglingLock}
+                    onClick={() => handleToggleTrimesterLock(t)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1.5 disabled:opacity-60 ${
+                      locked
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                    title={locked ? `Déverrouiller le Trimestre ${t}` : `Verrouiller le Trimestre ${t}`}
+                  >
+                    {locked ? <Lock size={13} className="text-rose-600" /> : <Unlock size={13} className="text-emerald-600" />}
+                    <span>Trimestre {t} : {locked ? 'Verrouillé' : 'Ouvert'}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {filteredClasses.filter((c: any) => isPrimary(c)).length > 0 && (
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider mr-1">Choix des Évaluations par classe :</span>
@@ -4777,30 +4878,47 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               );
               const isPub = trimPub?.est_publie === 1;
               const isDl = trimPub?.bulletin_telechargeable === 1;
+              const isTrimLocked = isNotesLocked || Boolean(lockedTrimesters[t]);
 
               return (
                 <div key={t} className="relative group">
                   <button
                     onClick={() => openGrid(t)}
-                    className="w-full bg-white p-8 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-all text-left relative overflow-hidden"
+                    className={`w-full bg-white p-8 rounded-3xl border shadow-sm hover:shadow-md transition-all text-left relative overflow-hidden ${
+                      isTrimLocked ? 'border-rose-200' : 'border-slate-100'
+                    }`}
                   >
                     <div className="flex items-center justify-between mb-4">
-                      <div className="w-12 h-12 bg-primary-50 text-primary-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
+                      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform ${
+                        isTrimLocked ? 'bg-rose-50 text-rose-600' : 'bg-primary-50 text-primary-600'
+                      }`}>
                         {isLoadingGrid && selectedTrimestre === t ? (
                           <Loader2 size={24} className="animate-spin" />
+                        ) : isTrimLocked ? (
+                          <Lock size={22} />
                         ) : (
                           <ClipboardList size={24} />
                         )}
                       </div>
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1 ${
-                        isPub ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${isPub ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
-                        {isPub ? 'Résultats Publiés' : 'Non publié'}
-                      </span>
+                      <div className="flex flex-col items-end gap-1 pr-20">
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1 ${
+                          isPub ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+                        }`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${isPub ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
+                          {isPub ? 'Résultats Publiés' : 'Non publié'}
+                        </span>
+                        {isTrimLocked && (
+                          <span className="text-[11px] font-bold text-rose-600 flex items-center gap-1">
+                            <Lock size={11} />
+                            Saisie verrouillée
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <h3 className="text-xl font-bold text-slate-900">Trimestre {t}</h3>
-                    <p className="text-slate-500 text-sm mt-1">Voir la grille des notes</p>
+                    <p className="text-slate-500 text-sm mt-1">
+                      {isTrimLocked ? 'Consulter la grille (saisie verrouillée)' : 'Voir la grille des notes'}
+                    </p>
                     {isPub && (
                       <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                         <span className="text-slate-500 font-medium">Bulletin parent :</span>
@@ -4811,16 +4929,36 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                       </div>
                     )}
                   </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      downloadNotesExcel(t);
-                    }}
-                    className="absolute top-4 right-4 p-2 bg-slate-100 hover:bg-primary-600 hover:text-white text-slate-400 rounded-xl transition-all shadow-sm z-10"
-                    title="Télécharger toutes les notes en Excel"
-                  >
-                    <Download size={18} />
-                  </button>
+                  <div className="absolute top-4 right-4 flex items-center gap-1.5 z-10">
+                    {canManageLock && (
+                      <button
+                        type="button"
+                        disabled={isTogglingLock}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleTrimesterLock(t);
+                        }}
+                        className={`p-2 rounded-xl transition-all shadow-sm border ${
+                          lockedTrimesters[t]
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600'
+                            : 'bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 border-slate-200'
+                        }`}
+                        title={lockedTrimesters[t] ? `Déverrouiller le Trimestre ${t}` : `Verrouiller le Trimestre ${t}`}
+                      >
+                        {lockedTrimesters[t] ? <Lock size={16} /> : <Unlock size={16} />}
+                      </button>
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        downloadNotesExcel(t);
+                      }}
+                      className="p-2 bg-slate-100 hover:bg-primary-600 hover:text-white text-slate-400 rounded-xl transition-all shadow-sm"
+                      title="Télécharger toutes les notes en Excel"
+                    >
+                      <Download size={18} />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -6239,10 +6377,33 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           <div className="bg-white w-full h-full max-w-[95vw] max-h-[95vh] rounded-3xl shadow-2xl my-4 overflow-hidden flex flex-col">
             <div className="p-6 border-b flex items-center justify-between bg-slate-50 sticky top-0 z-10">
               <div>
-                <h2 className="text-2xl font-bold text-slate-900">{viewMode === 'grid' ? 'Grille des Notes' : 'Statistiques'} - Trimestre {selectedTrimestre}</h2>
+                <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
+                  <span>{viewMode === 'grid' ? 'Grille des Notes' : 'Statistiques'} - Trimestre {selectedTrimestre}</span>
+                  {selectedTrimestre && (isNotesLocked || lockedTrimesters[selectedTrimestre]) && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
+                      <Lock size={12} />
+                      Verrouillé
+                    </span>
+                  )}
+                </h2>
                 <p className="text-slate-500">{classes.find((c: any) => c.id === parseInt(selectedClasse))?.nom}</p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap justify-end">
+                {canManageLock && selectedTrimestre && (
+                  <button
+                    type="button"
+                    disabled={isTogglingLock}
+                    onClick={() => handleToggleTrimesterLock(selectedTrimestre)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 ${
+                      lockedTrimesters[selectedTrimestre]
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600'
+                        : 'bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border-slate-200'
+                    }`}
+                  >
+                    {lockedTrimesters[selectedTrimestre] ? <Lock size={14} /> : <Unlock size={14} />}
+                    <span>{lockedTrimesters[selectedTrimestre] ? `Déverrouiller T${selectedTrimestre}` : `Verrouiller T${selectedTrimestre}`}</span>
+                  </button>
+                )}
                 <div className="flex bg-slate-200 p-1 rounded-xl mr-4">
                   <button 
                     onClick={() => setViewMode('grid')}
@@ -7561,14 +7722,23 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                 {lockNextState ? <Lock size={32} /> : <Unlock size={32} />}
               </div>
               <h3 className="text-xl font-bold text-slate-900">
-                {lockNextState ? 'Confirmer le verrouillage' : 'Confirmer le déverrouillage'}
+                {lockTargetTrimestre !== null
+                  ? (lockNextState ? `Verrouiller le Trimestre ${lockTargetTrimestre}` : `Déverrouiller le Trimestre ${lockTargetTrimestre}`)
+                  : (lockNextState ? 'Confirmer le verrouillage' : 'Confirmer le déverrouillage')
+                }
               </h3>
             </div>
             <div className="p-6">
               <p className="text-slate-600 text-center leading-relaxed">
-                {lockNextState 
-                  ? "Êtes-vous sûr de vouloir VERROUILLER la saisie et l'importation des notes ? Les enseignants ne pourront plus effectuer de modifications sans autorisation."
-                  : "Êtes-vous sûr de vouloir DÉVERROUILLER la saisie des notes ? Tous les enseignants pourront à nouveau saisir et importer des notes librement."
+                {lockTargetTrimestre !== null
+                  ? (lockNextState
+                      ? `Êtes-vous sûr de vouloir VERROUILLER la saisie et l'importation des notes du Trimestre ${lockTargetTrimestre} ? Les enseignants ne pourront plus modifier les notes de ce trimestre sans autorisation.`
+                      : `Êtes-vous sûr de vouloir DÉVERROUILLER le Trimestre ${lockTargetTrimestre} ? Les enseignants pourront à nouveau saisir et importer des notes pour ce trimestre.`
+                    )
+                  : (lockNextState 
+                      ? "Êtes-vous sûr de vouloir VERROUILLER la saisie et l'importation des notes ? Les enseignants ne pourront plus effectuer de modifications sans autorisation."
+                      : "Êtes-vous sûr de vouloir DÉVERROUILLER la saisie des notes ? Tous les enseignants pourront à nouveau saisir et importer des notes librement."
+                    )
                 }
               </p>
               <div className="mt-8 flex flex-col gap-3">
@@ -7581,7 +7751,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                   {lockNextState ? 'Verrouiller maintenant' : 'Déverrouiller maintenant'}
                 </button>
                 <button
-                  onClick={() => setShowLockConfirmModal(false)}
+                  onClick={() => {
+                    setShowLockConfirmModal(false);
+                    setLockTargetTrimestre(null);
+                  }}
                   className="w-full py-3 rounded-2xl font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 transition-all"
                 >
                   Annuler

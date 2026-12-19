@@ -365,6 +365,9 @@ export default function Login() {
       if (res.ok && data.question) {
         setSecurityQuestion(data.question);
         setForgotStep(2);
+      } else if (res.status === 403) {
+        toast.error(data.error || "La modification du mot de passe est désactivée pour les comptes parents.");
+        return;
       } else {
         // If no security question, proceed with email reset (traditional)
         const resEmail = await apiFetch('/api/auth/password/request-reset', {

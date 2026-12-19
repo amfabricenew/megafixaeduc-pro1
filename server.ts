@@ -5113,6 +5113,9 @@ try { db.prepare("ALTER TABLE school_info ADD COLUMN code_ecole TEXT").run(); } 
 try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees INTEGER DEFAULT 0").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees_primaire INTEGER DEFAULT 0").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees_secondaire INTEGER DEFAULT 0").run(); } catch(e){}
+try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees_t1 INTEGER DEFAULT 0").run(); } catch(e){}
+try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees_t2 INTEGER DEFAULT 0").run(); } catch(e){}
+try { db.prepare("ALTER TABLE school_info ADD COLUMN notes_verrouillees_t3 INTEGER DEFAULT 0").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN timezone TEXT DEFAULT 'Africa/Abidjan'").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN periode_active INTEGER DEFAULT 1").run(); } catch(e){}
 try { db.prepare("ALTER TABLE school_info ADD COLUMN espace_primaire_actif INTEGER DEFAULT 1").run(); } catch(e){}
@@ -16099,11 +16102,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (!account) {
         return res.json({ identifier: null, password: null, password_changed: false });
       }
-      const passwordChanged = Number(account.default_password_changed) === 1 || !account.mot_de_passe_initial;
       res.json({
         identifier: account.identifier || null,
-        password: (canSeeInitialPwd && !passwordChanged) ? account.mot_de_passe_initial : null,
-        password_changed: passwordChanged
+        password: canSeeInitialPwd ? (account.mot_de_passe_initial || null) : null,
+        password_changed: false
       });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -16283,6 +16285,42 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       res.json({ success: true, results, errors });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/eleves/:id/parent-account/reset-password", authenticateToken, async (req: any, res) => {
+    const allowedRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretaire', 'secretariat'];
+    if (!allowedRoles.includes(String(req.user?.role || '').toLowerCase())) {
+      return res.status(403).json({ error: "Accès réservé à l'administration de l'école." });
+    }
+    try {
+      const student = db.prepare("SELECT id, nom, prenom FROM eleves WHERE id = ? AND school_id = ?").get(req.params.id, req.schoolId) as any;
+      if (!student) {
+        return res.status(404).json({ error: "Élève introuvable dans cet établissement." });
+      }
+      const account = db.prepare(
+        "SELECT id, COALESCE(NULLIF(identifiant, ''), email) as identifier FROM utilisateurs WHERE eleve_id = ? AND role = 'parent' AND school_id = ? ORDER BY id DESC LIMIT 1"
+      ).get(student.id, req.schoolId) as any;
+      if (!account) {
+        return res.status(404).json({ error: "Aucun compte parent trouvé pour cet élève." });
+      }
+      const newPassword = generateParentPassword(student.prenom || student.nom || '');
+      const hashedPassword = bcrypt.hashSync(newPassword, 10);
+      db.prepare(`
+        UPDATE utilisateurs
+        SET mot_de_passe = ?, mot_de_passe_initial = ?, default_password_changed = 0, must_change_password = 0, is_first_login = 0
+        WHERE id = ? AND school_id = ?
+      `).run(hashedPassword, newPassword, account.id, req.schoolId);
+
+      logActivity(req.userId, 'RESET_PARENT_PASSWORD', 'USER', account.id, { eleve_id: student.id }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'reset_parent_password');
+      res.json({
+        success: true,
+        identifier: account.identifier,
+        password: newPassword
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de la réinitialisation du mot de passe parent." });
     }
   });
 
@@ -16524,14 +16562,12 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const scolaritePayee = Number(e.total_paye_scolarite || 0);
         const resteScolarite = Math.max(0, scolariteDue - scolaritePayee);
 
-        const parentPasswordChanged = Boolean(e.parent_account_id) && (Number(e.parent_default_password_changed) === 1 || !e.parent_mot_de_passe_initial);
-
         return {
           ...e,
           parent_account_id: canSeeParentCreds ? (e.parent_account_id || null) : null,
           parent_identifiant: canSeeParentCreds ? (e.parent_identifiant || null) : null,
-          parent_mot_de_passe_initial: (canSeeParentCreds && !parentPasswordChanged) ? (e.parent_mot_de_passe_initial || null) : null,
-          parent_password_changed: parentPasswordChanged,
+          parent_mot_de_passe_initial: canSeeParentCreds ? (e.parent_mot_de_passe_initial || null) : null,
+          parent_password_changed: false,
           arrieres_scolarite: arrieresRestant,
           arrieres_initial: arrieresInitial,
           arrieres_paye: arrieresPaye,
@@ -25954,11 +25990,19 @@ function executeYearTransition(
     
     if (mot_de_passe) {
       const hashedPassword = bcrypt.hashSync(mot_de_passe, 10);
-      db.prepare(`
-        UPDATE utilisateurs 
-        SET nom = ?, email = ?, role = ?, approuve = ?, permissions = ?, mot_de_passe = ?, can_write = ?, enseignant_id = ?, personnel_id = ?, eleve_id = ?
-        WHERE id = ? AND school_id = ?
-      `).run(nom, email, role, approuve, permissionsStr, hashedPassword, can_write !== undefined ? can_write : 1, enseignant_id || null, personnel_id || null, eleve_id || null, id, req.schoolId);
+      if (String(targetUser.role || '').toLowerCase() === 'parent' || String(role || '').toLowerCase() === 'parent') {
+        db.prepare(`
+          UPDATE utilisateurs 
+          SET nom = ?, email = ?, role = ?, approuve = ?, permissions = ?, mot_de_passe = ?, mot_de_passe_initial = ?, default_password_changed = 0, must_change_password = 0, is_first_login = 0, can_write = ?, enseignant_id = ?, personnel_id = ?, eleve_id = ?
+          WHERE id = ? AND school_id = ?
+        `).run(nom, email, role, approuve, permissionsStr, hashedPassword, mot_de_passe, can_write !== undefined ? can_write : 1, enseignant_id || null, personnel_id || null, eleve_id || null, id, req.schoolId);
+      } else {
+        db.prepare(`
+          UPDATE utilisateurs 
+          SET nom = ?, email = ?, role = ?, approuve = ?, permissions = ?, mot_de_passe = ?, can_write = ?, enseignant_id = ?, personnel_id = ?, eleve_id = ?
+          WHERE id = ? AND school_id = ?
+        `).run(nom, email, role, approuve, permissionsStr, hashedPassword, can_write !== undefined ? can_write : 1, enseignant_id || null, personnel_id || null, eleve_id || null, id, req.schoolId);
+      }
     } else {
       db.prepare(`
         UPDATE utilisateurs 
@@ -26315,10 +26359,14 @@ function executeYearTransition(
     }
   });
 
+  const PARENT_PASSWORD_LOCK_MSG = "La modification du mot de passe est désactivée pour les comptes parents. Contactez l'administration de l'école.";
+  const isParentRole = (role: any): boolean => String(role || '').toLowerCase() === 'parent';
+
   app.post("/api/auth/password/request-reset", loginRateLimiter, async (req, res) => {
     const { email } = req.body;
-    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get((email || '').toString()) as any;
+    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))").get((email || '').toString(), (email || '').toString()) as any;
     if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
+    if (isParentRole(user.role)) return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
 
     const code = String(crypto.randomInt(100000, 999999));
     const expiry = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -26344,8 +26392,9 @@ function executeYearTransition(
   app.post("/api/auth/password/reset", loginRateLimiter, async (req, res) => {
     const { email, code, newPassword } = req.body;
     if (!email || !code || !newPassword) return res.status(400).json({ error: "Champs manquants" });
-    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(email.toString()) as any;
+    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))").get(email.toString(), email.toString()) as any;
     if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
+    if (isParentRole(user.role)) return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
 
     if (!user.otp_code || user.otp_code !== code || new Date() > new Date(user.otp_expiry)) {
       return res.status(400).json({ error: "Code invalide ou expiré" });
@@ -26361,8 +26410,9 @@ function executeYearTransition(
   app.get("/api/auth/password/get-question", loginRateLimiter, (req, res) => {
     const { email } = req.query;
     if (!email) return res.status(400).json({ error: "Email requis" });
-    const user = db.prepare("SELECT question_secrete FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(email.toString()) as any;
+    const user = db.prepare("SELECT role, question_secrete FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))").get(email.toString(), email.toString()) as any;
     if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
+    if (isParentRole(user.role)) return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
     if (!user.question_secrete) return res.status(400).json({ error: "Aucune question de sécurité configurée pour ce compte." });
     res.json({ question: user.question_secrete });
   });
@@ -26371,8 +26421,9 @@ function executeYearTransition(
     const { email, answer, newPassword } = req.body;
     if (!email || !answer || !newPassword) return res.status(400).json({ error: "Champs manquants" });
     
-    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get(email.toString()) as any;
+    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))").get(email.toString(), email.toString()) as any;
     if (!user) return res.status(404).json({ error: "Utilisateur non trouvé" });
+    if (isParentRole(user.role)) return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
     if (!user.reponse_secrete) return res.status(400).json({ error: "Aucune question de sécurité configurée" });
 
     const normalizedInput = answer.toString().toLowerCase().trim();
@@ -26400,6 +26451,7 @@ function executeYearTransition(
   });
 
   app.post("/api/auth/password/update-question", authenticateToken, async (req: any, res) => {
+    if (isParentRole(req.user?.role)) return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
     const { userId, question, answer } = req.body;
     if (!question || !answer) return res.status(400).json({ error: "Champs manquants" });
     if (userId && Number(userId) !== Number(req.userId)) {
@@ -26413,10 +26465,13 @@ function executeYearTransition(
 
   app.post("/api/auth/setup-password", loginRateLimiter, async (req, res) => {
     const { email, otp, password, question, answer } = req.body;
-    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))").get((email || '').toString()) as any;
+    const user = db.prepare("SELECT * FROM utilisateurs WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))").get((email || '').toString(), (email || '').toString()) as any;
 
     if (!user) {
       return res.status(404).json({ success: false, error: "Utilisateur non trouvé" });
+    }
+    if (isParentRole(user.role)) {
+      return res.status(403).json({ success: false, error: PARENT_PASSWORD_LOCK_MSG });
     }
 
     if (!user.otp_code || user.otp_code !== otp || new Date() > new Date(user.otp_expiry)) {
@@ -26545,6 +26600,9 @@ function executeYearTransition(
     const user = db.prepare("SELECT * FROM utilisateurs WHERE id = ?").get(req.userId) as any;
     if (!user) {
       return res.status(404).json({ error: "Utilisateur non trouvé." });
+    }
+    if (isParentRole(user.role)) {
+      return res.status(403).json({ error: PARENT_PASSWORD_LOCK_MSG });
     }
 
     if (currentPassword) {
@@ -26705,8 +26763,8 @@ function executeYearTransition(
     // Prepare user object for response (remove sensitive info)
     const { mot_de_passe, mot_de_passe_initial, ...userSafe } = user;
     
-    // Check if password change is required
-    const changeRequired = user.must_change_password === 1;
+    // Check if password change is required (never forced for parent accounts)
+    const changeRequired = !isParentRole(user.role) && user.must_change_password === 1;
 
     // Check if the school account is awaiting manual key activation
     if (user.role !== 'super_admin' && user.school_id) {
@@ -34572,13 +34630,18 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.get("/api/notes-lock-status", authenticateToken, (req: any, res) => {
     try {
-      const school = db.prepare("SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire FROM school_info WHERE id = ?").get(req.schoolId) as any;
+      const school = db.prepare(
+        "SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire, notes_verrouillees_t1, notes_verrouillees_t2, notes_verrouillees_t3 FROM school_info WHERE id = ?"
+      ).get(req.schoolId) as any;
       const isLocked = (school?.notes_verrouillees === 1);
       const isLockedPrimaire = (school?.notes_verrouillees_primaire === 1);
       const isLockedSecondaire = (school?.notes_verrouillees_secondaire === 1);
+      const isLockedT1 = (school?.notes_verrouillees_t1 === 1);
+      const isLockedT2 = (school?.notes_verrouillees_t2 === 1);
+      const isLockedT3 = (school?.notes_verrouillees_t3 === 1);
       
-      const adminRoles = ['super_admin', 'admin', 'direction', 'censeur'];
-      const canManage = adminRoles.includes(req.user?.role);
+      const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'censeur'];
+      const canManage = adminRoles.includes(String(req.user?.role || '').toLowerCase());
 
       let hasApprovedRequest = false;
       let approvedRequests: any[] = [];
@@ -34603,6 +34666,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         notes_verrouillees: isLocked ? 1 : 0,
         notes_verrouillees_primaire: isLockedPrimaire ? 1 : 0,
         notes_verrouillees_secondaire: isLockedSecondaire ? 1 : 0,
+        notes_verrouillees_t1: isLockedT1 ? 1 : 0,
+        notes_verrouillees_t2: isLockedT2 ? 1 : 0,
+        notes_verrouillees_t3: isLockedT3 ? 1 : 0,
+        trimestres_verrouilles: { 1: isLockedT1, 2: isLockedT2, 3: isLockedT3 },
         is_locked: isLocked,
         is_locked_primaire: isLockedPrimaire,
         is_locked_secondaire: isLockedSecondaire,
@@ -34615,23 +34682,30 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     }
   });
 
-  // Toggle notes lock status by admin
+  // Toggle notes lock status by admin (global, cycle, or specific trimester)
   app.post("/api/notes-lock-status", authenticateToken, (req: any, res) => {
     try {
-      const adminRoles = ['super_admin', 'admin', 'direction', 'censeur'];
-      if (!adminRoles.includes(req.user?.role)) {
+      const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'censeur'];
+      if (!adminRoles.includes(String(req.user?.role || '').toLowerCase())) {
         return res.status(403).json({ error: "Seul un administrateur ou la direction de l'école peut verrouiller ou déverrouiller la saisie des notes." });
       }
 
-      const { notes_verrouillees, cycle } = req.body;
+      const { notes_verrouillees, cycle, trimestre } = req.body;
       const newStatus = (notes_verrouillees === 1 || notes_verrouillees === true || notes_verrouillees === '1') ? 1 : 0;
+      const trimNum = (trimestre !== undefined && trimestre !== null && trimestre !== '') ? Number(trimestre) : null;
 
-      if (cycle === 'primaire') {
+      if (trimNum !== null) {
+        if (![1, 2, 3].includes(trimNum)) {
+          return res.status(400).json({ error: "Trimestre invalide (doit être 1, 2 ou 3)." });
+        }
+        const colName = `notes_verrouillees_t${trimNum}`;
+        db.prepare(`UPDATE school_info SET ${colName} = ? WHERE id = ?`).run(newStatus, req.schoolId);
+      } else if (cycle === 'primaire') {
         db.prepare("UPDATE school_info SET notes_verrouillees_primaire = ? WHERE id = ?").run(newStatus, req.schoolId);
       } else if (cycle === 'secondaire') {
         db.prepare("UPDATE school_info SET notes_verrouillees_secondaire = ? WHERE id = ?").run(newStatus, req.schoolId);
       } else {
-        // Global toggle if no cycle specified
+        // Global toggle if no cycle/trimestre specified
         db.prepare("UPDATE school_info SET notes_verrouillees = ?, notes_verrouillees_primaire = ?, notes_verrouillees_secondaire = ? WHERE id = ?").run(newStatus, newStatus, newStatus, req.schoolId);
       }
 
@@ -34641,25 +34715,43 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         newStatus === 1 ? 'LOCK_GRADES' : 'UNLOCK_GRADES', 
         'SCHOOL_INFO', 
         req.schoolId, 
-        { notes_verrouillees: newStatus, cycle: cycle || 'all' }, 
+        { notes_verrouillees: newStatus, cycle: cycle || 'all', trimestre: trimNum || null }, 
         req.schoolId
       );
 
       // Send notification to teachers about the change
       const teachers = db.prepare("SELECT id FROM utilisateurs WHERE school_id = ? AND role = 'enseignant'").all(req.schoolId) as any[];
-      const cycleText = cycle ? (cycle === 'primaire' ? " (Maternelle & Primaire)" : " (Secondaire)") : "";
-      const notifTitle = newStatus === 1 ? `Saisie des notes verrouillée${cycleText}` : `Saisie des notes déverrouillée${cycleText}`;
+      const scopeText = trimNum !== null
+        ? ` — Trimestre ${trimNum}`
+        : (cycle ? (cycle === 'primaire' ? " (Maternelle & Primaire)" : " (Secondaire)") : "");
+      const notifTitle = newStatus === 1 ? `Saisie des notes verrouillée${scopeText}` : `Saisie des notes déverrouillée${scopeText}`;
       const notifMsg = newStatus === 1 
-        ? `L'administration a verrouillé la saisie et l'importation des notes${cycleText}. Vous devez soumettre une demande de permission pour saisir des notes.`
-        : `L'administration a déverrouillé la saisie et l'importation des notes${cycleText} pour votre établissement.`;
+        ? `L'administration a verrouillé la saisie et l'importation des notes${scopeText}. Vous devez soumettre une demande de permission pour modifier ce trimestre.`
+        : `L'administration a déverrouillé la saisie et l'importation des notes${scopeText} pour votre établissement.`;
       const notifType = newStatus === 1 ? 'warning' : 'success';
       
       for (const t of teachers) {
         createNotification(t.id, notifTitle, notifMsg, notifType, '/notes', req.schoolId);
       }
 
+      const updatedSchool = db.prepare(
+        "SELECT notes_verrouillees, notes_verrouillees_t1, notes_verrouillees_t2, notes_verrouillees_t3 FROM school_info WHERE id = ?"
+      ).get(req.schoolId) as any;
+
       saveCheckpoint();
-      res.json({ success: true, notes_verrouillees: newStatus });
+      res.json({
+        success: true,
+        notes_verrouillees: updatedSchool?.notes_verrouillees === 1 ? 1 : 0,
+        notes_verrouillees_t1: updatedSchool?.notes_verrouillees_t1 === 1 ? 1 : 0,
+        notes_verrouillees_t2: updatedSchool?.notes_verrouillees_t2 === 1 ? 1 : 0,
+        notes_verrouillees_t3: updatedSchool?.notes_verrouillees_t3 === 1 ? 1 : 0,
+        trimestres_verrouilles: {
+          1: updatedSchool?.notes_verrouillees_t1 === 1,
+          2: updatedSchool?.notes_verrouillees_t2 === 1,
+          3: updatedSchool?.notes_verrouillees_t3 === 1
+        },
+        trimestre: trimNum
+      });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
     }
@@ -34667,9 +34759,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.post("/api/notes", authenticateToken, (req: any, res) => {
     const { eleve_id, matiere_id, notes, date_evaluation, trimestre, enseignant_id } = req.body;
+    const targetTrimestre = [1, 2, 3].includes(Number(trimestre)) ? Number(trimestre) : 1;
     
-    // Check if the school has locked notes insertion
-    const school = db.prepare("SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire FROM school_info WHERE id = ?").get(req.schoolId) as any;
+    // Check if the school has locked notes insertion (global, cycle, or specific trimester)
+    const school = db.prepare(
+      "SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire, notes_verrouillees_t1, notes_verrouillees_t2, notes_verrouillees_t3 FROM school_info WHERE id = ?"
+    ).get(req.schoolId) as any;
     
     // Determine student cycle & verify school ownership
     const eleve = db.prepare(`
@@ -34685,7 +34780,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     const studentCycle = (eleve?.cycle || '').toLowerCase();
     const isPrimary = studentCycle.includes('primaire') || studentCycle.includes('maternelle');
     
-    const isNotesLocked = isPrimary ? (school?.notes_verrouillees_primaire === 1) : (school?.notes_verrouillees_secondaire === 1);
+    const isTrimesterLocked = school?.[`notes_verrouillees_t${targetTrimestre}`] === 1;
+    const isCycleOrGlobalLocked = (school?.notes_verrouillees === 1) || (isPrimary ? (school?.notes_verrouillees_primaire === 1) : (school?.notes_verrouillees_secondaire === 1));
+    const isNotesLocked = isCycleOrGlobalLocked || isTrimesterLocked;
 
     if (req.user?.role === 'enseignant' && isNotesLocked) {
       const dbUser = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
@@ -34698,7 +34795,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             AND status = 'approved' 
             AND type_modification = 'notes'
             AND school_id = ?
-        `).get(tId, req.schoolId);
+            AND (trimestre IS NULL OR trimestre = '' OR CAST(trimestre AS INTEGER) = ?)
+        `).get(tId, req.schoolId, targetTrimestre);
         if (approvedReq) {
           hasPermission = true;
         }
@@ -34706,8 +34804,11 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       if (!hasPermission) {
         return res.status(403).json({ 
-          error: "La saisie et l'importation des notes sont actuellement verrouillées par l'administration de l'établissement. Vous pouvez soumettre une demande de permission pour débloquer la saisie.",
-          is_locked: true
+          error: isTrimesterLocked
+            ? `La saisie et l'importation des notes du Trimestre ${targetTrimestre} sont verrouillées par l'administration. Veuillez soumettre une demande de permission.`
+            : "La saisie et l'importation des notes sont actuellement verrouillées par l'administration de l'établissement. Vous pouvez soumettre une demande de permission pour débloquer la saisie.",
+          is_locked: true,
+          trimestre_locked: isTrimesterLocked
         });
       }
     }
@@ -34771,9 +34872,12 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
   app.post("/api/notes/bulk", authenticateToken, (req: any, res) => {
     const { data, matiere_id, trimestre, date_evaluation, enseignant_id } = req.body;
+    const targetTrimestre = [1, 2, 3].includes(Number(trimestre)) ? Number(trimestre) : 1;
     
-    // Check if the school has locked notes insertion
-    const school = db.prepare("SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire FROM school_info WHERE id = ?").get(req.schoolId) as any;
+    // Check if the school has locked notes insertion (global, cycle, or specific trimester)
+    const school = db.prepare(
+      "SELECT notes_verrouillees, notes_verrouillees_primaire, notes_verrouillees_secondaire, notes_verrouillees_t1, notes_verrouillees_t2, notes_verrouillees_t3 FROM school_info WHERE id = ?"
+    ).get(req.schoolId) as any;
     
     // Determine cycle from the first student & verify all students belong to req.schoolId
     let isPrimary = false;
@@ -34799,7 +34903,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       }
     }
     
-    const isNotesLocked = isPrimary ? (school?.notes_verrouillees_primaire === 1) : (school?.notes_verrouillees_secondaire === 1);
+    const isTrimesterLocked = school?.[`notes_verrouillees_t${targetTrimestre}`] === 1;
+    const isCycleOrGlobalLocked = (school?.notes_verrouillees === 1) || (isPrimary ? (school?.notes_verrouillees_primaire === 1) : (school?.notes_verrouillees_secondaire === 1));
+    const isNotesLocked = isCycleOrGlobalLocked || isTrimesterLocked;
 
     if (req.user?.role === 'enseignant' && isNotesLocked) {
       const dbUser = db.prepare("SELECT enseignant_id FROM utilisateurs WHERE id = ?").get(req.userId) as any;
@@ -34812,7 +34918,8 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             AND status = 'approved' 
             AND type_modification = 'notes'
             AND school_id = ?
-        `).get(tId, req.schoolId);
+            AND (trimestre IS NULL OR trimestre = '' OR CAST(trimestre AS INTEGER) = ?)
+        `).get(tId, req.schoolId, targetTrimestre);
         if (approvedReq) {
           hasPermission = true;
         }
@@ -34820,8 +34927,11 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 
       if (!hasPermission) {
         return res.status(403).json({ 
-          error: "La saisie et l'importation des notes sont actuellement verrouillées par l'administration de l'établissement. Vous pouvez soumettre une demande de permission pour débloquer la saisie.",
-          is_locked: true
+          error: isTrimesterLocked
+            ? `La saisie et l'importation des notes du Trimestre ${targetTrimestre} sont verrouillées par l'administration. Veuillez soumettre une demande de permission.`
+            : "La saisie et l'importation des notes sont actuellement verrouillées par l'administration de l'établissement. Vous pouvez soumettre une demande de permission pour débloquer la saisie.",
+          is_locked: true,
+          trimestre_locked: isTrimesterLocked
         });
       }
     }

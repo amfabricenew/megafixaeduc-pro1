@@ -889,6 +889,50 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     );
   };
 
+  const handleResetParentPassword = async (eleve: any) => {
+    const ok = await confirm({
+      title: "Réinitialiser le mot de passe parent",
+      message: `Générer un nouveau mot de passe pour le compte parent de ${eleve.nom} ${eleve.prenom} ? Il restera affiché dans la liste des élèves.`
+    });
+    if (!ok) return;
+    setGeneratingSingleId(eleve.id);
+    try {
+      const res = await apiFetch(`/api/eleves/${eleve.id}/parent-account/reset-password`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Erreur lors de la réinitialisation du mot de passe.");
+        return;
+      }
+      setEleves((prev: any) =>
+        (Array.isArray(prev) ? prev : []).map((st: any) =>
+          String(st.id) === String(eleve.id)
+            ? {
+                ...st,
+                parent_identifiant: data.identifier || st.parent_identifiant,
+                parent_mot_de_passe_initial: data.password,
+                parent_password_changed: false
+              }
+            : st
+        )
+      );
+      if (selectedStudent && String(selectedStudent.id) === String(eleve.id)) {
+        setParentAccount({
+          identifier: data.identifier || parentAccount?.identifier || null,
+          password: data.password,
+          password_changed: false
+        });
+      }
+      toast.success("Nouveau mot de passe parent généré et affiché !");
+    } catch (err) {
+      console.error("Error resetting parent password:", err);
+      toast.error("Erreur réseau");
+    } finally {
+      setGeneratingSingleId(null);
+    }
+  };
+
   React.useEffect(() => {
     if (showDetailsModal && selectedStudent) {
       apiFetch(`/api/eleves/${selectedStudent.id}/parent-account`)
@@ -1408,7 +1452,6 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                             const isAbandoned = eleve.statut_scolaire === 'Abandon';
                             const parentId = eleve.parent_identifiant || null;
                             const parentPwd = eleve.parent_mot_de_passe_initial || null;
-                            const parentPwdChanged = Boolean(eleve.parent_password_changed);
                             const isGeneratingThis = generatingSingleId === eleve.id;
 
                             return (
@@ -1543,11 +1586,22 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                                             {copiedCredKey === `pwd-${eleve.id}` ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
                                           </button>
                                         </div>
-                                      ) : parentPwdChanged ? (
-                                        <span className="inline-block text-[10px] italic text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                          Modifié par le parent
+                                      ) : canWrite ? (
+                                        <button
+                                          type="button"
+                                          disabled={isGeneratingThis}
+                                          onClick={() => handleResetParentPassword(eleve)}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded transition-colors disabled:opacity-60"
+                                          title="Réinitialiser pour afficher le mot de passe dans la liste"
+                                        >
+                                          <Key size={11} />
+                                          <span>{isGeneratingThis ? 'Réinit...' : 'Réafficher MDP'}</span>
+                                        </button>
+                                      ) : (
+                                        <span className="inline-block text-[10px] italic text-slate-400">
+                                          MDP non disponible
                                         </span>
-                                      ) : null}
+                                      )}
                                     </div>
                                   ) : canWrite ? (
                                     <button
@@ -2378,8 +2432,18 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                         <p className="text-xs font-mono font-bold text-slate-900 select-all">ID : {parentAccount.identifier}</p>
                         {parentAccount.password ? (
                           <p className="text-xs font-mono font-bold text-amber-700 select-all">MDP : {parentAccount.password}</p>
+                        ) : canWrite ? (
+                          <button
+                            type="button"
+                            disabled={generatingSingleId === selectedStudent.id}
+                            onClick={() => handleResetParentPassword(selectedStudent)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded transition-colors disabled:opacity-60"
+                          >
+                            <Key size={11} />
+                            <span>{generatingSingleId === selectedStudent.id ? 'Réinitialisation...' : 'Réinitialiser & afficher le MDP'}</span>
+                          </button>
                         ) : (
-                          <p className="text-[11px] text-slate-500 italic">Mot de passe modifié par le parent</p>
+                          <p className="text-[11px] text-slate-500 italic">MDP non disponible</p>
                         )}
                       </div>
                     ) : (

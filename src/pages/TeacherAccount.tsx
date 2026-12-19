@@ -41,9 +41,11 @@ export default function TeacherAccount() {
   const [teacherDetails, setTeacherDetails] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
+  const isParentAccount = String(user?.role || '').toLowerCase() === 'parent';
+
   // Active sub-tab in account page: 'pages' | 'profile' | 'password'
   const [activeSection, setActiveSection] = useState<'pages' | 'profile' | 'password'>(
-    (location.state as any)?.mustChangePassword || user?.must_change_password ? 'password' : 'pages'
+    !isParentAccount && ((location.state as any)?.mustChangePassword || user?.must_change_password) ? 'password' : 'pages'
   );
 
   // Search & filter for granted pages
@@ -171,6 +173,11 @@ export default function TeacherAccount() {
 
     if (newPassword === currentPassword) {
       toast.error("Le nouveau mot de passe doit être différent de l'ancien mot de passe.");
+      return;
+    }
+
+    if (isParentAccount) {
+      toast.error("La modification du mot de passe est désactivée pour les comptes parents. Contactez l'administration de l'école.");
       return;
     }
 
@@ -311,18 +318,20 @@ export default function TeacherAccount() {
           <span>Informations du Compte</span>
         </button>
 
-        <button
-          id="btn-tab-change-pwd"
-          onClick={() => setActiveSection('password')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-            activeSection === 'password'
-              ? 'bg-emerald-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <KeyRound size={16} />
-          <span>Sécurité & Mot de passe</span>
-        </button>
+        {!isParentAccount && (
+          <button
+            id="btn-tab-change-pwd"
+            onClick={() => setActiveSection('password')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+              activeSection === 'password'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <KeyRound size={16} />
+            <span>Sécurité & Mot de passe</span>
+          </button>
+        )}
       </div>
 
       {/* SECTION 1: GRANTED PAGES & ACCESS PERMISSIONS */}
@@ -574,7 +583,7 @@ export default function TeacherAccount() {
       )}
 
       {/* SECTION 3: CHANGE PASSWORD */}
-      {activeSection === 'password' && (
+      {!isParentAccount && activeSection === 'password' && (
         <div className="max-w-2xl mx-auto">
           <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200/80 shadow-sm">
             <div className="flex items-center gap-3 pb-5 border-b border-slate-100 mb-6">
