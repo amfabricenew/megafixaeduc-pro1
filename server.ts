@@ -17640,15 +17640,15 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
           si.nom as school_name, 
           si.logo as school_logo
         FROM eleves e
-        JOIN classes c ON e.classe_id = c.id
-        JOIN school_info si ON e.school_id = si.id
+        LEFT JOIN classes c ON e.classe_id = c.id
+        LEFT JOIN school_info si ON e.school_id = si.id
         WHERE e.id = ?
       `).get(eleveId) as any;
 
       if (!student) return res.status(404).json({ error: "Élève non trouvé" });
       
       // If parent, check ownership
-      if (isParent && student.id !== req.user.eleve_id) {
+      if (isParent && Number(student.id) !== Number(req.user.eleve_id)) {
         return res.status(403).json({ error: "Accès non autorisé à cet élève" });
       }
 

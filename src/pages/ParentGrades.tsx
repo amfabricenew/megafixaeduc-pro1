@@ -79,31 +79,16 @@ export default function ParentGrades() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600"></div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="bg-red-50 text-red-600 p-6 rounded-2xl border border-red-100 text-center">
-        <p className="font-bold">{error}</p>
-        <button onClick={fetchData} className="mt-4 px-4 py-2 bg-red-600 text-white rounded-xl">Réessayer</button>
-      </div>
-    );
-  }
-
   const student = data?.student || null;
   const rawNotes = Array.isArray(data?.notes) ? data.notes : [];
   const payments = Array.isArray(data?.payments) ? data.payments : [];
   const publications = Array.isArray(data?.publications) ? data.publications : [];
   const examResults = Array.isArray(data?.examResults) ? data.examResults : [];
   const trimesters = [1, 2, 3];
-  
-  const isPrimary = ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2"].some(k => (student?.niveau || '').toLowerCase().includes(k) || (student?.classe_nom || '').toLowerCase().includes(k));
+
+  const isPrimary = ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2"].some(k =>
+    (student?.niveau || '').toLowerCase().includes(k) || (student?.classe_nom || '').toLowerCase().includes(k)
+  );
 
   const primaryEvaluations = [
     { id: 'EvalSommative1', label: 'Évaluation Sommative 1' },
@@ -114,7 +99,7 @@ export default function ParentGrades() {
     { id: 'EvalFormative', label: 'Évaluation Formative' },
   ];
 
-  // Active Publication Verification
+  // Active Publication Verification (must stay BEFORE any early return to satisfy Rules of Hooks)
   const activePublication = React.useMemo(() => {
     if (isPrimary) {
       return publications.find((p: any) => p.type_periode === 'evaluation' && p.periode_valeur === selectedEval) || null;
@@ -142,6 +127,47 @@ export default function ParentGrades() {
       }
     }) || null;
   }, [bulletinRequests, isPrimary, selectedEval, selectedTrimestre]);
+
+  const filteredNotes = React.useMemo(() => {
+    if (!isPeriodPublished) return [];
+    if (isPrimary) {
+      return rawNotes.filter((n: any) =>
+        n.type_evaluation === selectedEval ||
+        n.type_evaluation === `${selectedEval}_NoteObtenue` ||
+        n.type_evaluation === `${selectedEval}_note_obtenue` ||
+        n.type_evaluation === `${selectedEval}_NotePerfectionnement` ||
+        n.type_evaluation === `${selectedEval}_note_perfectionnement`
+      );
+    }
+    return rawNotes.filter((n: any) => Number(n.trimestre) === selectedTrimestre);
+  }, [rawNotes, isPeriodPublished, isPrimary, selectedEval, selectedTrimestre]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600"></div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="bg-red-50 text-red-600 p-6 rounded-2xl border border-red-100 text-center">
+        <p className="font-bold">{error}</p>
+        <button onClick={fetchData} className="mt-4 px-4 py-2 bg-red-600 text-white rounded-xl">Réessayer</button>
+      </div>
+    );
+  }
+
+  if (!student) {
+    return (
+      <div className="bg-amber-50 text-amber-800 p-8 rounded-2xl border border-amber-200 text-center space-y-3">
+        <GraduationCap size={40} className="mx-auto text-amber-500" />
+        <p className="font-bold">Aucun dossier élève rattaché à ce compte parent.</p>
+        <button onClick={fetchData} className="px-4 py-2 bg-amber-600 text-white rounded-xl text-sm font-semibold">Actualiser</button>
+      </div>
+    );
+  }
 
   const canDownloadBulletin = isBulletinDownloadable || matchingBulletinRequest?.status === 'completed';
 
@@ -175,20 +201,6 @@ export default function ParentGrades() {
       setRequestingBulletin(false);
     }
   };
-
-  const filteredNotes = React.useMemo(() => {
-    if (!isPeriodPublished) return [];
-    if (isPrimary) {
-      return rawNotes.filter((n: any) => 
-        n.type_evaluation === selectedEval ||
-        n.type_evaluation === `${selectedEval}_NoteObtenue` ||
-        n.type_evaluation === `${selectedEval}_note_obtenue` ||
-        n.type_evaluation === `${selectedEval}_NotePerfectionnement` ||
-        n.type_evaluation === `${selectedEval}_note_perfectionnement`
-      );
-    }
-    return rawNotes.filter((n: any) => n.trimestre === selectedTrimestre);
-  }, [rawNotes, isPeriodPublished, isPrimary, selectedEval, selectedTrimestre]);
   
   // Group notes by subject
   const subjectMap: Record<number, any> = {};
@@ -363,7 +375,7 @@ export default function ParentGrades() {
             </div>
             <div className="flex items-center gap-2 text-slate-500 bg-slate-50 px-3 py-1 rounded-full text-sm">
               <Calendar size={16} />
-              <span>Inscrit le: {new Date(student.created_at || '').toLocaleDateString('fr-FR')}</span>
+              <span>Inscrit le: {student.created_at && !Number.isNaN(new Date(student.created_at).getTime()) ? new Date(student.created_at).toLocaleDateString('fr-FR') : '—'}</span>
             </div>
           </div>
         </div>
@@ -609,10 +621,10 @@ export default function ParentGrades() {
                             Résultat Publié
                           </span>
                           <span className="text-xs text-slate-400">
-                            Session du {new Date(ex.date_examen || '').toLocaleDateString('fr-FR')}
+                            Session du {(ex.date_examen || ex.date_debut) && !Number.isNaN(new Date(ex.date_examen || ex.date_debut).getTime()) ? new Date(ex.date_examen || ex.date_debut).toLocaleDateString('fr-FR') : '—'}
                           </span>
                         </div>
-                        <h3 className="text-xl font-bold text-slate-900 mt-1">{ex.nom}</h3>
+                        <h3 className="text-xl font-bold text-slate-900 mt-1">{ex.nom || ex.session_nom || 'Examen'}</h3>
                         <p className="text-xs text-slate-500">N° de Table : <strong>{ex.numero_table || 'N/A'}</strong></p>
                       </div>
 
@@ -620,7 +632,7 @@ export default function ParentGrades() {
                       <div>
                         {isDl ? (
                           <button
-                            onClick={() => exportBulletinPDF(ex.nom, ex, ex.cycle || (isPrimary ? 'primaire' : 'secondaire'))}
+                            onClick={() => exportBulletinPDF(ex.nom || ex.session_nom || 'Examen', ex, ex.cycle || (isPrimary ? 'primaire' : 'secondaire'))}
                             className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold text-xs shadow-lg shadow-indigo-100 transition-all"
                           >
                             <Download size={16} />
@@ -679,8 +691,8 @@ export default function ParentGrades() {
                               <tr key={idx} className="hover:bg-slate-50">
                                 <td className="px-4 py-2.5 font-bold text-slate-800">{n.matiere_nom}</td>
                                 <td className="px-4 py-2.5 text-center text-slate-500">{n.coefficient || 1}</td>
-                                <td className={`px-4 py-2.5 text-right font-black ${n.note >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                  {n.note !== null ? Number(n.note).toFixed(2) : '—'}
+                                <td className={`px-4 py-2.5 text-right font-black ${Number(n.note) >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                  {n.note !== null && n.note !== undefined ? Number(n.note).toFixed(2) : '—'}
                                 </td>
                               </tr>
                             ))}
@@ -800,10 +812,10 @@ export default function ParentGrades() {
                     payments.map((p: any) => (
                       <tr key={p.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-6 py-4 text-sm font-medium text-slate-700">
-                          {new Date(p.date_paiement).toLocaleDateString('fr-FR')}
+                          {p.date_paiement && !Number.isNaN(new Date(p.date_paiement).getTime()) ? new Date(p.date_paiement).toLocaleDateString('fr-FR') : '—'}
                         </td>
                         <td className="px-6 py-4 text-sm text-slate-500">{p.type_paiement}</td>
-                        <td className="px-6 py-4 text-sm font-bold text-slate-900">{p.montant.toLocaleString()} {student.devise || 'FCFA'}</td>
+                        <td className="px-6 py-4 text-sm font-bold text-slate-900">{Number(p.montant || 0).toLocaleString()} {student.devise || 'FCFA'}</td>
                         <td className="px-6 py-4">
                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
                             p.methode === 'Online' ? 'bg-indigo-50 text-indigo-600' : 'bg-slate-100 text-slate-500'
