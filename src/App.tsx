@@ -403,6 +403,7 @@ export default function App() {
                     <Route path="/collecte-enseignants-secondaire" element={<TeacherCollectionManagement />} />
 
                     <Route path="/mon-enfant" element={<ParentGrades />} />
+                    <Route path="/notes-eleve" element={<ParentGrades />} />
                     <Route path="/paiements" element={<Payments cycle="all" />} />
                     <Route path="/finances" element={<FinanceDashboard cycleProp="all" />} />
                     <Route path="/tresorerie" element={<Navigate to="/finances" replace />} />

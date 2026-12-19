@@ -21,6 +21,11 @@ import {
 import { WorkspaceConfirmDialog } from './WorkspaceConfirmDialog';
 import { toast } from 'react-hot-toast';
 
+const toLocalDateTimeInput = (date: Date): string => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
 export const GoogleCalendarView: React.FC = () => {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -34,12 +39,12 @@ export const GoogleCalendarView: React.FC = () => {
   const [startDate, setStartDate] = useState(() => {
     const d = new Date();
     d.setHours(9, 0, 0, 0);
-    return d.toISOString().slice(0, 16);
+    return toLocalDateTimeInput(d);
   });
   const [endDate, setEndDate] = useState(() => {
     const d = new Date();
     d.setHours(11, 0, 0, 0);
-    return d.toISOString().slice(0, 16);
+    return toLocalDateTimeInput(d);
   });
 
   // Confirmation state
@@ -90,8 +95,15 @@ export const GoogleCalendarView: React.FC = () => {
       return;
     }
 
-    const startISO = new Date(startDate).toISOString();
-    const endISO = new Date(endDate).toISOString();
+    const startObj = new Date(startDate);
+    const endObj = new Date(endDate);
+    if (Number.isNaN(startObj.getTime()) || Number.isNaN(endObj.getTime()) || endObj <= startObj) {
+      toast.error('La date de fin doit être postérieure à la date de début.');
+      return;
+    }
+
+    const startISO = startObj.toISOString();
+    const endISO = endObj.toISOString();
 
     setConfirmDialog({
       isOpen: true,
@@ -193,9 +205,18 @@ export const GoogleCalendarView: React.FC = () => {
 
       {/* Error state */}
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-          <AlertCircle size={16} />
-          <span>{error}</span>
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchEvents}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 shrink-0"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 
@@ -248,8 +269,14 @@ export const GoogleCalendarView: React.FC = () => {
                         {startStr && (
                           <span className="flex items-center gap-1">
                             <Clock size={12} className="text-slate-400" />
-                            {new Date(startStr).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
-                            {endStr && ` - ${new Date(endStr).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`}
+                            {ev.start.dateTime ? (
+                              <>
+                                {new Date(startStr).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                {endStr && ` - ${new Date(endStr).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`}
+                              </>
+                            ) : (
+                              <span>Journée entière</span>
+                            )}
                           </span>
                         )}
                         {ev.location && (

@@ -35,11 +35,20 @@ const DOCUMENT_TYPES = [
   { id: 'contrat_travail', label: 'Contrat de Travail', icon: Award, color: 'text-indigo-600 bg-indigo-50 border-indigo-200' },
   { id: 'attestation_travail', label: 'Attestation de Travail', icon: CheckCircle, color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
   { id: 'certificat_scolarite', label: 'Certificat de Scolarité', icon: GraduationCap, color: 'text-amber-600 bg-amber-50 border-amber-200' },
+  { id: 'fiche_inscription', label: "Fiche d'Inscription", icon: UserCheck, color: 'text-teal-600 bg-teal-50 border-teal-200' },
+  { id: 'bulletin_notes', label: 'Bulletin de Notes', icon: Award, color: 'text-violet-600 bg-violet-50 border-violet-200' },
   { id: 'fiche_mission', label: 'Fiche & Ordre de Mission', icon: Send, color: 'text-purple-600 bg-purple-50 border-purple-200' },
   { id: 'attestation_stage', label: 'Attestation de Fin de Stage', icon: Award, color: 'text-cyan-600 bg-cyan-50 border-cyan-200' },
   { id: 'autorisation_absence', label: 'Autorisation d\'Absence / Congé', icon: Calendar, color: 'text-rose-600 bg-rose-50 border-rose-200' },
   { id: 'autre', label: 'Document Administratif Libre', icon: FileText, color: 'text-slate-600 bg-slate-50 border-slate-200' }
 ];
+
+const PARENT_ALLOWED_DOC_TYPE_IDS = new Set([
+  'certificat_scolarite',
+  'fiche_inscription',
+  'bulletin_notes',
+  'autorisation_absence'
+]);
 
 const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministrativePage?: boolean }) => {
   const { years } = useAuth();
@@ -68,6 +77,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
   // New Request Form State
   const [newDocType, setNewDocType] = useState('certificat_travail');
   const [newMotif, setNewMotif] = useState('');
+  const [newTrimestre, setNewTrimestre] = useState('1');
   
   // Processing Form State
   const [processStatus, setProcessStatus] = useState('completed');
@@ -235,9 +245,12 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
       setCurrentUser(userRes);
       setSchoolInfo(schoolRes);
 
-      const userIsAdmin = userRes && ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'].includes(userRes.role);
+      const userIsAdmin = userRes && ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'].includes(String(userRes.role || '').toLowerCase());
       if (!userIsAdmin) {
         setActiveTab('my');
+      }
+      if (String(userRes?.role || '').toLowerCase() === 'parent') {
+        setNewDocType(prev => (PARENT_ALLOWED_DOC_TYPE_IDS.has(prev) ? prev : 'certificat_scolarite'));
       }
     } catch (error) {
       console.error(error);
@@ -247,7 +260,11 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
     }
   };
 
-  const isAdmin = currentUser && ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'].includes(currentUser.role);
+  const isParent = String(currentUser?.role || '').toLowerCase() === 'parent';
+  const availableDocTypes = isParent
+    ? DOCUMENT_TYPES.filter(t => PARENT_ALLOWED_DOC_TYPE_IDS.has(t.id))
+    : DOCUMENT_TYPES;
+  const isAdmin = currentUser && ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'].includes(String(currentUser.role || '').toLowerCase());
   
   // Accès complet autorisé pour toutes les formules
   const isExcellence = true;
@@ -288,20 +305,34 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
   // Submit User Request
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isParent && !PARENT_ALLOWED_DOC_TYPE_IDS.has(newDocType)) {
+      toast.error("Ce type de document n'est pas autorisé pour le compte parent.");
+      return;
+    }
     try {
+      const payload: any = {
+        document_type: newDocType,
+        motif: newMotif
+      };
+      if (newDocType === 'bulletin_notes') {
+        payload.trimestre = newTrimestre;
+        payload.periode = `Trimestre ${newTrimestre}`;
+      }
       const res = await apiFetch('/api/document-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ document_type: newDocType, motif: newMotif })
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
         toast.success("Demande soumise avec succès aux administrateurs !");
         setShowNewModal(false);
-        setNewDocType('certificat_travail');
+        setNewDocType(isParent ? 'certificat_scolarite' : 'certificat_travail');
         setNewMotif('');
+        setNewTrimestre('1');
         fetchData();
       } else {
-        toast.error("Erreur lors de la soumission");
+        const errData = await res.json().catch(() => ({}));
+        toast.error(errData.error || "Erreur lors de la soumission");
       }
     } catch (e) {
       toast.error("Erreur de connexion au serveur");
@@ -774,7 +805,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
             className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="all">Tous les Types de Documents</option>
-            {DOCUMENT_TYPES.map(t => (
+            {availableDocTypes.map(t => (
               <option key={t.id} value={t.id}>{t.label}</option>
             ))}
           </select>
@@ -851,7 +882,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                               {req.prenom} {req.nom}
                             </p>
                             <p className="text-xs text-slate-400 capitalize">
-                              {req.role === 'enseignant' ? 'Enseignant' : req.role === 'eleve' ? 'Élève' : 'Personnel'}
+                              {req.role === 'enseignant' ? 'Enseignant' : req.role === 'eleve' ? 'Élève' : req.role === 'parent' ? 'Parent' : 'Personnel'}
                             </p>
                           </div>
                         </div>
@@ -975,7 +1006,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                   Type de pièce souhaitée
                 </label>
                 <div className="grid grid-cols-1 gap-2 max-h-56 overflow-y-auto pr-1">
-                  {DOCUMENT_TYPES.map(t => {
+                  {availableDocTypes.map(t => {
                     const Icon = t.icon;
                     const isSelected = newDocType === t.id;
                     return (
@@ -1000,6 +1031,29 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                 </div>
               </div>
 
+              {newDocType === 'bulletin_notes' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Trimestre concerné
+                  </label>
+                  <select
+                    value={newTrimestre}
+                    onChange={e => setNewTrimestre(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none"
+                  >
+                    <option value="1">1er Trimestre</option>
+                    <option value="2">2ème Trimestre</option>
+                    <option value="3">3ème Trimestre</option>
+                  </select>
+                </div>
+              )}
+
+              {isParent && (
+                <p className="text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-xl px-3 py-2">
+                  Les demandes sont automatiquement établies au nom de l'élève rattaché à votre compte parent.
+                </p>
+              )}
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                   Motif ou précisions (Optionnel)
@@ -1008,7 +1062,7 @@ const DocumentRequests = ({ isTeacherAdministrativePage }: { isTeacherAdministra
                   value={newMotif}
                   onChange={e => setNewMotif(e.target.value)}
                   rows={3}
-                  placeholder="Ex : Pour démarche consulaire, organisme bancaire, inscription..."
+                  placeholder="Ex : Pour démarche administrative, justification d'absence, suivi scolaire..."
                   className="w-full rounded-xl border border-slate-300 p-3 text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
                 />
               </div>

@@ -19,10 +19,23 @@ export default function ParentGrades() {
   const [showAmountModal, setShowAmountModal] = React.useState(false);
   const [showTranchesModal, setShowTranchesModal] = React.useState(false);
   const [customAmount, setCustomAmount] = React.useState('');
+  const [bulletinRequests, setBulletinRequests] = React.useState<any[]>([]);
+  const [requestingBulletin, setRequestingBulletin] = React.useState(false);
 
   React.useEffect(() => {
     fetchData();
   }, []);
+
+  const fetchBulletinRequests = () => {
+    apiFetch('/api/document-requests?annee_id=all')
+      .then(res => res.ok ? res.json() : [])
+      .then(list => {
+        if (Array.isArray(list)) {
+          setBulletinRequests(list.filter((r: any) => r.document_type === 'bulletin_notes'));
+        }
+      })
+      .catch(() => {});
+  };
 
   const fetchData = () => {
     setLoading(true);
@@ -34,6 +47,7 @@ export default function ParentGrades() {
       })
       .catch(() => setError('Erreur de connexion au serveur'))
       .finally(() => setLoading(false));
+    fetchBulletinRequests();
   };
 
   const handleOnlinePayment = async (type: string, amount: number) => {
@@ -112,6 +126,56 @@ export default function ParentGrades() {
   const isPeriodPublished = activePublication?.est_publie === 1;
   const isBulletinDownloadable = activePublication?.bulletin_telechargeable === 1;
 
+  const matchingBulletinRequest = React.useMemo(() => {
+    const targetTrim = String(selectedTrimestre);
+    return bulletinRequests.find((r: any) => {
+      try {
+        const parsed = r.document_data
+          ? (typeof r.document_data === 'string' ? JSON.parse(r.document_data) : r.document_data)
+          : {};
+        if (isPrimary) {
+          return parsed?.periode === selectedEval || String(parsed?.trimestre || '') === targetTrim;
+        }
+        return String(parsed?.trimestre || '') === targetTrim;
+      } catch {
+        return false;
+      }
+    }) || null;
+  }, [bulletinRequests, isPrimary, selectedEval, selectedTrimestre]);
+
+  const canDownloadBulletin = isBulletinDownloadable || matchingBulletinRequest?.status === 'completed';
+
+  const handleRequestBulletin = async () => {
+    if (!student?.id) return;
+    setRequestingBulletin(true);
+    try {
+      const periodLabel = isPrimary
+        ? primaryEvaluations.find(e => e.id === selectedEval)?.label || selectedEval
+        : `Trimestre ${selectedTrimestre}`;
+      const res = await apiFetch('/api/document-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          document_type: 'bulletin_notes',
+          trimestre: String(selectedTrimestre),
+          periode: periodLabel,
+          motif: `Demande de bulletin de notes (${periodLabel}) pour ${student.nom} ${student.prenom}`
+        })
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(result.error || "Impossible d'envoyer la demande de bulletin.");
+        return;
+      }
+      toast.success("Demande de bulletin envoyée à l'administration !");
+      fetchBulletinRequests();
+    } catch {
+      toast.error("Erreur de connexion au serveur");
+    } finally {
+      setRequestingBulletin(false);
+    }
+  };
+
   const filteredNotes = React.useMemo(() => {
     if (!isPeriodPublished) return [];
     if (isPrimary) {
@@ -177,8 +241,8 @@ export default function ParentGrades() {
   const resteAPayer = Math.max(0, totalScolarite - totalPaye);
 
   const handleDownloadParentBulletin = () => {
-    if (!isBulletinDownloadable) {
-      toast.error("Le téléchargement du bulletin officiel est verrouillé par l'administration.");
+    if (!canDownloadBulletin) {
+      toast.error("Veuillez d'abord demander le bulletin auprès de l'administration.");
       return;
     }
     
@@ -394,10 +458,10 @@ export default function ParentGrades() {
               </div>
             )}
 
-            {/* Bulletin Action Button / Status Badge */}
+            {/* Bulletin Action Button / Status Badge (On Request) */}
             {isPeriodPublished && (
-              <div className="flex items-center gap-2">
-                {isBulletinDownloadable ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {canDownloadBulletin ? (
                   <button
                     onClick={handleDownloadParentBulletin}
                     className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold shadow-lg shadow-indigo-100 transition-all text-xs active:scale-95"
@@ -405,11 +469,28 @@ export default function ParentGrades() {
                     <Download size={16} />
                     <span>Télécharger le Bulletin (PDF)</span>
                   </button>
-                ) : (
+                ) : matchingBulletinRequest && (matchingBulletinRequest.status === 'pending' || matchingBulletinRequest.status === 'processing') ? (
                   <div className="flex items-center gap-2 px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-bold shadow-2xs">
                     <Lock size={15} className="text-amber-600 shrink-0" />
-                    <span>Téléchargement du bulletin verrouillé par l'administration</span>
+                    <span>
+                      Demande de bulletin {matchingBulletinRequest.status === 'processing' ? 'en traitement' : 'en attente de validation'}
+                    </span>
                   </div>
+                ) : (
+                  <button
+                    onClick={handleRequestBulletin}
+                    disabled={requestingBulletin}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold shadow-lg shadow-emerald-100 transition-all text-xs active:scale-95 disabled:opacity-60"
+                  >
+                    <FileText size={16} />
+                    <span>
+                      {requestingBulletin
+                        ? 'Envoi en cours...'
+                        : matchingBulletinRequest?.status === 'rejected'
+                          ? 'Redemander le bulletin (PDF)'
+                          : 'Demander le bulletin (PDF)'}
+                    </span>
+                  </button>
                 )}
               </div>
             )}
@@ -625,13 +706,6 @@ export default function ParentGrades() {
 
       {activeTab === 'payments' && (
         <div className="space-y-6">
-          {/* Debug info (can be removed later) */}
-          <div className="text-[10px] text-slate-300 flex gap-4 bg-slate-50 p-2 rounded-lg">
-             <span>Fees: {totalScolarite}</span>
-             <span>Paid: {totalPaye}</span>
-             <span>Remaining: {resteAPayer}</span>
-             <span>Class fees: {scolariteBase}/{inscriptionBase}</span>
-          </div>
 
           {/* Financial Summary */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

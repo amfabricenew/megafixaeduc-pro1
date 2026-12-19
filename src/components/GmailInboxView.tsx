@@ -19,20 +19,34 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { 
-  connectGmail, 
-  disconnectGmail, 
-  getGmailAccessToken, 
-  listGmailMessages, 
-  getGmailMessage, 
-  sendGmailMessage, 
-  GmailMessageSummary, 
-  GmailMessageDetail 
+import {
+  connectGmail,
+  disconnectGmail,
+  getGmailAccessToken,
+  listGmailMessages,
+  getGmailMessage,
+  sendGmailMessage,
+  GmailMessageSummary,
+  GmailMessageDetail
 } from '../lib/gmail';
+import { onWorkspaceAuthExpired } from '../lib/google-workspace';
 
-export default function GmailInboxView() {
+const escapeHtml = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+interface GmailInboxViewProps {
+  onTokenChange?: (token: string | null) => void;
+}
+
+export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = {}) {
   const [token, setToken] = useState<string | null>(getGmailAccessToken());
   const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMessage, setSelectedMessage] = useState<GmailMessageDetail | null>(null);
@@ -49,6 +63,17 @@ export default function GmailInboxView() {
   const [confirmModalOpen, setConfirmModalOpen] = useState<boolean>(false);
 
   useEffect(() => {
+    const unsubExpired = onWorkspaceAuthExpired(() => {
+      setToken(null);
+      setMessages([]);
+      setSelectedMessage(null);
+      setError('Votre session Google Gmail a expiré. Veuillez vous reconnecter.');
+      onTokenChange?.(null);
+    });
+    return unsubExpired;
+  }, [onTokenChange]);
+
+  useEffect(() => {
     if (token) {
       loadMessages();
     }
@@ -56,16 +81,20 @@ export default function GmailInboxView() {
 
   const handleConnect = async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await connectGmail();
       setToken(res.accessToken);
+      onTokenChange?.(res.accessToken);
       toast.success("Compte Gmail connecté avec succès !");
     } catch (err: any) {
       if (err?.code === 'auth/popup-closed-by-user' || err?.message?.includes('popup-closed-by-user')) {
         toast("Connexion annulée.");
       } else if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked')) {
+        setError("La fenêtre pop-up a été bloquée par votre navigateur.");
         toast.error("La fenêtre de connexion a été bloquée par votre navigateur. Veuillez autoriser les fenêtres pop-up.", { duration: 6000 });
       } else {
+        setError(err.message || "Échec de connexion au compte Gmail.");
         toast.error(err.message || "Échec de connexion au compte Gmail.");
       }
     } finally {
@@ -78,15 +107,19 @@ export default function GmailInboxView() {
     setToken(null);
     setMessages([]);
     setSelectedMessage(null);
+    setError(null);
+    onTokenChange?.(null);
     toast.success("Session Gmail déconnectée.");
   };
 
   const loadMessages = async (query = 'in:inbox') => {
     setLoading(true);
+    setError(null);
     try {
       const list = await listGmailMessages({ query, maxResults: 20 });
       setMessages(list);
     } catch (err: any) {
+      setError(err.message || "Impossible de charger les messages Gmail.");
       toast.error(err.message || "Impossible de charger les messages Gmail.");
     } finally {
       setLoading(false);
@@ -99,7 +132,7 @@ export default function GmailInboxView() {
       const detail = await getGmailMessage(msgId);
       setSelectedMessage(detail);
     } catch (err: any) {
-      toast.error("Erreur lors de la lecture du message.");
+      toast.error(err.message || "Erreur lors de la lecture du message.");
     } finally {
       setReadingLoading(false);
     }
@@ -124,7 +157,7 @@ export default function GmailInboxView() {
         subject: subject.trim(),
         body: body.trim(),
         html: `<div style="font-family:sans-serif;line-height:1.6;color:#1e293b;padding:16px;">
-          ${body.replace(/\n/g, '<br/>')}
+          ${escapeHtml(body).replace(/\n/g, '<br/>')}
           <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;"/>
           <p style="font-size:12px;color:#64748b;">Envoyé via MégafixaEduc Pro</p>
         </div>`
@@ -243,6 +276,23 @@ export default function GmailInboxView() {
         </div>
       </div>
 
+      {/* Inline error banner */}
+      {error && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadMessages(searchQuery ? `in:inbox ${searchQuery}` : 'in:inbox')}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 shrink-0 cursor-pointer"
+          >
+            Réessayer
+          </button>
+        </div>
+      )}
+
       {/* Main Grid: Inbox List & Reader */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Messages List Column */}
@@ -339,9 +389,11 @@ export default function GmailInboxView() {
               {/* Message Content */}
               <div className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed overflow-x-auto max-h-[480px] overflow-y-auto">
                 {selectedMessage.bodyHtml ? (
-                  <div 
-                    dangerouslySetInnerHTML={{ __html: selectedMessage.bodyHtml }} 
-                    className="prose dark:prose-invert max-w-none"
+                  <iframe
+                    title={selectedMessage.subject || 'Contenu de l\'email'}
+                    sandbox=""
+                    srcDoc={`<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,-apple-system,sans-serif;font-size:13px;line-height:1.5;color:#1e293b;margin:0;padding:8px;word-break:break-word;}img{max-width:100%;height:auto;}</style></head><body>${selectedMessage.bodyHtml}</body></html>`}
+                    className="w-full min-h-[360px] rounded-xl border border-slate-100 bg-white"
                   />
                 ) : (
                   <pre className="whitespace-pre-wrap font-sans">

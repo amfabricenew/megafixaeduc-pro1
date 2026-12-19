@@ -9,16 +9,15 @@ import {
   LogOut, 
   ShieldCheck, 
   Sparkles,
-  Layers,
-  ExternalLink,
-  ChevronRight
+  Layers
 } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { 
-  connectWorkspace, 
-  disconnectWorkspace, 
-  getWorkspaceAccessToken, 
-  initWorkspaceAuth 
+import {
+  connectWorkspace,
+  disconnectWorkspace,
+  initWorkspaceAuth,
+  onWorkspaceAuthExpired,
+  setWorkspaceAccessToken
 } from '../lib/google-workspace';
 import { GoogleCalendarView } from '../components/workspace/GoogleCalendarView';
 import { GoogleTasksView } from '../components/workspace/GoogleTasksView';
@@ -36,8 +35,18 @@ export const WorkspacePage: React.FC = () => {
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [hasToken, setHasToken] = useState<boolean>(false);
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
   const [isConnecting, setIsConnecting] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Sync active tab when navigating between Workspace sidebar links
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab && ['calendar', 'tasks', 'docs', 'sheets', 'gmail'].includes(paramTab)) {
+      setActiveTab(paramTab as typeof activeTab);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     const unsub = initWorkspaceAuth(
@@ -45,17 +54,31 @@ export const WorkspacePage: React.FC = () => {
         setCurrentUser(user);
         setHasToken(!!token);
         setPopupBlocked(false);
+        setAuthNotice(null);
+        setIsCheckingAuth(false);
       },
       () => {
+        setCurrentUser(null);
         setHasToken(false);
+        setIsCheckingAuth(false);
       }
     );
-    return () => unsub();
+    const unsubExpired = onWorkspaceAuthExpired(() => {
+      setHasToken(false);
+      setCurrentUser(null);
+      setAuthNotice('Votre session Google Workspace a expiré. Veuillez vous reconnecter.');
+      toast.error('Session Google expirée. Veuillez vous reconnecter.');
+    });
+    return () => {
+      unsub();
+      unsubExpired();
+    };
   }, []);
 
   const handleConnect = async (useRedirect = false) => {
     setIsConnecting(true);
     setPopupBlocked(false);
+    setAuthNotice(null);
     try {
       const res = await connectWorkspace(useRedirect);
       if (res?.user) {
@@ -65,11 +88,14 @@ export const WorkspacePage: React.FC = () => {
       }
     } catch (err: any) {
       if (err?.code === 'auth/popup-closed-by-user' || err?.message?.includes('popup-closed-by-user')) {
+        setAuthNotice('Connexion annulée. Cliquez sur le bouton pour réessayer.');
         toast('Connexion annulée.');
       } else if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked')) {
         setPopupBlocked(true);
-        toast.error('La fenêtre de connexion a été bloquée par votre navigateur. Autorisez les pop-ups ou utilisez le bouton de redirection.', { duration: 6000 });
+        setAuthNotice('La fenêtre pop-up de connexion a été bloquée par votre navigateur.');
+        toast.error('La fenêtre de connexion a été bloquée par votre navigateur. Autorisez les pop-ups pour ce site.', { duration: 6000 });
       } else {
+        setAuthNotice(err.message || 'Erreur lors de la connexion Google.');
         toast.error(err.message || 'Erreur lors de la connexion Google');
       }
     } finally {
@@ -80,6 +106,8 @@ export const WorkspacePage: React.FC = () => {
   const handleDisconnect = async () => {
     await disconnectWorkspace();
     setHasToken(false);
+    setCurrentUser(null);
+    setAuthNotice(null);
     toast.success('Session Google Workspace déconnectée.');
   };
 
@@ -224,7 +252,12 @@ export const WorkspacePage: React.FC = () => {
       </div>
 
       {/* Main Content Area */}
-      {!hasToken ? (
+      {isCheckingAuth ? (
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-12 text-center max-w-xl mx-auto shadow-sm space-y-3">
+          <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs font-medium text-slate-500">Vérification de votre session Google Workspace...</p>
+        </div>
+      ) : !hasToken ? (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-8 sm:p-14 text-center max-w-xl mx-auto shadow-sm space-y-5">
           <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto shadow-inner">
             <Layers size={32} />
@@ -234,16 +267,22 @@ export const WorkspacePage: React.FC = () => {
               Connexion Google requise
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Pour accéder aux événements de l'agenda, à vos listes de tâches, rédiger des documents et synchroniser des tableurs, connectez votre compte Google en toute sécurité.
+              Pour accéder aux événements de l'agenda, à vos listes de tâches, rédiger des documents, synchroniser des tableurs et consulter vos e-mails Gmail, connectez votre compte Google en toute sécurité.
             </p>
           </div>
+
+          {authNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+              {authNotice}
+            </div>
+          )}
 
           <div className="pt-2">
             <button
               type="button"
-              onClick={handleConnect}
+              onClick={() => handleConnect(false)}
               disabled={isConnecting}
-              className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-lg shadow-indigo-100 transition-all inline-flex items-center gap-2.5"
+              className="px-6 py-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold shadow-sm hover:shadow-md transition-all inline-flex items-center gap-2.5 disabled:opacity-50"
             >
               <svg className="w-4 h-4" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
@@ -266,7 +305,17 @@ export const WorkspacePage: React.FC = () => {
           {activeTab === 'tasks' && <GoogleTasksView />}
           {activeTab === 'docs' && <GoogleDocsView />}
           {activeTab === 'sheets' && <GoogleSheetsView />}
-          {activeTab === 'gmail' && <GmailInboxView />}
+          {activeTab === 'gmail' && (
+            <GmailInboxView
+              onTokenChange={(tok) => {
+                if (!tok) {
+                  setWorkspaceAccessToken(null);
+                  setHasToken(false);
+                  setCurrentUser(null);
+                }
+              }}
+            />
+          )}
         </div>
       )}
     </div>

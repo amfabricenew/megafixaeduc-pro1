@@ -1,11 +1,10 @@
-import { 
-  getAuth, 
-  signInWithPopup, 
+import {
+  signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
-  GoogleAuthProvider, 
-  onAuthStateChanged, 
-  User 
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User
 } from 'firebase/auth';
 import { auth } from './firebase';
 
@@ -33,6 +32,72 @@ WORKSPACE_SCOPES.forEach(scope => provider.addScope(scope));
 // In-memory token caching (MANDATORY per Workspace Integration Skill)
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+
+export class WorkspaceApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'WorkspaceApiError';
+    this.status = status;
+  }
+}
+
+const authExpiredListeners = new Set<() => void>();
+
+export const onWorkspaceAuthExpired = (listener: () => void): (() => void) => {
+  authExpiredListeners.add(listener);
+  return () => {
+    authExpiredListeners.delete(listener);
+  };
+};
+
+export const notifyWorkspaceAuthExpired = () => {
+  cachedAccessToken = null;
+  authExpiredListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  });
+};
+
+export const handleGoogleApiError = async (res: Response, context: string): Promise<never> => {
+  let detail = '';
+  try {
+    const raw = await res.text();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        detail = parsed?.error?.message || parsed?.error_description || raw;
+      } catch {
+        detail = raw;
+      }
+    }
+  } catch {
+    detail = '';
+  }
+
+  if (res.status === 401) {
+    notifyWorkspaceAuthExpired();
+    throw new WorkspaceApiError(
+      'Votre session Google Workspace a expiré. Veuillez vous reconnecter avec Google.',
+      401
+    );
+  }
+
+  if (res.status === 403) {
+    throw new WorkspaceApiError(
+      `Accès refusé pour ${context} (403). Vérifiez les autorisations accordées à votre compte Google${detail ? ` : ${detail}` : '.'}`,
+      403
+    );
+  }
+
+  throw new WorkspaceApiError(
+    `Erreur ${context} (${res.status})${detail ? ` : ${detail}` : ''}`,
+    res.status
+  );
+};
 
 // Initialize auth state listener. Call this on app load.
 export const initWorkspaceAuth = (
@@ -74,7 +139,7 @@ export const initWorkspaceAuth = (
 export const connectWorkspace = async (preferRedirect = false): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
-    if (preferRedirect) {
+    if (preferRedirect === true) {
       await signInWithRedirect(auth, provider);
       return new Promise<{ user: User; accessToken: string }>(() => {});
     }
@@ -104,8 +169,17 @@ export const getWorkspaceAccessToken = (): string | null => {
   return cachedAccessToken;
 };
 
+export const setWorkspaceAccessToken = (token: string | null) => {
+  cachedAccessToken = token;
+};
+
 export const disconnectWorkspace = async () => {
   cachedAccessToken = null;
+  try {
+    await auth.signOut();
+  } catch {
+    // ignore signOut errors
+  }
 };
 
 /* =========================================================================
@@ -146,8 +220,7 @@ export async function listCalendarEvents(options: {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur Google Calendar (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'Google Calendar');
   }
 
   const data = await res.json();
@@ -197,8 +270,7 @@ export async function createCalendarEvent(event: {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Échec de la création de l'événement Calendar (${res.status}): ${err}`);
+    await handleGoogleApiError(res, "la création de l'événement Calendar");
   }
 
   return await res.json();
@@ -208,14 +280,13 @@ export async function deleteCalendarEvent(eventId: string): Promise<void> {
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, {
+  const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (!res.ok && res.status !== 404) {
-    const err = await res.text();
-    throw new Error(`Échec de suppression de l'événement (${res.status}): ${err}`);
+    await handleGoogleApiError(res, "la suppression de l'événement Calendar");
   }
 }
 
@@ -247,8 +318,7 @@ export async function listTaskLists(): Promise<GoogleTaskList[]> {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur Google Tasks Lists (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'Google Tasks (listes)');
   }
 
   const data = await res.json();
@@ -259,13 +329,12 @@ export async function listTasks(taskListId: string = '@default'): Promise<Google
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks?showCompleted=true&showHidden=true`, {
+  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(taskListId)}/tasks?showCompleted=true&showHidden=true`, {
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur récupération Google Tasks (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'Google Tasks');
   }
 
   const data = await res.json();
@@ -287,7 +356,7 @@ export async function createGoogleTask(taskListId: string = '@default', task: {
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks`, {
+  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(taskListId)}/tasks`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -301,8 +370,7 @@ export async function createGoogleTask(taskListId: string = '@default', task: {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur création Google Task (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'la création Google Tasks');
   }
 
   return await res.json();
@@ -316,7 +384,7 @@ export async function updateGoogleTaskStatus(
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks/${taskId}`, {
+  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(taskListId)}/tasks/${encodeURIComponent(taskId)}`, {
     method: 'PATCH',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -328,8 +396,7 @@ export async function updateGoogleTaskStatus(
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur mise à jour tâche (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'la mise à jour Google Tasks');
   }
 
   return await res.json();
@@ -339,14 +406,13 @@ export async function deleteGoogleTask(taskListId: string = '@default', taskId: 
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks/${taskId}`, {
+  const res = await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(taskListId)}/tasks/${encodeURIComponent(taskId)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (!res.ok && res.status !== 404) {
-    const err = await res.text();
-    throw new Error(`Erreur suppression tâche (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'la suppression Google Tasks');
   }
 }
 
@@ -375,8 +441,7 @@ export async function listGoogleDocs(): Promise<GoogleDriveDocFile[]> {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur récupération documents Google Docs (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'Google Docs (liste)');
   }
 
   const data = await res.json();
@@ -402,8 +467,7 @@ export async function createGoogleDocWithTemplate(title: string, bodyContent: st
   });
 
   if (!createRes.ok) {
-    const err = await createRes.text();
-    throw new Error(`Erreur création Google Doc (${createRes.status}): ${err}`);
+    await handleGoogleApiError(createRes, 'la création Google Docs');
   }
 
   const doc = await createRes.json();
@@ -411,26 +475,25 @@ export async function createGoogleDocWithTemplate(title: string, bodyContent: st
 
   // 2. Insert initial formatted text into document if provided
   if (bodyContent && bodyContent.trim().length > 0) {
-    try {
-      await fetch(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          requests: [
-            {
-              insertText: {
-                location: { index: 1 },
-                text: `${bodyContent}\n`
-              }
+    const updateRes = await fetch(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(documentId)}:batchUpdate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            insertText: {
+              location: { index: 1 },
+              text: `${bodyContent}\n`
             }
-          ]
-        })
-      });
-    } catch (e) {
-      console.warn('Could not insert initial text in Google Doc:', e);
+          }
+        ]
+      })
+    });
+    if (!updateRes.ok) {
+      await handleGoogleApiError(updateRes, "l'insertion du texte Google Docs");
     }
   }
 
@@ -466,8 +529,7 @@ export async function listGoogleSheets(): Promise<GoogleDriveSheetFile[]> {
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur récupération tableurs Google Sheets (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'Google Sheets (liste)');
   }
 
   const data = await res.json();
@@ -498,13 +560,14 @@ export async function createGoogleSpreadsheetWithData(
   });
 
   if (!createRes.ok) {
-    const err = await createRes.text();
-    throw new Error(`Erreur création Google Sheets (${createRes.status}): ${err}`);
+    await handleGoogleApiError(createRes, 'la création Google Sheets');
   }
 
   const sheetData = await createRes.json();
   const spreadsheetId = sheetData.spreadsheetId;
   const spreadsheetUrl = sheetData.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  const firstSheetTitle: string = sheetData.sheets?.[0]?.properties?.title || 'Sheet1';
+  const targetRange = `'${firstSheetTitle.replace(/'/g, "''")}'!A1`;
 
   // 2. Populate Header & Rows
   const values = [
@@ -514,7 +577,7 @@ export async function createGoogleSpreadsheetWithData(
 
   if (values.length > 0) {
     const updateRes = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Sheet1!A1?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(targetRange)}?valueInputOption=USER_ENTERED`,
       {
         method: 'PUT',
         headers: {
@@ -528,18 +591,7 @@ export async function createGoogleSpreadsheetWithData(
     );
 
     if (!updateRes.ok) {
-      // If default sheet tab has localized name like Feuil1, try appending or writing to range without sheet prefix
-      await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/A1?valueInputOption=USER_ENTERED`,
-        {
-          method: 'PUT',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ values })
-        }
-      ).catch(() => {});
+      await handleGoogleApiError(updateRes, "l'écriture des données Google Sheets");
     }
   }
 
@@ -555,13 +607,12 @@ export async function readSpreadsheetValues(spreadsheetId: string, range: string
   const token = getWorkspaceAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google Workspace.");
 
-  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`, {
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Erreur lecture Google Sheets (${res.status}): ${err}`);
+    await handleGoogleApiError(res, 'la lecture Google Sheets');
   }
 
   const data = await res.json();

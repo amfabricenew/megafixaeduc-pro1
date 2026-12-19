@@ -378,7 +378,7 @@ export function hasPageAccess(permissions: any[] | undefined, targetPath: string
   // Parent special portal: only has access to accueil, alertes and mon-enfant (STRICTLY NO ACCESS TO EPREUVES)
   if (userRole === 'parent') {
     if (targetPath.startsWith('/epreuves')) return false;
-    return ['/accueil', '/accueil-primaire', '/accueil-secondaire', '/alertes', '/mon-enfant', '/mon-compte', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/emploi-du-temps', '/messagerie', '/documents-demandes'].includes(targetPath);
+    return ['/accueil', '/accueil-primaire', '/accueil-secondaire', '/alertes', '/mon-enfant', '/notes-eleve', '/mon-compte', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/emploi-du-temps', '/messagerie', '/documents-demandes'].includes(targetPath);
   }
 
   // Student (eleve) portal access
@@ -506,7 +506,7 @@ export function getPageAccessMode(permissions: any[] | undefined, targetPath: st
     if (['/messagerie', '/documents-demandes'].includes(targetPath)) {
       return 'read_write';
     }
-    if (['/mon-enfant', '/alertes', '/accueil', '/accueil-primaire', '/accueil-secondaire', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/bibliotheque-physique', '/emploi-du-temps'].includes(targetPath)) {
+    if (['/mon-enfant', '/notes-eleve', '/alertes', '/accueil', '/accueil-primaire', '/accueil-secondaire', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/bibliotheque-physique', '/emploi-du-temps'].includes(targetPath)) {
       return 'read_only';
     }
     return 'none';

@@ -1,12 +1,16 @@
-import { 
-  getAuth, 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  onAuthStateChanged, 
-  User 
+import {
+  signInWithPopup,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User
 } from 'firebase/auth';
 import { auth } from './firebase';
-import { getWorkspaceAccessToken } from './google-workspace';
+import {
+  disconnectWorkspace,
+  getWorkspaceAccessToken,
+  handleGoogleApiError,
+  notifyWorkspaceAuthExpired
+} from './google-workspace';
 
 export const GMAIL_SCOPES = [
   'https://mail.google.com/',
@@ -76,6 +80,7 @@ export const getGmailAccessToken = (): string | null => {
 
 export const disconnectGmail = async () => {
   cachedAccessToken = null;
+  await disconnectWorkspace();
 };
 
 export interface GmailMessageSummary {
@@ -94,14 +99,18 @@ export interface GmailMessageDetail extends GmailMessageSummary {
   bodyHtml?: string;
 }
 
-// Encode utf8 string to base64url format for Gmail API
-function toBase64Url(str: string): string {
+function toBase64(str: string): string {
   const bytes = new TextEncoder().encode(str);
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary)
+  return btoa(binary);
+}
+
+// Encode utf8 string to base64url format for Gmail API
+function toBase64Url(str: string): string {
+  return toBase64(str)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
@@ -135,8 +144,8 @@ export async function listGmailMessages(options: { query?: string; maxResults?: 
   });
 
   if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Erreur Gmail (${res.status}): ${errText}`);
+    if (res.status === 401) cachedAccessToken = null;
+    await handleGoogleApiError(res, 'Gmail');
   }
 
   const data = await res.json();
@@ -184,12 +193,13 @@ export async function getGmailMessage(messageId: string): Promise<GmailMessageDe
   const token = getGmailAccessToken();
   if (!token) throw new Error("Veuillez connecter votre compte Google pour accéder à Gmail.");
 
-  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=full`, {
+  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=full`, {
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (!res.ok) {
-    throw new Error(`Impossible de récupérer le message Gmail: ${res.status}`);
+    if (res.status === 401) cachedAccessToken = null;
+    await handleGoogleApiError(res, 'la lecture Gmail');
   }
 
   const data = await res.json();
@@ -241,9 +251,9 @@ export async function sendGmailMessage(params: {
   const token = getGmailAccessToken();
   if (!token) throw new Error("Veuillez vous connecter avec Google pour autoriser l'envoi via Gmail.");
 
-  const { to, subject, body, html, fromName = "MégafixaEduc Pro" } = params;
+  const { to, subject, body, html } = params;
 
-  const utf8Subject = `=?utf-8?B?${btoa(unescape(encodeURIComponent(subject)))}?=`;
+  const utf8Subject = `=?utf-8?B?${toBase64(subject)}?=`;
   const boundary = `boundary_${Date.now()}`;
 
   let rawMessage = '';
@@ -277,8 +287,11 @@ export async function sendGmailMessage(params: {
   });
 
   if (!res.ok) {
-    const errorBody = await res.text();
-    throw new Error(`Échec de l'envoi Gmail (${res.status}): ${errorBody}`);
+    if (res.status === 401) {
+      cachedAccessToken = null;
+      notifyWorkspaceAuthExpired();
+    }
+    await handleGoogleApiError(res, "l'envoi Gmail");
   }
 
   return await res.json();

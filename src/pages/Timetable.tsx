@@ -141,7 +141,8 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
   });
 
   const pathPermission = user?.permissions?.find((p: any) => (typeof p === 'string' ? p === '/emplois-du-temps' : p.path === '/emplois-du-temps'));
-  const canWrite = user && (['admin', 'super_admin'].includes(user.role) || (pathPermission && (typeof pathPermission === 'object' ? pathPermission.can_write : true)));
+  const isParent = String(user?.role || currentUser?.role || '').toLowerCase() === 'parent';
+  const canWrite = !isParent && user && (['admin', 'super_admin'].includes(user.role) || (pathPermission && (typeof pathPermission === 'object' ? pathPermission.can_write : true)));
   const isTeacher = user?.role === 'enseignant';
 
   const fetchEmplois = (classeId: string) => {
@@ -215,6 +216,11 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
     const loggedUser = JSON.parse(localStorage.getItem('user') || '{}');
     setUser(loggedUser);
 
+    if (String(loggedUser?.role || '').toLowerCase() === 'parent') {
+      setViewMode('classe');
+      return;
+    }
+
     apiFetch(withCycleQuery('/api/enseignants', effectiveCycle))
       .then(res => res.json())
       .then(data => {
@@ -267,15 +273,25 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
   }, [selectedEnseignant, viewMode]);
 
   React.useEffect(() => {
+    if (isParent && classes.length > 0) {
+      const targetId = String(classes[0].id);
+      if (viewMode !== 'classe') setViewMode('classe');
+      if (String(selectedClasse) !== targetId) setSelectedClasse(targetId);
+    }
+  }, [isParent, classes, selectedClasse, viewMode]);
+
+  React.useEffect(() => {
     if (selectedClasse) {
       fetchEmplois(selectedClasse);
-      apiFetch(`/api/classes/${selectedClasse}/details`)
-        .then(res => res.json())
-        .then(data => setClassMatieres(data.matieres || []));
+      if (!isParent) {
+        apiFetch(`/api/classes/${selectedClasse}/details`)
+          .then(res => res.json())
+          .then(data => setClassMatieres(data.matieres || []));
+      }
     } else {
       setClassMatieres([]);
     }
-  }, [selectedClasse]);
+  }, [selectedClasse, isParent]);
 
   // Deep Link handler from notification clicks (e.g. approved timetable requests)
   React.useEffect(() => {
@@ -840,7 +856,9 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
           <h1 className="text-2xl font-bold text-slate-900">
             {effectiveCycle === 'primaire' ? 'Emploi du Temps (Primaire & Maternelle)' : effectiveCycle === 'secondaire' ? 'Emploi du Temps (Secondaire)' : 'Emploi du Temps'}
           </h1>
-          <p className="text-slate-500">Planifiez les cours par classe et par jour.</p>
+          <p className="text-slate-500">
+            {isParent ? "Emploi du temps de la classe de votre enfant." : "Planifiez les cours par classe et par jour."}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {user?.role === 'enseignant' && (
@@ -1025,8 +1043,8 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
         </div>
       )}
 
-      {/* Mode Selector - strictly removed in Maternelle & Primaire: only the class timetable is displayed */}
-      {!isPrimaryContext && effectiveCycle !== 'primaire' && !isSelectedClassePrimaire && (
+      {/* Mode Selector - strictly removed in Maternelle & Primaire and Parent portal: only the class timetable is displayed */}
+      {!isParent && !isPrimaryContext && effectiveCycle !== 'primaire' && !isSelectedClassePrimaire && (
         <div className="flex bg-slate-100 p-1 rounded-2xl w-fit">
           <button
             onClick={() => setViewMode('classe')}
@@ -1047,19 +1065,25 @@ export default function Timetable({ cycle = 'all' }: TimetableProps) {
         </div>
       )}
 
-      {(viewMode === 'classe' || isPrimaryContext || isSelectedClassePrimaire) ? (
+      {(isParent || viewMode === 'classe' || isPrimaryContext || isSelectedClassePrimaire) ? (
         <>
           <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
             <div className="flex flex-col md:flex-row gap-4 items-center">
               <div className="flex-1 w-full">
-                <select 
-                  value={selectedClasse}
-                  onChange={e => setSelectedClasse(e.target.value)}
-                  className="w-full bg-slate-50 border-none rounded-xl text-sm px-4 py-2 outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="">Sélectionner une classe</option>
-                  {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
-                </select>
+                {isParent ? (
+                  <div className="w-full bg-slate-50 rounded-xl text-sm px-4 py-2 font-bold text-slate-800">
+                    {classes[0] ? `Classe : ${formatClassName(classes[0].nom)}` : "Aucune classe rattachée à cet élève"}
+                  </div>
+                ) : (
+                  <select 
+                    value={selectedClasse}
+                    onChange={e => setSelectedClasse(e.target.value)}
+                    className="w-full bg-slate-50 border-none rounded-xl text-sm px-4 py-2 outline-none focus:ring-2 focus:ring-primary-500"
+                  >
+                    <option value="">Sélectionner une classe</option>
+                    {filteredClasses.map((c: any) => <option key={c.id} value={c.id}>{formatClassName(c.nom)}</option>)}
+                  </select>
+                )}
               </div>
               <div className="flex gap-2">
                 <button 

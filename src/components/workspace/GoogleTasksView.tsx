@@ -145,7 +145,7 @@ export const GoogleTasksView: React.FC = () => {
       action: async () => {
         setIsProcessing(true);
         try {
-          const dueISO = dueDate ? new Date(dueDate).toISOString() : undefined;
+          const dueISO = dueDate ? `${dueDate}T00:00:00.000Z` : undefined;
           await createGoogleTask(selectedListId, {
             title,
             notes,
@@ -228,9 +228,18 @@ export const GoogleTasksView: React.FC = () => {
 
       {/* Error state */}
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-          <AlertCircle size={16} />
-          <span>{error}</span>
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchListsAndTasks}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 shrink-0"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 

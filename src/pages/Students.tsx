@@ -933,6 +933,48 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
     }
   };
 
+  const handleResetParentId = async (eleve: any) => {
+    const ok = await confirm({
+      title: "Réinitialiser l'identifiant parent",
+      message: `Régénérer l'identifiant (ID) du compte parent de ${eleve.nom} ${eleve.prenom} au format Nom_Prenom@Ecole ?`
+    });
+    if (!ok) return;
+    setGeneratingSingleId(eleve.id);
+    try {
+      const res = await apiFetch(`/api/eleves/${eleve.id}/parent-account/reset-id`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Erreur lors de la réinitialisation de l'identifiant.");
+        return;
+      }
+      setEleves((prev: any) =>
+        (Array.isArray(prev) ? prev : []).map((st: any) =>
+          String(st.id) === String(eleve.id)
+            ? {
+                ...st,
+                parent_identifiant: data.identifier
+              }
+            : st
+        )
+      );
+      if (selectedStudent && String(selectedStudent.id) === String(eleve.id)) {
+        setParentAccount({
+          identifier: data.identifier,
+          password: parentAccount?.password || null,
+          password_changed: parentAccount?.password_changed || false
+        });
+      }
+      toast.success("Identifiant parent réinitialisé avec succès !");
+    } catch (err) {
+      console.error("Error resetting parent ID:", err);
+      toast.error("Erreur réseau");
+    } finally {
+      setGeneratingSingleId(null);
+    }
+  };
+
   React.useEffect(() => {
     if (showDetailsModal && selectedStudent) {
       apiFetch(`/api/eleves/${selectedStudent.id}/parent-account`)
@@ -1570,6 +1612,17 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                                         >
                                           {copiedCredKey === `id-${eleve.id}` ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
                                         </button>
+                                        {canWrite && (
+                                          <button
+                                            type="button"
+                                            disabled={isGeneratingThis}
+                                            onClick={() => handleResetParentId(eleve)}
+                                            className="px-1.5 py-0.5 text-[9px] font-semibold text-primary-700 bg-primary-50 hover:bg-primary-100 border border-primary-200 rounded transition-colors disabled:opacity-60"
+                                            title="Réinitialiser l'identifiant du compte parent"
+                                          >
+                                            Réinit ID
+                                          </button>
+                                        )}
                                       </div>
                                       {parentPwd ? (
                                         <div className="flex items-center gap-1.5">
@@ -2429,7 +2482,20 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
                     <p className="text-[10px] uppercase font-bold text-primary-400 tracking-wider">Compte Parent</p>
                     {parentAccount?.identifier ? (
                       <div className="space-y-1 mt-0.5">
-                        <p className="text-xs font-mono font-bold text-slate-900 select-all">ID : {parentAccount.identifier}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-xs font-mono font-bold text-slate-900 select-all">ID : {parentAccount.identifier}</p>
+                          {canWrite && (
+                            <button
+                              type="button"
+                              disabled={generatingSingleId === selectedStudent.id}
+                              onClick={() => handleResetParentId(selectedStudent)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-primary-700 bg-white hover:bg-primary-100 border border-primary-200 rounded transition-colors disabled:opacity-60"
+                              title="Réinitialiser l'identifiant du compte parent"
+                            >
+                              Réinit ID
+                            </button>
+                          )}
+                        </div>
                         {parentAccount.password ? (
                           <p className="text-xs font-mono font-bold text-amber-700 select-all">MDP : {parentAccount.password}</p>
                         ) : canWrite ? (

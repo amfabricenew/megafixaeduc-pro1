@@ -59,6 +59,8 @@ export interface DocumentData {
     signataireTitre?: string;
     lieuSignature?: string;
     isVierge?: boolean;
+    trimestre?: string;
+    periode?: string;
   };
 }
 
@@ -120,6 +122,8 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
   const currentYear = new Date().getFullYear();
   const typePrefixMap: Record<string, string> = {
     certificat_scolarite: 'CS',
+    fiche_inscription: 'FI',
+    bulletin_notes: 'BN',
     certificat_travail: 'CT',
     attestation_travail: 'AT',
     contrat_travail: 'CTR',
@@ -248,6 +252,8 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
   else if (data.type === 'attestation_travail') docTitle = "ATTESTATION DE TRAVAIL";
   else if (data.type === 'contrat_travail') docTitle = `CONTRAT DE TRAVAIL (${(sData.typeContrat || 'CDD').toUpperCase()})`;
   else if (data.type === 'certificat_scolarite') docTitle = "CERTIFICAT DE SCOLARITÉ";
+  else if (data.type === 'fiche_inscription') docTitle = "FICHE D'INSCRIPTION";
+  else if (data.type === 'bulletin_notes') docTitle = `BULLETIN DE NOTES${sData.trimestre ? ` — TRIMESTRE ${sData.trimestre}` : ''}`;
   else if (data.type === 'fiche_mission') docTitle = "ORDRE ET FICHE DE MISSION";
   else if (data.type === 'attestation_stage') docTitle = "ATTESTATION DE FIN DE STAGE";
   else if (data.type === 'autorisation_absence') docTitle = "AUTORISATION D'ABSENCE / CONGÉ";
@@ -667,6 +673,60 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
 
     writeParagraph("L'intéressé(e) est tenu(e) de reprendre ses fonctions dès l'expiration de cette période.", 3.0);
 
+  } else if (data.type === 'fiche_inscription') {
+    const anneeScol = sData.anneeScolaire || sData.anneeInscription || `${currentYear} - ${currentYear + 1}`;
+    const classeDisplay = formatClasseDisplay(sData.classe || sData.classeInscription || '') || '.....................';
+    writeParagraph(`La Direction de ${schoolName} atteste de l'inscription régulière pour l'année scolaire ${anneeScol} de l'élève :`);
+
+    const nomAffiche = isVierge ? '................................................................................' : `${beneficiaryNom} ${beneficiaryPrenom}`;
+    const matAffiche = isVierge ? '' : (sData.matricule ? ` (Matricule : ${sData.matricule})` : '');
+    writeRichParagraph([
+      { text: `Nom & Prénom(s) : ` },
+      { text: nomAffiche, bold: !isVierge, italic: !isVierge },
+      ...(matAffiche ? [{ text: matAffiche, bold: true, italic: true, color: [220, 38, 38] as [number, number, number] }] : [])
+    ], 3.2);
+
+    if (sData.dateNaissance || sData.lieuNaissance || isVierge) {
+      const dob = (!isVierge && sData.dateNaissance) ? sData.dateNaissance : '.....................';
+      const pob = (!isVierge && sData.lieuNaissance) ? sData.lieuNaissance : '.....................';
+      writeRichParagraph([
+        { text: "Né(e) le : " },
+        { text: dob, bold: !isVierge && Boolean(sData.dateNaissance) },
+        { text: " à " },
+        { text: pob, bold: !isVierge && Boolean(sData.lieuNaissance) },
+        { text: "." }
+      ], 3.0);
+    }
+
+    writeRichParagraph([
+      { text: "Classe d'inscription : " },
+      { text: classeDisplay, bold: !isVierge, italic: !isVierge },
+      { text: "." }
+    ], 3.0);
+
+    writeParagraph("La présente fiche d'inscription est délivrée aux parents/tuteurs légaux pour servir et valoir ce que de droit.", 3.0);
+
+  } else if (data.type === 'bulletin_notes') {
+    const anneeScol = sData.anneeScolaire || `${currentYear} - ${currentYear + 1}`;
+    const trimText = sData.periode || (sData.trimestre ? `Trimestre ${sData.trimestre}` : 'Période non précisée');
+    const classeDisplay = formatClasseDisplay(sData.classe || '') || '.....................';
+    writeParagraph(`Accusé de mise à disposition du bulletin de notes officiel (${trimText}) pour l'année scolaire ${anneeScol} :`);
+
+    writeRichParagraph([
+      { text: "Élève : " },
+      { text: `${beneficiaryNom} ${beneficiaryPrenom}`, bold: true, italic: true },
+      ...(sData.matricule ? [{ text: ` (Matricule : ${sData.matricule})`, bold: true, color: [220, 38, 38] as [number, number, number] }] : [])
+    ], 3.0);
+
+    writeRichParagraph([
+      { text: "Classe : " },
+      { text: classeDisplay, bold: true },
+      { text: " • Période : " },
+      { text: trimText, bold: true }
+    ], 3.0);
+
+    writeParagraph("Votre demande de bulletin de notes a été validée par l'administration. Le bulletin détaillé complet peut être téléchargé depuis l'onglet « Notes & Bulletin » de votre espace parent.", 3.0);
+
   } else {
     // Document personnalisé
     writeParagraph(`Document officiel délivré à :`);
@@ -794,6 +854,8 @@ export const generateDocumentPdf = async (data: DocumentData): Promise<jsPDF> =>
 
 const DOCUMENT_LABELS: Record<string, string> = {
   certificat_scolarite: 'Certificat de Scolarité',
+  fiche_inscription: "Fiche d'Inscription",
+  bulletin_notes: 'Bulletin de Notes',
   certificat_travail: 'Certificat de Travail',
   contrat_travail: 'Contrat de Travail',
   attestation_travail: 'Attestation de Travail',

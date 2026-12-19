@@ -73,9 +73,9 @@ export default function HomeParent() {
   const quickActions = [
     {
       title: 'Notes & Bulletins',
-      desc: 'Consulter les notes détaillées, devoirs et appréciations',
+      desc: 'Consulter les notes détaillées, résultats et demander le bulletin de l\'élève',
       icon: ClipboardList,
-      path: '/mon-enfant',
+      path: '/notes-eleve',
       color: 'from-blue-600 to-indigo-600',
       badge: 'Académique'
     },
@@ -89,15 +89,15 @@ export default function HomeParent() {
     },
     {
       title: 'Emploi du Temps',
-      desc: 'Horaires des cours, matières et enseignants par jour',
+      desc: 'Horaires des cours de la classe de votre enfant uniquement',
       icon: Calendar,
       path: '/emploi-du-temps',
       color: 'from-purple-600 to-violet-600',
       badge: 'Planning'
     },
     {
-      title: 'Messagerie avec l\'École',
-      desc: 'Contacter la direction, le censeur ou les professeurs',
+      title: 'Messagerie avec l\'Administration',
+      desc: 'Échanger avec les membres de l\'administration et vos canaux autorisés',
       icon: MessageSquare,
       path: '/messagerie',
       color: 'from-cyan-600 to-sky-600',
@@ -113,7 +113,7 @@ export default function HomeParent() {
     },
     {
       title: 'Demande de Documents',
-      desc: 'Certificats de scolarité, attestations et reçus officiels',
+      desc: 'Certificat de scolarité, fiche d\'inscription, bulletin et autorisation d\'absence',
       icon: FileText,
       path: '/documents-demandes',
       color: 'from-slate-700 to-slate-800',

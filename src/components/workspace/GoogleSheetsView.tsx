@@ -29,6 +29,7 @@ export const GoogleSheetsView: React.FC = () => {
   const [sheets, setSheets] = useState<GoogleDriveSheetFile[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastCreatedSheet, setLastCreatedSheet] = useState<{ title: string; url: string } | null>(null);
 
   // Spreadsheet preview
   const [previewSheet, setPreviewSheet] = useState<{ id: string; name: string } | null>(null);
@@ -118,8 +119,11 @@ export const GoogleSheetsView: React.FC = () => {
           apiFetch('/api/eleves'),
           apiFetch('/api/classes')
         ]);
-        const eleves: any[] = elevesRes.ok ? await elevesRes.json() : [];
-        const classes: any[] = classesRes.ok ? await classesRes.json() : [];
+        if (!elevesRes.ok || !classesRes.ok) {
+          throw new Error("Impossible de charger la liste des élèves.");
+        }
+        const eleves: any[] = await elevesRes.json();
+        const classes: any[] = await classesRes.json();
         headers = ['Matricule', 'Nom', 'Prénoms', 'Sexe', 'Classe', 'Date Naissance', 'Téléphone Parent', 'Statut'];
         rows = (Array.isArray(eleves) ? eleves : []).map(el => {
           const cl = (Array.isArray(classes) ? classes : []).find(c => c.id === el.classe_id);
@@ -137,7 +141,10 @@ export const GoogleSheetsView: React.FC = () => {
         rowCount = rows.length;
       } else if (exportType === 'classes') {
         const classesRes = await apiFetch('/api/classes');
-        const classes: any[] = classesRes.ok ? await classesRes.json() : [];
+        if (!classesRes.ok) {
+          throw new Error("Impossible de charger la liste des classes.");
+        }
+        const classes: any[] = await classesRes.json();
         headers = ['Identifiant', 'Nom de la Classe', 'Cycle / Niveau', 'Effectif', 'Frais Scolarité'];
         rows = (Array.isArray(classes) ? classes : []).map(cl => [
           cl.id,
@@ -149,7 +156,10 @@ export const GoogleSheetsView: React.FC = () => {
         rowCount = rows.length;
       } else if (exportType === 'matieres') {
         const matieresRes = await apiFetch('/api/matieres');
-        const matieres: any[] = matieresRes.ok ? await matieresRes.json() : [];
+        if (!matieresRes.ok) {
+          throw new Error("Impossible de charger la liste des matières.");
+        }
+        const matieres: any[] = await matieresRes.json();
         headers = ['Matière', 'Code', 'Coefficient', 'Catégorie / Cycle'];
         rows = (Array.isArray(matieres) ? matieres : []).map(m => [
           m.nom || m.libelle || '',
@@ -160,7 +170,10 @@ export const GoogleSheetsView: React.FC = () => {
         rowCount = rows.length;
       } else {
         const paiementsRes = await apiFetch('/api/paiements');
-        const paiements: any[] = paiementsRes.ok ? await paiementsRes.json() : [];
+        if (!paiementsRes.ok) {
+          throw new Error("Impossible de charger le journal des paiements.");
+        }
+        const paiements: any[] = await paiementsRes.json();
         headers = ['Date', 'Reçu N°', 'Élève / Matricule', 'Motif', 'Montant Payé (FCFA)', 'Mode de Paiement'];
         rows = (Array.isArray(paiements) ? paiements : []).map(p => [
           p.date_paiement || p.created_at || '',
@@ -172,8 +185,8 @@ export const GoogleSheetsView: React.FC = () => {
         ]);
         rowCount = rows.length;
       }
-    } catch {
-      toast.error("Impossible de charger les données sécurisées de votre établissement.");
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible de charger les données sécurisées de votre établissement.");
       return;
     }
 
@@ -190,10 +203,10 @@ export const GoogleSheetsView: React.FC = () => {
           const res = await createGoogleSpreadsheetWithData(customTitle, headers, rows);
           toast.success('Tableur Google Sheets généré avec succès !');
           setIsExportModalOpen(false);
-          fetchSheets();
           if (res.spreadsheetUrl) {
-            window.open(res.spreadsheetUrl, '_blank');
+            setLastCreatedSheet({ title: customTitle, url: res.spreadsheetUrl });
           }
+          fetchSheets();
         } catch (err: any) {
           toast.error(err.message || 'Erreur lors de l\'export');
         } finally {
@@ -313,11 +326,50 @@ export const GoogleSheetsView: React.FC = () => {
         })}
       </div>
 
+      {/* Last created sheet banner */}
+      {lastCreatedSheet && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle size={16} className="shrink-0 text-emerald-600" />
+            <span>
+              Tableur créé : <strong>{lastCreatedSheet.title}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={lastCreatedSheet.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5"
+            >
+              <ExternalLink size={13} />
+              <span>Ouvrir dans Google Sheets</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setLastCreatedSheet(null)}
+              className="px-2 py-1 text-emerald-700 hover:bg-emerald-100 rounded-lg"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Error state */}
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-          <AlertCircle size={16} />
-          <span>{error}</span>
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchSheets}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 shrink-0"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 

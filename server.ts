@@ -12820,6 +12820,16 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       if (!yearId) return res.json([]);
       const cycle = resolveRequestCycle(req);
       const cycleFilter = getCycleClassSqlFilter(cycle, 'c');
+      const isParentRole = String(req.user?.role || '').toLowerCase() === 'parent';
+      let parentClasseFilter = '';
+      const params: Record<string, any> = { schoolId: req.schoolId, yearId };
+      if (isParentRole) {
+        if (!req.user?.eleve_id) return res.json([]);
+        const studentRow = db.prepare("SELECT classe_id FROM eleves WHERE id = ? AND school_id = ?").get(req.user.eleve_id, req.schoolId) as any;
+        if (!studentRow?.classe_id) return res.json([]);
+        parentClasseFilter = ' AND c.id = :parentClasseId';
+        params.parentClasseId = studentRow.classe_id;
+      }
       const classes = db.prepare(`
         SELECT c.*, 
           e.nom as enseignant_nom, 
@@ -12848,9 +12858,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         LEFT JOIN enseignants pp ON c.professeur_principal_id = pp.id
         LEFT JOIN salles s ON c.salle_id = s.id
         LEFT JOIN batiments b ON s.batiment_id = b.id
-        WHERE c.annee_id = :yearId AND c.school_id = :schoolId ${cycleFilter}
+        WHERE c.annee_id = :yearId AND c.school_id = :schoolId ${cycleFilter}${parentClasseFilter}
         ORDER BY c.nom
-      `).all({ schoolId: req.schoolId, yearId });
+      `).all(params);
       res.json(classes);
     } catch (error: any) {
       console.error("Error fetching classes:", error, { schoolId: req.schoolId, yearId });
@@ -16324,6 +16334,57 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
+  app.post("/api/eleves/:id/parent-account/reset-id", authenticateToken, async (req: any, res) => {
+    const allowedRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretaire', 'secretariat'];
+    if (!allowedRoles.includes(String(req.user?.role || '').toLowerCase())) {
+      return res.status(403).json({ error: "Accès réservé à l'administration de l'école." });
+    }
+    try {
+      const student = db.prepare("SELECT id, nom, prenom FROM eleves WHERE id = ? AND school_id = ?").get(req.params.id, req.schoolId) as any;
+      if (!student) {
+        return res.status(404).json({ error: "Élève introuvable dans cet établissement." });
+      }
+      const account = db.prepare(
+        "SELECT id, COALESCE(NULLIF(identifiant, ''), email) as identifier FROM utilisateurs WHERE eleve_id = ? AND role = 'parent' AND school_id = ? ORDER BY id DESC LIMIT 1"
+      ).get(student.id, req.schoolId) as any;
+      if (!account) {
+        return res.status(404).json({ error: "Aucun compte parent trouvé pour cet élève." });
+      }
+
+      const school = db.prepare("SELECT nom FROM school_info WHERE id = ?").get(req.schoolId) as any;
+      const schoolAbbr = abbreviateSchoolNameForParentId(school?.nom || "Ecole");
+      const safeNom = formatPersonPartForParentId(student.nom || '') || 'Eleve';
+      const safePrenom = formatPersonPartForParentId(student.prenom || '') || String(student.id);
+      const baseLocal = `${safeNom}_${safePrenom}`;
+
+      const checkIdentifierExists = db.prepare(
+        "SELECT id FROM utilisateurs WHERE id != ? AND (LOWER(TRIM(email)) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(identifiant, ''))) = LOWER(TRIM(?))) LIMIT 1"
+      );
+
+      let newIdentifier = `${baseLocal}@${schoolAbbr}`;
+      let suffix = 2;
+      while (checkIdentifierExists.get(account.id, newIdentifier, newIdentifier)) {
+        newIdentifier = `${baseLocal}_${suffix}@${schoolAbbr}`;
+        suffix++;
+      }
+
+      db.prepare(`
+        UPDATE utilisateurs
+        SET email = ?, identifiant = ?
+        WHERE id = ? AND school_id = ?
+      `).run(newIdentifier, newIdentifier, account.id, req.schoolId);
+
+      logActivity(req.userId, 'RESET_PARENT_ID', 'USER', account.id, { eleve_id: student.id, old_identifier: account.identifier, new_identifier: newIdentifier }, req.schoolId);
+      await persistAccountChangeImmediately(req, 'reset_parent_id');
+      res.json({
+        success: true,
+        identifier: newIdentifier
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de la réinitialisation de l'identifiant parent." });
+    }
+  });
+
 
   app.get("/api/bulletin-mentions", authenticateToken, (req: any, res) => {
     try {
@@ -17395,40 +17456,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       if (isParent) {
         if (req.user.eleve_id) {
-          const mainChild = db.prepare("SELECT * FROM eleves WHERE id = ? AND school_id = ?").get(req.user.eleve_id, schoolId) as any;
-          if (mainChild) {
-            // Find all matching children by phone/email/parent name within the same school
-            const parentTel = (mainChild.tel_parent || req.user.telephone || '').trim();
-            const parentEmail = (mainChild.email_parent || req.user.email || '').trim().toLowerCase();
-
-            if (parentTel || parentEmail) {
-              children = db.prepare(`
-                SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
-                  c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
-                FROM eleves e
-                LEFT JOIN classes c ON e.classe_id = c.id
-                WHERE e.school_id = ? AND (
-                    e.id = ? 
-                    OR (${parentTel ? "e.tel_parent = ?" : "1=0"}) 
-                    OR (${parentEmail ? "LOWER(e.email_parent) = ?" : "1=0"})
-                )
-                ORDER BY e.nom, e.prenom
-              `).all(...[
-                schoolId,
-                req.user.eleve_id,
-                ...(parentTel ? [parentTel] : []),
-                ...(parentEmail ? [parentEmail] : [])
-              ]);
-            } else {
-              children = db.prepare(`
-                SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
-                  c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
-                FROM eleves e
-                LEFT JOIN classes c ON e.classe_id = c.id
-                WHERE e.id = ? AND e.school_id = ?
-              `).all(req.user.eleve_id, schoolId);
-            }
-          }
+          children = db.prepare(`
+            SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
+              c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
+            FROM eleves e
+            LEFT JOIN classes c ON e.classe_id = c.id
+            WHERE e.id = ? AND e.school_id = ?
+          `).all(req.user.eleve_id, schoolId);
         } else if (req.user.email || req.user.telephone) {
           const pEmail = (req.user.email || '').trim().toLowerCase();
           const pTel = (req.user.telephone || '').trim();
@@ -23405,6 +23439,9 @@ function executeYearTransition(
   });
 
   app.get("/api/emplois/enseignants/bulk", authenticateToken, (req: any, res) => {
+    if (String(req.user?.role || '').toLowerCase() === 'parent') {
+      return res.status(403).json({ error: "Accès refusé." });
+    }
     try {
       const schoolId = req.schoolId || 1;
       const { ids } = req.query;
@@ -23429,6 +23466,9 @@ function executeYearTransition(
   });
 
   app.get("/api/emplois/enseignant/:enseignantId", authenticateToken, (req: any, res) => {
+    if (String(req.user?.role || '').toLowerCase() === 'parent') {
+      return res.status(403).json({ error: "Accès refusé." });
+    }
     const { enseignantId } = req.params;
     const emplois = db.prepare(`
       SELECT DISTINCT ed.*, m.nom as matiere_nom, c.nom as classe_nom, c.niveau as classe_niveau,
@@ -24147,6 +24187,15 @@ function executeYearTransition(
 
   app.get("/api/emplois/:classeId", authenticateToken, (req: any, res) => {
     const { classeId } = req.params;
+    if (String(req.user?.role || '').toLowerCase() === 'parent') {
+      if (!req.user?.eleve_id) {
+        return res.status(403).json({ error: "Accès refusé." });
+      }
+      const studentRow = db.prepare("SELECT classe_id FROM eleves WHERE id = ? AND school_id = ?").get(req.user.eleve_id, req.schoolId) as any;
+      if (!studentRow?.classe_id || Number(studentRow.classe_id) !== Number(classeId)) {
+        return res.status(403).json({ error: "Vous ne pouvez consulter que l'emploi du temps de la classe de votre enfant." });
+      }
+    }
     const emplois = db.prepare(`
       SELECT 
         ed.*, 
@@ -24738,6 +24787,14 @@ function executeYearTransition(
   });
 
   // Document Requests
+  const PARENT_ALLOWED_DOC_TYPES = new Set([
+    'certificat_scolarite',
+    'fiche_inscription',
+    'bulletin_notes',
+    'autorisation_absence'
+  ]);
+  const PARENT_ALLOWED_DOC_TYPES_SQL = "'certificat_scolarite', 'fiche_inscription', 'bulletin_notes', 'autorisation_absence'";
+
   app.get("/api/document-requests", authenticateToken, (req: any, res) => {
     const { annee_id } = req.query;
     const cycle = resolveRequestCycle(req);
@@ -24760,10 +24817,14 @@ function executeYearTransition(
       params.push(annee_id);
     }
 
-    const adminRoles = ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur', 'surveillant'];
-    if (!adminRoles.includes(req.user.role)) {
+    const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur', 'surveillant'];
+    const currentRole = String(req.user.role || '').toLowerCase();
+    if (!adminRoles.includes(currentRole)) {
       query += ` AND dr.requester_id = ?`;
       params.push(req.userId);
+    }
+    if (currentRole === 'parent') {
+      query += ` AND dr.document_type IN (${PARENT_ALLOWED_DOC_TYPES_SQL})`;
     }
 
     query += ` ORDER BY dr.created_at DESC`;
@@ -24771,7 +24832,7 @@ function executeYearTransition(
     const results = db.prepare(query).all(...params) as any[];
 
     let filteredResults = results;
-    if (cycle !== 'all') {
+    if (cycle !== 'all' && currentRole !== 'parent') {
       const oppCycle = cycle === 'primaire' ? 'secondaire' : 'primaire';
       const oppTeachers = db.prepare(`SELECT id FROM enseignants e WHERE e.school_id = ? ${getCycleTeacherSqlFilter(oppCycle, 'e')}`).all(req.schoolId) as any[];
       const oppTeacherIds = new Set(oppTeachers.map(t => Number(t.id)));
@@ -24819,6 +24880,20 @@ function executeYearTransition(
   // Get potential beneficiaries (Teachers, Staff, Students) for document issuance
   app.get("/api/document-beneficiaries", authenticateToken, (req: any, res) => {
     try {
+      const currentRole = String(req.user.role || '').toLowerCase();
+      if (currentRole === 'parent') {
+        if (!req.user?.eleve_id) {
+          return res.json({ teachers: [], staff: [], students: [] });
+        }
+        const students = db.prepare(`
+          SELECT e.id, e.nom, e.prenom, e.matricule, 'eleve' as type, e.date_naissance, e.lieu_naissance, e.classe_id, e.nom_parent, e.tel_parent, e.email_parent, c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle
+          FROM eleves e
+          LEFT JOIN classes c ON e.classe_id = c.id
+          WHERE e.id = ? AND e.school_id = ?
+        `).all(req.user.eleve_id, req.schoolId);
+        return res.json({ teachers: [], staff: [], students });
+      }
+
       const cycle = resolveRequestCycle(req);
       const teacherCycleSql = getCycleTeacherSqlFilter(cycle, 'e');
       const classCycleSql = getCycleClassSqlFilter(cycle, 'c');
@@ -24852,19 +24927,83 @@ function executeYearTransition(
   });
 
   app.post("/api/document-requests", authenticateToken, (req: any, res) => {
-    const { document_type, motif } = req.body;
+    const { document_type, motif, trimestre, periode, document_data } = req.body;
+    const currentRole = String(req.user.role || '').toLowerCase();
     const request_date = new Date().toISOString();
     const anneeId = req.anneeId || getActiveYearId(req.schoolId);
 
-    db.prepare(`
+    if (!document_type || typeof document_type !== 'string') {
+      return res.status(400).json({ error: "Le type de document est requis." });
+    }
+
+    let finalDocData: any = document_data && typeof document_data === 'object' ? { ...document_data } : null;
+
+    if (currentRole === 'parent') {
+      if (!PARENT_ALLOWED_DOC_TYPES.has(document_type)) {
+        return res.status(403).json({ error: "Ce type de document n'est pas accessible depuis l'espace parent." });
+      }
+      if (!req.user?.eleve_id) {
+        return res.status(400).json({ error: "Aucun élève n'est rattaché à ce compte parent." });
+      }
+
+      const student = db.prepare(`
+        SELECT e.*, c.nom as classe_nom, c.niveau as classe_niveau
+        FROM eleves e
+        LEFT JOIN classes c ON e.classe_id = c.id
+        WHERE e.id = ? AND e.school_id = ?
+      `).get(req.user.eleve_id, req.schoolId) as any;
+
+      if (!student) {
+        return res.status(404).json({ error: "Élève rattaché introuvable." });
+      }
+
+      let normalizedTrimestre: string | null = null;
+      if (document_type === 'bulletin_notes') {
+        const rawTrim = String(trimestre || finalDocData?.trimestre || '').trim().toUpperCase();
+        if (rawTrim === '1' || rawTrim === 'T1' || rawTrim === 'TRIMESTRE 1' || rawTrim === '1ER TRIMESTRE') {
+          normalizedTrimestre = '1';
+        } else if (rawTrim === '2' || rawTrim === 'T2' || rawTrim === 'TRIMESTRE 2' || rawTrim === '2E TRIMESTRE' || rawTrim === '2ÈME TRIMESTRE') {
+          normalizedTrimestre = '2';
+        } else if (rawTrim === '3' || rawTrim === 'T3' || rawTrim === 'TRIMESTRE 3' || rawTrim === '3E TRIMESTRE' || rawTrim === '3ÈME TRIMESTRE') {
+          normalizedTrimestre = '3';
+        } else {
+          return res.status(400).json({ error: "Veuillez sélectionner le trimestre souhaité pour le bulletin de notes." });
+        }
+      }
+
+      finalDocData = {
+        ...(finalDocData || {}),
+        beneficiary_type: 'eleve',
+        eleve_id: student.id,
+        nom: student.nom,
+        prenom: student.prenom,
+        matricule: student.matricule || '',
+        classe: student.classe_nom || '',
+        classe_nom: student.classe_nom || '',
+        dateNaissance: student.date_naissance || '',
+        lieuNaissance: student.lieu_naissance || '',
+        ...(normalizedTrimestre ? { trimestre: normalizedTrimestre, periode: periode || `Trimestre ${normalizedTrimestre}` } : {})
+      };
+    }
+
+    const result = db.prepare(`
       INSERT INTO document_requests 
-      (school_id, requester_id, requester_type, document_type, motif, request_date, annee_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(req.schoolId, req.userId, req.user.role, document_type, motif, request_date, anneeId);
+      (school_id, requester_id, requester_type, document_type, motif, request_date, annee_id, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.schoolId,
+      req.userId,
+      req.user.role,
+      document_type,
+      motif || '',
+      request_date,
+      anneeId,
+      finalDocData ? JSON.stringify(finalDocData) : null
+    );
 
     // Notify admins & secretariat
     broadcastNotification(
-      ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'],
+      ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'],
       "Nouvelle demande de document",
       `Une nouvelle demande de document (${document_type.replace(/_/g, ' ')}) a été soumise.`,
       'info',
@@ -24872,13 +25011,13 @@ function executeYearTransition(
       req.schoolId
     );
 
-    res.json({ success: true });
+    res.json({ success: true, id: result.lastInsertRowid });
   });
 
   // Direct issue by Admin/Direction/Secretariat
   app.post("/api/document-requests/direct-issue", authenticateToken, (req: any, res) => {
-    const adminRoles = ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'];
-    if (!adminRoles.includes(req.user.role)) {
+    const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'];
+    if (!adminRoles.includes(String(req.user.role || '').toLowerCase())) {
       return res.status(403).json({ error: "Accès refusé. Réservé à l'administration et au secrétariat." });
     }
 
@@ -24919,40 +25058,45 @@ function executeYearTransition(
   app.patch("/api/document-requests/:id", authenticateToken, (req: any, res) => {
     const { id } = req.params;
     const { status, document_data } = req.body;
-    const adminRoles = ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'];
+    const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'];
     
-    if (!adminRoles.includes(req.user.role)) {
+    if (!adminRoles.includes(String(req.user.role || '').toLowerCase())) {
       return res.status(403).json({ error: "Accès refusé" });
     }
 
+    const existing = db.prepare(`SELECT requester_id, document_type, document_data FROM document_requests WHERE id = ? AND school_id = ?`).get(id, req.schoolId) as any;
+    if (!existing) {
+      return res.status(404).json({ error: "Demande non trouvée" });
+    }
+
     const processed_date = new Date().toISOString();
+    const nextDocData = document_data !== undefined
+      ? (document_data ? JSON.stringify(document_data) : null)
+      : existing.document_data;
     
     db.prepare(`
       UPDATE document_requests 
       SET status = ?, document_data = ?, processed_by = ?, processed_date = ?
       WHERE id = ? AND school_id = ?
-    `).run(status, document_data ? JSON.stringify(document_data) : null, req.userId, processed_date, id, req.schoolId);
+    `).run(status, nextDocData, req.userId, processed_date, id, req.schoolId);
 
     // Notify requester
-    const reqInfo = db.prepare(`SELECT requester_id, document_type FROM document_requests WHERE id = ? AND school_id = ?`).get(id, req.schoolId) as any;
-    if (reqInfo) {
-      let statusMsg = status === 'completed' ? 'a été traitée et émise avec succès.' : (status === 'rejected' ? 'a été refusée.' : 'est actuellement en cours de traitement.');
-      createNotification(
-        reqInfo.requester_id,
-        "Demande de document administratif",
-        `Votre demande pour "${reqInfo.document_type.replace(/_/g, ' ')}" ${statusMsg}`,
-        status === 'completed' ? 'success' : (status === 'rejected' ? 'error' : 'info'),
-        '/documents-demandes',
-        req.schoolId
-      );
-    }
+    let statusMsg = status === 'completed' ? 'a été traitée et émise avec succès.' : (status === 'rejected' ? 'a été refusée.' : 'est actuellement en cours de traitement.');
+    createNotification(
+      existing.requester_id,
+      "Demande de document administratif",
+      `Votre demande pour "${existing.document_type.replace(/_/g, ' ')}" ${statusMsg}`,
+      status === 'completed' ? 'success' : (status === 'rejected' ? 'error' : 'info'),
+      '/documents-demandes',
+      req.schoolId
+    );
 
     res.json({ success: true });
   });
 
   app.delete("/api/document-requests/:id", authenticateToken, (req: any, res) => {
     const { id } = req.params;
-    const adminRoles = ['super_admin', 'admin', 'direction', 'secretariat', 'secretaire', 'censeur'];
+    const adminRoles = ['super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur', 'secretariat', 'secretaire', 'censeur'];
     
     const reqInfo = db.prepare(`SELECT requester_id, status FROM document_requests WHERE id = ? AND school_id = ?`).get(id, req.schoolId) as any;
     if (!reqInfo) {
@@ -24960,7 +25104,7 @@ function executeYearTransition(
     }
 
     // Requester can delete if pending, admins can delete anytime
-    if (reqInfo.requester_id !== req.userId && !adminRoles.includes(req.user.role)) {
+    if (reqInfo.requester_id !== req.userId && !adminRoles.includes(String(req.user.role || '').toLowerCase())) {
       return res.status(403).json({ error: "Accès refusé" });
     }
 
@@ -31212,17 +31356,30 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
   }
 
   // Get conversation contacts and groups (Teachers, Admins, Staff, Classes)
+  const ADMIN_MESSAGING_ROLES = [
+    'super_admin', 'admin', 'fonde', 'fondateur', 'direction', 'directeur',
+    'censeur', 'proviseur', 'directeur_etudes', 'surveillant',
+    'secretariat', 'secretaire', 'comptable'
+  ];
+  const ADMIN_MESSAGING_ROLES_SQL = ADMIN_MESSAGING_ROLES.map(r => `'${r}'`).join(', ');
+  const isAdminMessagingRole = (role: any) => ADMIN_MESSAGING_ROLES.includes(String(role || '').toLowerCase());
+
   app.get("/api/messagerie/contacts", authenticateToken, (req: any, res) => {
     try {
       const schoolId = req.schoolId || 1;
       const currentUserId = req.userId;
-      const userRole = req.user?.role || 'enseignant';
+      const userRole = String(req.user?.role || 'enseignant').toLowerCase();
       const isTeacher = userRole === 'enseignant';
+      const isParent = userRole === 'parent';
+      const isAdminMsg = isAdminMessagingRole(userRole);
 
       // 1. Staff & Admin & Teacher Users
-      // If teacher, strictly restrict contacts to administration and all teachers
-      const roleFilterClause = isTeacher
-        ? "AND u.role IN ('admin', 'super_admin', 'fonde', 'direction', 'censeur', 'surveillant', 'secretariat', 'comptable', 'enseignant')"
+      // Parent: strictly administration members only
+      // Teacher: administration and all teachers
+      const roleFilterClause = isParent
+        ? `AND LOWER(u.role) IN (${ADMIN_MESSAGING_ROLES_SQL})`
+        : isTeacher
+        ? `AND LOWER(u.role) IN (${ADMIN_MESSAGING_ROLES_SQL}, 'enseignant')`
         : "";
 
       const userTableCols = (db.prepare("PRAGMA table_info(utilisateurs)").all() as any[]).map((c: any) => c.name);
@@ -31253,18 +31410,34 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         type: 'user'
       }));
 
-      // 2. Classes for broadcast to parents (only available for administrative staff / non-teachers)
-      const classes = isTeacher ? [] : (db.prepare(`
-        SELECT c.id, c.nom, c.niveau, COUNT(e.id) as nombre_eleves
-        FROM classes c
-        LEFT JOIN eleves e ON c.id = e.classe_id AND e.school_id = ?
-        WHERE c.school_id = ?
-        GROUP BY c.id
-        ORDER BY c.nom ASC
-      `).all(schoolId, schoolId) as any[]);
+      // 2. Classes for channels:
+      // - Admin/staff: all classes
+      // - Parent: ONLY the class of their linked student (channels they belong to)
+      // - Teacher: none
+      let classes: any[] = [];
+      if (isParent) {
+        if (req.user?.eleve_id) {
+          classes = db.prepare(`
+            SELECT c.id, c.nom, c.niveau, 1 as nombre_eleves
+            FROM eleves el
+            JOIN classes c ON el.classe_id = c.id
+            WHERE el.id = ? AND el.school_id = ?
+            GROUP BY c.id
+          `).all(req.user.eleve_id, schoolId) as any[];
+        }
+      } else if (!isTeacher) {
+        classes = db.prepare(`
+          SELECT c.id, c.nom, c.niveau, COUNT(e.id) as nombre_eleves
+          FROM classes c
+          LEFT JOIN eleves e ON c.id = e.classe_id AND e.school_id = ?
+          WHERE c.school_id = ?
+          GROUP BY c.id
+          ORDER BY c.nom ASC
+        `).all(schoolId, schoolId) as any[];
+      }
 
-      // 3. Parents List with children names (only available for administrative staff / non-teachers)
-      const parents = isTeacher ? [] : (db.prepare(`
+      // 3. Parents List with children names (only available for administrative staff)
+      const parents = (isTeacher || isParent) ? [] : (db.prepare(`
         SELECT e.nom_parent as name, e.tel_parent as telephone, e.email_parent as email,
                GROUP_CONCAT(e.nom || ' ' || e.prenom, ', ') as enfants,
                c.nom as classe_nom, e.classe_id
@@ -31275,6 +31448,51 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         ORDER BY e.nom_parent ASC
       `).all(schoolId) as any[]);
 
+      // 4. Supervision threads (all parent <-> teacher conversations visible to administration)
+      let supervisionThreads: any[] = [];
+      if (isAdminMsg) {
+        const rawPairs = db.prepare(`
+          SELECT m.id, m.sender_id, m.recipient_id, m.content, m.created_at,
+                 u1.nom as sender_name, u1.role as sender_role, u1.eleve_id as sender_eleve_id,
+                 u2.nom as recipient_name, u2.role as recipient_role, u2.eleve_id as recipient_eleve_id
+          FROM messages_internes m
+          JOIN utilisateurs u1 ON m.sender_id = u1.id
+          JOIN utilisateurs u2 ON m.recipient_id = u2.id
+          WHERE m.school_id = ?
+            AND m.recipient_type = 'user'
+            AND (
+              (LOWER(u1.role) = 'parent' AND LOWER(u2.role) = 'enseignant')
+              OR (LOWER(u1.role) = 'enseignant' AND LOWER(u2.role) = 'parent')
+            )
+          ORDER BY m.created_at DESC
+        `).all(schoolId) as any[];
+
+        const threadMap = new Map<string, any>();
+        for (const row of rawPairs) {
+          const senderIsParent = String(row.sender_role || '').toLowerCase() === 'parent';
+          const parentId = senderIsParent ? row.sender_id : row.recipient_id;
+          const teacherId = senderIsParent ? row.recipient_id : row.sender_id;
+          const parentName = senderIsParent ? row.sender_name : row.recipient_name;
+          const teacherName = senderIsParent ? row.recipient_name : row.sender_name;
+          const key = `${parentId}:${teacherId}`;
+          if (!threadMap.has(key)) {
+            threadMap.set(key, {
+              pairKey: key,
+              parent_id: parentId,
+              teacher_id: teacherId,
+              parent_name: parentName,
+              teacher_name: teacherName,
+              last_message: row.content || '[Pièce jointe / Audio]',
+              last_date: row.created_at,
+              message_count: 1
+            });
+          } else {
+            threadMap.get(key).message_count += 1;
+          }
+        }
+        supervisionThreads = Array.from(threadMap.values());
+      }
+
       // Count unread messages for current user
       const unreadCount = (db.prepare(`
         SELECT COUNT(*) as count 
@@ -31284,20 +31502,21 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           AND l.id IS NULL
           AND (
             (m.recipient_type = 'user' AND m.recipient_id = ?)
-            OR (m.recipient_type = 'role' AND m.recipient_role = ?)
-            OR (m.recipient_type = 'all_teachers' AND ? IN ('enseignant', 'admin', 'direction'))
-            OR (m.recipient_type = 'all_parents' AND ? IN ('parent', 'admin', 'direction'))
-            OR (? IN ('admin', 'direction'))
+            OR (m.recipient_type = 'role' AND LOWER(m.recipient_role) = ?)
+            OR (m.recipient_type = 'all_teachers' AND ? IN ('enseignant', ${ADMIN_MESSAGING_ROLES_SQL}))
+            OR (m.recipient_type = 'all_parents' AND ? IN ('parent', ${ADMIN_MESSAGING_ROLES_SQL}))
+            OR (? IN (${ADMIN_MESSAGING_ROLES_SQL}))
           )
       `).get(
         currentUserId, schoolId, currentUserId,
-        currentUserId, req.user?.role, req.user?.role, req.user?.role, req.user?.role
+        currentUserId, userRole, userRole, userRole, userRole
       ) as any)?.count || 0;
 
       res.json({
         users: userContacts,
         classes,
         parents,
+        supervisionThreads,
         unreadCount
       });
     } catch (err: any) {
@@ -31311,14 +31530,68 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
     try {
       const schoolId = req.schoolId || 1;
       const currentUserId = req.userId;
-      const userRole = req.user?.role || 'enseignant';
-      const { contactId, recipientType, classeId, annee_id } = req.query;
+      const userRole = String(req.user?.role || 'enseignant').toLowerCase();
+      const isParent = userRole === 'parent';
+      const isAdminMsg = isAdminMessagingRole(userRole);
+      const { contactId, recipientType, classeId, annee_id, supervisionPair } = req.query;
 
-      let messages = [];
+      let messages: any[] = [];
 
-      if (contactId && contactId !== 'undefined') {
+      if (supervisionPair && typeof supervisionPair === 'string') {
+        if (!isAdminMsg) {
+          return res.status(403).json({ error: "Accès réservé aux membres de l'administration." });
+        }
+        const [pIdStr, tIdStr] = supervisionPair.split(':');
+        const pId = parseInt(pIdStr, 10);
+        const tId = parseInt(tIdStr, 10);
+        if (!pId || !tId) {
+          return res.status(400).json({ error: "Paire de conversation invalide." });
+        }
+        let query = `
+          SELECT m.*, 
+                 u_send.nom as sender_name, u_send.role as sender_role, u_send.email as sender_email,
+                 u_rec.nom as recipient_name, u_rec.role as recipient_role,
+                 c.nom as classe_nom,
+                 CASE WHEN l.id IS NOT NULL THEN 1 ELSE 0 END as is_read
+          FROM messages_internes m
+          JOIN utilisateurs u_send ON m.sender_id = u_send.id
+          LEFT JOIN utilisateurs u_rec ON m.recipient_id = u_rec.id
+          LEFT JOIN classes c ON m.classe_id = c.id
+          LEFT JOIN message_lectures l ON m.id = l.message_id AND l.user_id = ?
+          WHERE m.school_id = ?
+            AND (
+              (m.sender_id = ? AND m.recipient_id = ?)
+              OR (m.sender_id = ? AND m.recipient_id = ?)
+            )
+        `;
+        const params: any[] = [currentUserId, schoolId, pId, tId, tId, pId];
+        if (annee_id && annee_id !== 'all') {
+          query += " AND m.annee_id = ?";
+          params.push(annee_id);
+        }
+        query += " ORDER BY m.created_at ASC";
+        messages = db.prepare(query).all(...params);
+      } else if (contactId && contactId !== 'undefined') {
         // Direct 1-on-1 conversation
         const targetUserId = parseInt(contactId as string);
+        if (isParent) {
+          const target = db.prepare("SELECT id, role FROM utilisateurs WHERE id = ? AND school_id = ?").get(targetUserId, schoolId) as any;
+          if (!target) {
+            return res.status(404).json({ error: "Contact introuvable." });
+          }
+          const targetRole = String(target.role || '').toLowerCase();
+          if (!isAdminMessagingRole(targetRole)) {
+            const hasExisting = targetRole === 'enseignant' && db.prepare(`
+              SELECT 1 FROM messages_internes
+              WHERE school_id = ? AND (
+                (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+              ) LIMIT 1
+            `).get(schoolId, currentUserId, targetUserId, targetUserId, currentUserId);
+            if (!hasExisting) {
+              return res.status(403).json({ error: "Un compte parent ne peut communiquer qu'avec les membres de l'administration." });
+            }
+          }
+        }
         let query = `
           SELECT m.*, 
                  u_send.nom as sender_name, u_send.role as sender_role, u_send.email as sender_email,
@@ -31357,6 +31630,14 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           })();
         }
       } else if (recipientType === 'class_parents' && classeId) {
+        if (isParent) {
+          const studentRow = req.user?.eleve_id
+            ? db.prepare("SELECT classe_id FROM eleves WHERE id = ? AND school_id = ?").get(req.user.eleve_id, schoolId) as any
+            : null;
+          if (!studentRow?.classe_id || Number(studentRow.classe_id) !== Number(classeId)) {
+            return res.status(403).json({ error: "Vous n'avez pas accès à ce canal de classe." });
+          }
+        }
         // Messages sent to class parents
         messages = db.prepare(`
           SELECT m.*, 
@@ -31370,6 +31651,9 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           ORDER BY m.created_at ASC
         `).all(schoolId, classeId);
       } else if (recipientType) {
+        if (isParent && recipientType === 'all_teachers') {
+          return res.status(403).json({ error: "Vous n'avez pas accès au canal des enseignants." });
+        }
         // Group channel messages (all_teachers, role:direction, all_parents)
         messages = db.prepare(`
           SELECT m.*, 
@@ -31398,10 +31682,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
             AND (
               m.sender_id = ?
               OR (m.recipient_type = 'user' AND m.recipient_id = ?)
-              OR (m.recipient_type = 'role' AND m.recipient_role = ?)
-              OR (m.recipient_type = 'all_teachers' AND ? IN ('enseignant', 'admin', 'direction'))
-              OR (m.recipient_type = 'all_parents' AND ? IN ('parent', 'admin', 'direction'))
-              OR (? IN ('admin', 'direction'))
+              OR (m.recipient_type = 'role' AND LOWER(m.recipient_role) = ?)
+              OR (m.recipient_type = 'all_teachers' AND ? IN ('enseignant', ${ADMIN_MESSAGING_ROLES_SQL}))
+              OR (m.recipient_type = 'all_parents' AND ? IN ('parent', ${ADMIN_MESSAGING_ROLES_SQL}))
+              OR (? IN (${ADMIN_MESSAGING_ROLES_SQL}))
             )
         `;
         const params: any[] = [
@@ -31480,15 +31764,57 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         return res.status(400).json({ error: "Le contenu du message ne peut pas être vide." });
       }
 
-      const senderRole = req.user?.role || 'enseignant';
+      const senderRole = String(req.user?.role || 'enseignant').toLowerCase();
       if (senderRole === 'enseignant') {
         if (recipient_type === 'all_parents' || recipient_type === 'class_parents') {
           return res.status(403).json({ error: "L'accès à la messagerie pour les enseignants est réservé aux échanges avec l'administration et tous les enseignants." });
         }
         if (recipient_type === 'user' && recipient_id) {
           const target = db.prepare("SELECT role FROM utilisateurs WHERE id = ? AND school_id = ?").get(recipient_id, schoolId) as any;
-          if (target && !['admin', 'super_admin', 'fonde', 'direction', 'censeur', 'surveillant', 'secretariat', 'comptable', 'enseignant'].includes(target.role)) {
-            return res.status(403).json({ error: "Vous pouvez uniquement échanger avec l'administration et les enseignants." });
+          const targetRole = String(target?.role || '').toLowerCase();
+          if (target && !isAdminMessagingRole(targetRole) && targetRole !== 'enseignant') {
+            // Allow teacher to reply if parent already initiated or stay visible to admin
+            const hasExisting = targetRole === 'parent' && db.prepare(`
+              SELECT 1 FROM messages_internes
+              WHERE school_id = ? AND (
+                (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+              ) LIMIT 1
+            `).get(schoolId, senderId, recipient_id, recipient_id, senderId);
+            if (!hasExisting) {
+              return res.status(403).json({ error: "Vous pouvez uniquement échanger avec l'administration et les enseignants." });
+            }
+          }
+        }
+      }
+
+      if (senderRole === 'parent') {
+        if (recipient_type === 'all_teachers') {
+          return res.status(403).json({ error: "Un compte parent ne peut communiquer qu'avec les membres de l'administration et ses canaux autorisés." });
+        }
+        if (recipient_type === 'class_parents') {
+          const studentRow = req.user?.eleve_id
+            ? db.prepare("SELECT classe_id FROM eleves WHERE id = ? AND school_id = ?").get(req.user.eleve_id, schoolId) as any
+            : null;
+          if (!studentRow?.classe_id || Number(studentRow.classe_id) !== Number(classe_id)) {
+            return res.status(403).json({ error: "Vous ne pouvez écrire que dans le canal de la classe de votre enfant." });
+          }
+        }
+        if (recipient_type === 'user' && recipient_id) {
+          const target = db.prepare("SELECT role FROM utilisateurs WHERE id = ? AND school_id = ?").get(recipient_id, schoolId) as any;
+          if (!target) {
+            return res.status(404).json({ error: "Destinataire introuvable." });
+          }
+          const targetRole = String(target.role || '').toLowerCase();
+          if (!isAdminMessagingRole(targetRole)) {
+            const hasExisting = targetRole === 'enseignant' && db.prepare(`
+              SELECT 1 FROM messages_internes
+              WHERE school_id = ? AND (
+                (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+              ) LIMIT 1
+            `).get(schoolId, senderId, recipient_id, recipient_id, senderId);
+            if (!hasExisting) {
+              return res.status(403).json({ error: "Un compte parent ne peut communiquer qu'avec les membres de l'administration." });
+            }
           }
         }
       }
@@ -31534,7 +31860,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       const notifyRolesUnique = (rolesToNotify: string[], title: string) => {
         if (!rolesToNotify || rolesToNotify.length === 0) return;
         const placeholders = rolesToNotify.map(() => '?').join(',');
-        const targets = db.prepare(`SELECT id FROM utilisateurs WHERE role IN (${placeholders}) AND school_id = ?`).all(...rolesToNotify, schoolId) as any[];
+        const targets = db.prepare(`SELECT id FROM utilisateurs WHERE LOWER(role) IN (${placeholders}) AND school_id = ?`).all(...rolesToNotify.map(r => r.toLowerCase()), schoolId) as any[];
         for (const t of targets) {
           const tid = Number(t.id);
           if (tid && !notifiedUserIds.has(tid)) {
@@ -31548,7 +31874,7 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
       if (recipient_type === 'user' && recipient_id) {
         const rid = Number(recipient_id);
         const targetUser = db.prepare("SELECT id, role FROM utilisateurs WHERE id = ? AND school_id = ?").get(rid, schoolId) as any;
-        targetUserRole = String(targetUser?.role || '');
+        targetUserRole = String(targetUser?.role || '').toLowerCase();
         if (rid && !notifiedUserIds.has(rid)) {
           createNotification(rid, notifTitle, notifSnippet, 'info', '/messagerie', schoolId);
           notifiedUserIds.add(rid);
@@ -31561,14 +31887,21 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
         notifyRolesUnique(['parent'], notifTitle);
       }
 
-      // 2b. Automatic notification for Admin/Direction if from Teacher/Parent (only if not already addressed to staff/admin, and deduplicated per user)
-      const staffMgmtRoles = ['admin', 'direction', 'secretariat', 'fonde', 'censeur', 'proviseur', 'directeur_etudes', 'surveillant', 'comptable'];
-      const alreadyAddressedToStaff =
-        (recipient_type === 'user' && staffMgmtRoles.includes(targetUserRole)) ||
-        (recipient_type === 'role' && staffMgmtRoles.includes(String(recipient_role || '')));
+      // 2b. Automatic visibility & notification for ALL administration members on any parent <-> teacher conversation
+      const isParentTeacherConversation =
+        recipient_type === 'user' && (
+          (senderRole === 'parent' && targetUserRole === 'enseignant') ||
+          (senderRole === 'enseignant' && targetUserRole === 'parent')
+        );
 
-      if (['enseignant', 'parent'].includes(senderRole) && !alreadyAddressedToStaff) {
-        notifyRolesUnique(['admin', 'direction', 'secretariat'], `Message de ${senderRole}: ${senderName}`);
+      const alreadyAddressedToStaff =
+        (recipient_type === 'user' && isAdminMessagingRole(targetUserRole)) ||
+        (recipient_type === 'role' && isAdminMessagingRole(String(recipient_role || '')));
+
+      if (isParentTeacherConversation) {
+        notifyRolesUnique(ADMIN_MESSAGING_ROLES, `Supervision Parent ↔ Enseignant : ${senderName}`);
+      } else if (['enseignant', 'parent'].includes(senderRole) && !alreadyAddressedToStaff) {
+        notifyRolesUnique(ADMIN_MESSAGING_ROLES, `Message de ${senderRole}: ${senderName}`);
       }
       saveLocalCheckpointSync();
       scheduleCheckpoint();

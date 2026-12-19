@@ -403,6 +403,7 @@ export default function Layout() {
   const itemsParent = [
     { group: 'Tableau de Bord', icon: HomeIcon, label: 'Accueil Espace Parent', path: '/accueil' },
     { group: 'Pédagogie', icon: User, label: 'Dossier Mon Enfant', path: '/mon-enfant' },
+    { group: 'Pédagogie', icon: ClipboardList, label: 'Notes & Bulletin', path: '/notes-eleve' },
     { group: 'Pédagogie', icon: Calendar, label: 'Emploi du temps', path: '/emploi-du-temps' },
     { group: 'Communication', icon: MessageSquare, label: 'Messagerie & SMS', path: '/messagerie' },
     { group: 'Communication', icon: BellRing, label: 'Alertes', path: '/alertes' },

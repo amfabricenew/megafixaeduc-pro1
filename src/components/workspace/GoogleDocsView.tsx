@@ -157,6 +157,7 @@ export const GoogleDocsView: React.FC = () => {
   const [docs, setDocs] = useState<GoogleDriveDocFile[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastCreatedDoc, setLastCreatedDoc] = useState<{ title: string; webViewLink: string } | null>(null);
 
   // New Doc Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -222,10 +223,10 @@ export const GoogleDocsView: React.FC = () => {
           const created = await createGoogleDocWithTemplate(docTitle, docBody);
           toast.success('Document Google Docs créé avec succès !');
           setIsModalOpen(false);
-          fetchDocs();
           if (created.webViewLink) {
-            window.open(created.webViewLink, '_blank');
+            setLastCreatedDoc({ title: created.title, webViewLink: created.webViewLink });
           }
+          fetchDocs();
         } catch (err: any) {
           toast.error(err.message || 'Erreur lors de la création');
         } finally {
@@ -280,11 +281,50 @@ export const GoogleDocsView: React.FC = () => {
         </div>
       </div>
 
+      {/* Last created doc banner */}
+      {lastCreatedDoc && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle size={16} className="shrink-0 text-emerald-600" />
+            <span>
+              Document créé : <strong>{lastCreatedDoc.title}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={lastCreatedDoc.webViewLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5"
+            >
+              <ExternalLink size={13} />
+              <span>Ouvrir dans Google Docs</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setLastCreatedDoc(null)}
+              className="px-2 py-1 text-emerald-700 hover:bg-emerald-100 rounded-lg"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Error state */}
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-          <AlertCircle size={16} />
-          <span>{error}</span>
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchDocs}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-semibold hover:bg-rose-100 shrink-0"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 

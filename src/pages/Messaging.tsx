@@ -262,14 +262,16 @@ export default function Messaging() {
     users: any[];
     classes: any[];
     parents: any[];
+    supervisionThreads: any[];
     unreadCount: number;
-  }>({ users: [], classes: [], parents: [], unreadCount: 0 });
+  }>({ users: [], classes: [], parents: [], supervisionThreads: [], unreadCount: 0 });
   const [loadingContacts, setLoadingContacts] = React.useState(true);
 
   // Selected chat target
   const [selectedTarget, setSelectedTarget] = React.useState<{
-    type: 'user' | 'all_teachers' | 'all_parents' | 'class_parents' | 'role_direction';
+    type: 'user' | 'all_teachers' | 'all_parents' | 'class_parents' | 'role_direction' | 'supervision';
     id?: number;
+    pairKey?: string;
     name: string;
     role?: string;
     classe_id?: number;
@@ -369,6 +371,7 @@ export default function Messaging() {
           users: Array.isArray(data?.users) ? data.users : [],
           classes: Array.isArray(data?.classes) ? data.classes : [],
           parents: Array.isArray(data?.parents) ? data.parents : [],
+          supervisionThreads: Array.isArray(data?.supervisionThreads) ? data.supervisionThreads : [],
           unreadCount: typeof data?.unreadCount === 'number' ? data.unreadCount : 0
         };
         setContacts(safeData);
@@ -397,7 +400,9 @@ export default function Messaging() {
     try {
       if (!silent) setLoadingMessages(true);
       let query = '';
-      if (target.type === 'user' && target.id) {
+      if (target.type === 'supervision' && target.pairKey) {
+        query = `?supervisionPair=${encodeURIComponent(target.pairKey)}`;
+      } else if (target.type === 'user' && target.id) {
         query = `?contactId=${target.id}`;
       } else if (target.type === 'class_parents' && target.classe_id) {
         query = `?recipientType=class_parents&classeId=${target.classe_id}`;
@@ -505,7 +510,7 @@ export default function Messaging() {
   // Send message handler
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!messageContent.trim() || !selectedTarget) return;
+    if (!messageContent.trim() || !selectedTarget || selectedTarget.type === 'supervision') return;
 
     try {
       setSendingMessage(true);
@@ -1301,16 +1306,24 @@ export default function Messaging() {
   };
 
   // Filtered contacts list
-  const isTeacher = user?.role === 'enseignant';
-  const isUserAdmin = user?.role === 'admin' || user?.role === 'direction' || user?.role === 'super_admin' || user?.role === 'fonde';
+  const normalizedRole = String(user?.role || '').toLowerCase();
+  const isTeacher = normalizedRole === 'enseignant';
+  const isParent = normalizedRole === 'parent';
+  const adminRoleList = [
+    'admin', 'direction', 'directeur', 'super_admin', 'fonde', 'fondateur',
+    'censeur', 'proviseur', 'directeur_etudes', 'surveillant',
+    'secretariat', 'secretaire', 'comptable'
+  ];
+  const isUserAdmin = adminRoleList.includes(normalizedRole);
+  const isSeniorAdmin = ['admin', 'direction', 'directeur', 'super_admin', 'fonde', 'fondateur'].includes(normalizedRole);
 
   const filteredUsers = contacts.users.filter(u => {
     const matchSearch = u.name.toLowerCase().includes(contactSearch.toLowerCase()) ||
                         u.email.toLowerCase().includes(contactSearch.toLowerCase()) ||
                         (u.telephone && u.telephone.includes(contactSearch));
     if (!matchSearch) return false;
-    if (contactFilter === 'teachers') return u.role === 'enseignant';
-    if (contactFilter === 'admin') return ['admin', 'super_admin', 'fonde', 'direction', 'censeur', 'surveillant', 'secretariat', 'comptable'].includes(u.role);
+    if (contactFilter === 'teachers') return String(u.role || '').toLowerCase() === 'enseignant';
+    if (contactFilter === 'admin') return adminRoleList.includes(String(u.role || '').toLowerCase());
     return true;
   });
 
@@ -1324,21 +1337,23 @@ export default function Messaging() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-              {isTeacher ? "Messagerie des Enseignants" : "Messagerie & Diffusion SMS"}
+              {isParent ? "Messagerie Parent" : isTeacher ? "Messagerie des Enseignants" : "Messagerie & Diffusion SMS"}
               <span className="text-xs bg-emerald-100 text-emerald-800 font-semibold px-2.5 py-0.5 rounded-full">
-                {isTeacher ? "Administration & Enseignants" : "Multi-Canaux"}
+                {isParent ? "Administration & Canaux autorisés" : isTeacher ? "Administration & Enseignants" : "Multi-Canaux"}
               </span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              {isTeacher 
+              {isParent
+                ? "Échangez directement avec les membres de l'administration et dans les canaux auxquels vous êtes rattaché."
+                : isTeacher 
                 ? "Canal d'échanges sécurisé réservé à la communication avec l'administration et l'ensemble des enseignants."
                 : "Communication instantanée entre enseignants, administration, et notifications SMS aux parents."}
             </p>
           </div>
         </div>
 
-        {/* Tab Navigation Controls (Full tabs for staff/admin, Conversations tab for teachers) */}
-        {!isTeacher ? (
+        {/* Tab Navigation Controls (Full tabs for staff/admin, restricted banner for teachers/parents) */}
+        {!isTeacher && !isParent ? (
           <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 overflow-x-auto max-w-full">
             <button
               id="tab-conversations-btn"
@@ -1382,7 +1397,7 @@ export default function Messaging() {
               <span>Historique SMS</span>
             </button>
 
-            {isUserAdmin && (
+            {isSeniorAdmin && (
               <button
                 id="tab-automations-btn"
                 onClick={() => setActiveTab('automations')}
@@ -1397,7 +1412,7 @@ export default function Messaging() {
               </button>
             )}
 
-            {isUserAdmin && (
+            {isSeniorAdmin && (
               <button
                 id="tab-sms-settings-btn"
                 onClick={() => setActiveTab('sms_settings')}
@@ -1428,7 +1443,9 @@ export default function Messaging() {
         ) : (
           <div className="flex items-center gap-2 bg-emerald-50 text-emerald-800 text-xs px-3.5 py-2 rounded-xl border border-emerald-200">
             <Shield className="w-4 h-4 text-emerald-600" />
-            <span className="font-semibold">Accès réservé : Administration & Enseignants</span>
+            <span className="font-semibold">
+              {isParent ? "Accès réservé : Administration & Canaux" : "Accès réservé : Administration & Enseignants"}
+            </span>
           </div>
         )}
       </div>
@@ -1476,14 +1493,16 @@ export default function Messaging() {
                 >
                   Tous
                 </button>
-                <button
-                  onClick={() => setContactFilter('teachers')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap ${
-                    contactFilter === 'teachers' ? 'bg-emerald-600 text-white' : 'bg-slate-100 hover:bg-slate-200'
-                  }`}
-                >
-                  Enseignants
-                </button>
+                {!isParent && (
+                  <button
+                    onClick={() => setContactFilter('teachers')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap ${
+                      contactFilter === 'teachers' ? 'bg-emerald-600 text-white' : 'bg-slate-100 hover:bg-slate-200'
+                    }`}
+                  >
+                    Enseignants
+                  </button>
+                )}
                 <button
                   onClick={() => setContactFilter('admin')}
                   className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap ${
@@ -1492,7 +1511,7 @@ export default function Messaging() {
                 >
                   Administration
                 </button>
-                {!isTeacher && (
+                {!isTeacher && !isParent && (
                   <button
                     onClick={() => setContactFilter('classes')}
                     className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap ${
@@ -1513,23 +1532,25 @@ export default function Messaging() {
                   Canaux Institutionnels
                 </div>
 
-                {/* All Teachers Broadcast */}
-                <button
-                  onClick={() => setSelectedTarget({ type: 'all_teachers', name: 'Tous les Enseignants (Général)' })}
-                  className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-all ${
-                    selectedTarget?.type === 'all_teachers'
-                      ? 'bg-emerald-50 text-emerald-900 font-semibold border border-emerald-200'
-                      : 'hover:bg-slate-100/70 text-slate-700'
-                  }`}
-                >
-                  <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
-                    <GraduationCap className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs font-semibold truncate">Canal Tous Enseignants</div>
-                    <div className="text-[10px] text-slate-500 truncate">Diffusion générale au corps professoral</div>
-                  </div>
-                </button>
+                {/* All Teachers Broadcast (hidden for parents) */}
+                {!isParent && (
+                  <button
+                    onClick={() => setSelectedTarget({ type: 'all_teachers', name: 'Tous les Enseignants (Général)' })}
+                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-all ${
+                      selectedTarget?.type === 'all_teachers'
+                        ? 'bg-emerald-50 text-emerald-900 font-semibold border border-emerald-200'
+                        : 'hover:bg-slate-100/70 text-slate-700'
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                      <GraduationCap className="w-4 h-4" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-semibold truncate">Canal Tous Enseignants</div>
+                      <div className="text-[10px] text-slate-500 truncate">Diffusion générale au corps professoral</div>
+                    </div>
+                  </button>
+                )}
 
                 {/* Administration Channel */}
                 <button
@@ -1544,13 +1565,13 @@ export default function Messaging() {
                     <Shield className="w-4 h-4" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-semibold truncate">Direction & Censeurs</div>
+                    <div className="text-xs font-semibold truncate">Direction & Administration</div>
                     <div className="text-[10px] text-slate-500 truncate">Équipe administrative & pédagogique</div>
                   </div>
                 </button>
 
-                {/* All Parents Channel */}
-                {isUserAdmin && (
+                {/* All Parents Channel (visible to admins and parents) */}
+                {(isUserAdmin || isParent) && (
                   <button
                     onClick={() => setSelectedTarget({ type: 'all_parents', name: 'Tous les Parents d\'élèves' })}
                     className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-all ${
@@ -1564,14 +1585,73 @@ export default function Messaging() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="text-xs font-semibold truncate">Tous les Parents d'élèves</div>
-                      <div className="text-[10px] text-slate-500 truncate">Diffusion aux familles de l'école</div>
+                      <div className="text-[10px] text-slate-500 truncate">Canal des familles de l'école</div>
                     </div>
                   </button>
                 )}
+
+                {/* Parent's authorized class channel(s) directly visible */}
+                {isParent && contacts.classes.map(c => (
+                  <button
+                    key={`parent-class-${c.id}`}
+                    onClick={() => setSelectedTarget({
+                      type: 'class_parents',
+                      classe_id: c.id,
+                      name: `Parents: Classe ${c.nom}`
+                    })}
+                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-all ${
+                      selectedTarget?.type === 'class_parents' && selectedTarget.classe_id === c.id
+                        ? 'bg-emerald-50 text-emerald-900 font-semibold border border-emerald-200'
+                        : 'hover:bg-slate-100/70 text-slate-700'
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 text-xs font-bold">
+                      {c.nom.substring(0, 3)}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-semibold truncate">Canal Classe {c.nom}</div>
+                      <div className="text-[10px] text-slate-500 truncate">Canal parents de la classe</div>
+                    </div>
+                  </button>
+                ))}
               </div>
 
+              {/* Admin Supervision: Parent <-> Teacher Conversations */}
+              {isUserAdmin && Array.isArray(contacts.supervisionThreads) && contacts.supervisionThreads.length > 0 && (
+                <div className="p-2 space-y-1">
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1.5">
+                    <Shield className="w-3 h-3" />
+                    <span>Supervision Parent ↔ Enseignant ({contacts.supervisionThreads.length})</span>
+                  </div>
+                  {contacts.supervisionThreads.map(th => (
+                    <button
+                      key={`sup-${th.pairKey}`}
+                      onClick={() => setSelectedTarget({
+                        type: 'supervision',
+                        pairKey: th.pairKey,
+                        name: `${th.parent_name} ↔ ${th.teacher_name}`,
+                        role: 'Supervision Admin'
+                      })}
+                      className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-all ${
+                        selectedTarget?.type === 'supervision' && selectedTarget.pairKey === th.pairKey
+                          ? 'bg-amber-50 text-amber-950 font-semibold border border-amber-300'
+                          : 'hover:bg-amber-50/50 text-slate-700'
+                      }`}
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 text-[10px] font-bold">
+                        SUP
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold truncate">{th.parent_name} ↔ {th.teacher_name}</div>
+                        <div className="text-[10px] text-slate-500 truncate">{th.last_message}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Class Parent Channels */}
-              {contactFilter === 'classes' && (
+              {!isParent && contactFilter === 'classes' && (
                 <div className="p-2 space-y-1">
                   <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Parents par Classe
@@ -2066,6 +2146,14 @@ export default function Messaging() {
             </div>
 
             {/* Message Composer */}
+            {selectedTarget?.type === 'supervision' ? (
+              <div className="p-4 border-t border-amber-200 bg-amber-50/70 text-center">
+                <p className="text-xs font-semibold text-amber-800 flex items-center justify-center gap-2">
+                  <Shield className="w-4 h-4" />
+                  Mode supervision administrative : lecture seule de la conversation Parent ↔ Enseignant.
+                </p>
+              </div>
+            ) : (
             <form onSubmit={handleSendMessage} className="p-4 border-t border-slate-200 bg-white space-y-3">
               {/* Optional Subject */}
               <input
@@ -2284,6 +2372,7 @@ export default function Messaging() {
                 </div>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}
