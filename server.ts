@@ -9385,6 +9385,24 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
   });
 
+  // Public (non-secret) configuration for client-side Google Workspace authentication
+  app.get("/api/workspace/auth-config", (_req, res) => {
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
+    const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+    const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl));
+    const projectId = (firebaseConfig as any)?.projectId || "";
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      supabaseConfigured,
+      supabaseUrl: supabaseConfigured ? supabaseUrl : null,
+      supabaseAnonKey: supabaseConfigured ? supabaseAnonKey : null,
+      activeProvider: supabaseConfigured ? "supabase" : "firebase",
+      firebaseAuthSettingsUrl: projectId
+        ? `https://console.firebase.google.com/project/${projectId}/authentication/settings`
+        : null,
+    });
+  });
+
   app.get("/api/app-version", (req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
@@ -17635,7 +17653,9 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
           c.tranche1_montant,
           c.tranche1_date_limite,
           c.tranche2_montant,
+          c.tranche2_date_limite,
           c.tranche3_montant,
+          c.tranche3_date_limite,
           c.devise,
           si.nom as school_name, 
           si.logo as school_logo
@@ -17707,12 +17727,11 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
 
       for (const ex of examResults) {
         const exNotes = db.prepare(`
-          SELECT en.note, m.nom as matiere_nom, COALESCE(ee.coefficient, 1) as coefficient
+          SELECT en.note, m.nom as matiere_nom, COALESCE(m.coefficient, 1) as coefficient
           FROM examen_notes en
-          LEFT JOIN examen_epreuves ee ON en.epreuve_id = ee.id
           JOIN matieres m ON en.matiere_id = m.id
-          WHERE en.candidat_id = ? AND en.session_id = ?
-        `).all(ex.candidat_id, ex.session_id) as any[];
+          WHERE en.eleve_id = ? AND en.session_id = ?
+        `).all(eleveId, ex.session_id) as any[];
 
         let totalPts = 0;
         let totalCoeff = 0;
@@ -18549,6 +18568,139 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
     if (!activeYearId) return res.status(404).json({ error: "Aucune année scolaire active trouvée" });
     const year = db.prepare("SELECT * FROM annees_scolaires WHERE id = ?").get(activeYearId) as any;
     res.json(year);
+  });
+
+  // Planification de l'année scolaire (activites_scolaires CRUD)
+  app.get("/api/annees/:id/activites", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || 1;
+      const yearId = Number(req.params.id);
+      if (!Number.isFinite(yearId) || yearId <= 0) {
+        return res.status(400).json({ error: "ID d'année scolaire invalide" });
+      }
+      const rows = db.prepare(`
+        SELECT * FROM activites_scolaires
+        WHERE annee_id = ? AND (school_id = ? OR school_id IS NULL)
+        ORDER BY trimestre ASC, date_debut ASC, id ASC
+      `).all(yearId, schoolId);
+      res.json(Array.isArray(rows) ? rows : []);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/activites", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || 1;
+      const { annee_id, trimestre, type, titre, description, date_debut, date_fin, heure, salle_id } = req.body || {};
+      const yearId = Number(annee_id) || getActiveYearId(schoolId);
+      const trim = Number(trimestre);
+      const safeTitre = String(titre || '').trim();
+      const safeType = String(type || 'reunion').trim();
+
+      if (!yearId) {
+        return res.status(400).json({ error: "L'année scolaire est requise" });
+      }
+      if (!safeTitre) {
+        return res.status(400).json({ error: "Le titre de l'activité est requis" });
+      }
+      if (![1, 2, 3].includes(trim)) {
+        return res.status(400).json({ error: "Le trimestre doit être 1, 2 ou 3" });
+      }
+
+      const yearExists = db.prepare("SELECT id FROM annees_scolaires WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(yearId, schoolId);
+      if (!yearExists) {
+        return res.status(404).json({ error: "Année scolaire introuvable" });
+      }
+
+      const info = db.prepare(`
+        INSERT INTO activites_scolaires (annee_id, trimestre, type, titre, description, date_debut, date_fin, heure, salle_id, school_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        yearId,
+        trim,
+        safeType,
+        safeTitre,
+        description ? String(description).trim() : '',
+        date_debut || null,
+        date_fin || null,
+        heure || null,
+        salle_id ? Number(salle_id) : null,
+        schoolId
+      );
+
+      const created = db.prepare("SELECT * FROM activites_scolaires WHERE id = ?").get(info.lastInsertRowid);
+      res.status(201).json(created);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put("/api/activites/:id", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || 1;
+      const activityId = Number(req.params.id);
+      if (!Number.isFinite(activityId) || activityId <= 0) {
+        return res.status(400).json({ error: "ID d'activité invalide" });
+      }
+
+      const existing = db.prepare("SELECT * FROM activites_scolaires WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(activityId, schoolId) as any;
+      if (!existing) {
+        return res.status(404).json({ error: "Activité introuvable" });
+      }
+
+      const { trimestre, type, titre, description, date_debut, date_fin, heure, salle_id } = req.body || {};
+      const nextTrim = trimestre !== undefined ? Number(trimestre) : Number(existing.trimestre);
+      if (![1, 2, 3].includes(nextTrim)) {
+        return res.status(400).json({ error: "Le trimestre doit être 1, 2 ou 3" });
+      }
+      const nextTitre = titre !== undefined ? String(titre).trim() : existing.titre;
+      if (!nextTitre) {
+        return res.status(400).json({ error: "Le titre de l'activité est requis" });
+      }
+
+      db.prepare(`
+        UPDATE activites_scolaires
+        SET trimestre = ?, type = ?, titre = ?, description = ?, date_debut = ?, date_fin = ?, heure = ?, salle_id = ?
+        WHERE id = ? AND (school_id = ? OR school_id IS NULL)
+      `).run(
+        nextTrim,
+        type !== undefined ? String(type).trim() : existing.type,
+        nextTitre,
+        description !== undefined ? String(description).trim() : existing.description,
+        date_debut !== undefined ? (date_debut || null) : existing.date_debut,
+        date_fin !== undefined ? (date_fin || null) : existing.date_fin,
+        heure !== undefined ? (heure || null) : existing.heure,
+        salle_id !== undefined ? (salle_id ? Number(salle_id) : null) : existing.salle_id,
+        activityId,
+        schoolId
+      );
+
+      const updated = db.prepare("SELECT * FROM activites_scolaires WHERE id = ?").get(activityId);
+      res.json(updated);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/activites/:id", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || 1;
+      const activityId = Number(req.params.id);
+      if (!Number.isFinite(activityId) || activityId <= 0) {
+        return res.status(400).json({ error: "ID d'activité invalide" });
+      }
+
+      const existing = db.prepare("SELECT id FROM activites_scolaires WHERE id = ? AND (school_id = ? OR school_id IS NULL)").get(activityId, schoolId);
+      if (!existing) {
+        return res.status(404).json({ error: "Activité introuvable" });
+      }
+
+      db.prepare("DELETE FROM activites_scolaires WHERE id = ? AND (school_id = ? OR school_id IS NULL)").run(activityId, schoolId);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
   });
 
   // Create new year

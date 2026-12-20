@@ -7,6 +7,16 @@ import {
   User
 } from 'firebase/auth';
 import { auth } from './firebase';
+import {
+  loadWorkspaceAuthConfig,
+  getCachedWorkspaceAuthConfig,
+  consumeSupabaseOAuthCallback,
+  signInWithSupabaseGoogle,
+  signOutSupabaseWorkspace,
+  type WorkspaceUser,
+} from './supabase-auth';
+
+export type { WorkspaceUser };
 
 export const WORKSPACE_SCOPES = [
   'https://mail.google.com/',
@@ -29,9 +39,31 @@ provider.setCustomParameters({
 });
 WORKSPACE_SCOPES.forEach(scope => provider.addScope(scope));
 
-// In-memory token caching (MANDATORY per Workspace Integration Skill)
+// In-memory token & user caching (MANDATORY per Workspace Integration Skill)
 let cachedAccessToken: string | null = null;
+let cachedWorkspaceUser: WorkspaceUser | null = null;
 let isSigningIn = false;
+
+export const isUnauthorizedDomainError = (err: any): boolean => {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || err || '');
+  return code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain') || msg.includes('unauthorized-domain');
+};
+
+export const getWorkspaceFirebaseSettingsUrl = (): string => {
+  return (
+    getCachedWorkspaceAuthConfig()?.firebaseAuthSettingsUrl ||
+    'https://console.firebase.google.com/project/chrome-pride-dh7sp/authentication/settings'
+  );
+};
+
+export const toWorkspaceUser = (user: User): WorkspaceUser => ({
+  uid: user.uid,
+  email: user.email,
+  displayName: user.displayName,
+  photoURL: user.photoURL,
+  provider: 'firebase',
+});
 
 export class WorkspaceApiError extends Error {
   status: number;
@@ -53,6 +85,7 @@ export const onWorkspaceAuthExpired = (listener: () => void): (() => void) => {
 
 export const notifyWorkspaceAuthExpired = () => {
   cachedAccessToken = null;
+  cachedWorkspaceUser = null;
   authExpiredListeners.forEach((cb) => {
     try {
       cb();
@@ -101,47 +134,100 @@ export const handleGoogleApiError = async (res: Response, context: string): Prom
 
 // Initialize auth state listener. Call this on app load.
 export const initWorkspaceAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthSuccess?: (user: WorkspaceUser, token: string) => void,
+  onAuthFailure?: (notice?: string) => void
 ) => {
-  // Check for redirect result if returning from a redirect auth flow
-  getRedirectResult(auth)
-    .then((result) => {
-      if (result) {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        if (credential?.accessToken) {
-          cachedAccessToken = credential.accessToken;
-          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken);
-        }
-      }
-    })
-    .catch((err) => {
-      if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-blocked') {
-        console.warn('[Google Workspace] Redirect auth check notice:', err?.message || err);
-      }
-    });
+  let cancelled = false;
+  let firebaseUnsub: (() => void) | null = null;
 
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
+  (async () => {
+    const config = await loadWorkspaceAuthConfig();
+    if (cancelled) return;
+
+    if (config.activeProvider === 'supabase') {
+      try {
+        const callbackRes = await consumeSupabaseOAuthCallback(config);
+        if (cancelled) return;
+        if (callbackRes) {
+          cachedAccessToken = callbackRes.accessToken;
+          cachedWorkspaceUser = callbackRes.user;
+          if (onAuthSuccess) onAuthSuccess(callbackRes.user, callbackRes.accessToken);
+          return;
+        }
+      } catch (err: any) {
+        if (cancelled) return;
         cachedAccessToken = null;
+        cachedWorkspaceUser = null;
+        if (onAuthFailure) onAuthFailure(err?.message || 'Erreur lors de la connexion Google via Supabase.');
+        return;
+      }
+
+      if (cachedAccessToken && cachedWorkspaceUser) {
+        if (onAuthSuccess) onAuthSuccess(cachedWorkspaceUser, cachedAccessToken);
+      } else {
         if (onAuthFailure) onAuthFailure();
       }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
+      return;
     }
-  });
+
+    // Default: Firebase Auth (AI Studio native OAuth flow)
+    getRedirectResult(auth)
+      .then((result) => {
+        if (cancelled) return;
+        if (result) {
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (credential?.accessToken) {
+            cachedAccessToken = credential.accessToken;
+            cachedWorkspaceUser = toWorkspaceUser(result.user);
+            if (onAuthSuccess) onAuthSuccess(cachedWorkspaceUser, cachedAccessToken);
+          }
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err?.code !== 'auth/popup-closed-by-user' && err?.code !== 'auth/popup-blocked') {
+          console.warn('[Google Workspace] Redirect auth check notice:', err?.message || err);
+        }
+      });
+
+    firebaseUnsub = onAuthStateChanged(auth, async (user: User | null) => {
+      if (cancelled) return;
+      if (user) {
+        if (cachedAccessToken) {
+          cachedWorkspaceUser = toWorkspaceUser(user);
+          if (onAuthSuccess) onAuthSuccess(cachedWorkspaceUser, cachedAccessToken);
+        } else if (!isSigningIn) {
+          cachedAccessToken = null;
+          cachedWorkspaceUser = null;
+          if (onAuthFailure) onAuthFailure();
+        }
+      } else {
+        cachedAccessToken = null;
+        cachedWorkspaceUser = null;
+        if (onAuthFailure) onAuthFailure();
+      }
+    });
+  })();
+
+  return () => {
+    cancelled = true;
+    if (firebaseUnsub) firebaseUnsub();
+  };
 };
 
-export const connectWorkspace = async (preferRedirect = false): Promise<{ user: User; accessToken: string }> => {
+export const connectWorkspace = async (preferRedirect = false): Promise<{ user: WorkspaceUser; accessToken: string }> => {
   try {
     isSigningIn = true;
+    const config = await loadWorkspaceAuthConfig();
+
+    if (config.activeProvider === 'supabase') {
+      await signInWithSupabaseGoogle(WORKSPACE_SCOPES);
+      return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});
+    }
+
     if (preferRedirect === true) {
       await signInWithRedirect(auth, provider);
-      return new Promise<{ user: User; accessToken: string }>(() => {});
+      return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});
     }
 
     const result = await signInWithPopup(auth, provider);
@@ -150,13 +236,14 @@ export const connectWorkspace = async (preferRedirect = false): Promise<{ user: 
       throw new Error("Impossible d'obtenir le jeton d'accès Google Workspace.");
     }
     cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    cachedWorkspaceUser = toWorkspaceUser(result.user);
+    return { user: cachedWorkspaceUser, accessToken: cachedAccessToken };
   } catch (error: any) {
     if (error?.code === 'auth/popup-closed-by-user' || error?.message?.includes('popup-closed-by-user')) {
       console.info('[Google Workspace Auth] La fenêtre contextuelle a été fermée par l’utilisateur.');
     } else if (error?.code === 'auth/popup-blocked' || error?.message?.includes('popup-blocked')) {
       console.warn('[Google Workspace Auth] La fenêtre pop-up a été bloquée par le navigateur.');
-    } else {
+    } else if (!isUnauthorizedDomainError(error)) {
       console.error('[Google Workspace Auth Error]', error);
     }
     throw error;
@@ -171,10 +258,15 @@ export const getWorkspaceAccessToken = (): string | null => {
 
 export const setWorkspaceAccessToken = (token: string | null) => {
   cachedAccessToken = token;
+  if (!token) {
+    cachedWorkspaceUser = null;
+  }
 };
 
 export const disconnectWorkspace = async () => {
   cachedAccessToken = null;
+  cachedWorkspaceUser = null;
+  await signOutSupabaseWorkspace();
   try {
     await auth.signOut();
   } catch {

@@ -651,14 +651,14 @@ export default function ParentGrades() {
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                       <div className="bg-slate-50 p-3.5 rounded-2xl text-center">
                         <span className="text-[10px] uppercase font-bold text-slate-400">Moyenne Examen</span>
-                        <p className={`text-xl font-black ${(ex.moyenne || 0) >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                          {(ex.moyenne || 0).toFixed(2)} / 20
+                        <p className={`text-xl font-black ${Number(ex.moyenne || 0) >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          {Number(ex.moyenne || 0).toFixed(2)} / 20
                         </p>
                       </div>
                       <div className="bg-slate-50 p-3.5 rounded-2xl text-center">
                         <span className="text-[10px] uppercase font-bold text-slate-400">Total Points</span>
                         <p className="text-xl font-black text-slate-800">
-                          {(ex.total_points || 0).toFixed(2)}
+                          {Number(ex.total_points || 0).toFixed(2)}
                         </p>
                       </div>
                       <div className="bg-slate-50 p-3.5 rounded-2xl text-center">
@@ -669,8 +669,8 @@ export default function ParentGrades() {
                       </div>
                       <div className="bg-slate-50 p-3.5 rounded-2xl text-center">
                         <span className="text-[10px] uppercase font-bold text-slate-400">Décision</span>
-                        <p className={`text-xl font-black ${(ex.moyenne || 0) >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                          {(ex.moyenne || 0) >= 10 ? 'ADMIS' : 'REFUSÉ'}
+                        <p className={`text-xl font-black ${Number(ex.moyenne || 0) >= 10 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          {Number(ex.moyenne || 0) >= 10 ? 'ADMIS' : 'REFUSÉ'}
                         </p>
                       </div>
                     </div>
@@ -944,7 +944,7 @@ export default function ParentGrades() {
                 >
                   <div>
                     <p className="font-bold text-slate-800">{tranche.label}</p>
-                    {tranche.date && <p className="text-xs text-slate-500">Date limite : {new Date(tranche.date).toLocaleDateString('fr-FR')}</p>}
+                    {tranche.date && !Number.isNaN(new Date(tranche.date).getTime()) && <p className="text-xs text-slate-500">Date limite : {new Date(tranche.date).toLocaleDateString('fr-FR')}</p>}
                   </div>
                   <div className="flex items-center gap-4">
                     <p className="font-black text-indigo-600">{Number(tranche.amount || 0).toLocaleString()} {student.devise || 'FCFA'}</p>

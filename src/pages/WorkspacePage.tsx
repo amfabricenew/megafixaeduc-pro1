@@ -9,15 +9,20 @@ import {
   LogOut, 
   ShieldCheck, 
   Sparkles,
-  Layers
+  Layers,
+  Copy,
+  Check,
+  ExternalLink
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import {
   connectWorkspace,
   disconnectWorkspace,
   initWorkspaceAuth,
   onWorkspaceAuthExpired,
-  setWorkspaceAccessToken
+  setWorkspaceAccessToken,
+  isUnauthorizedDomainError,
+  getWorkspaceFirebaseSettingsUrl,
+  type WorkspaceUser
 } from '../lib/google-workspace';
 import { GoogleCalendarView } from '../components/workspace/GoogleCalendarView';
 import { GoogleTasksView } from '../components/workspace/GoogleTasksView';
@@ -33,11 +38,13 @@ export const WorkspacePage: React.FC = () => {
     ['calendar', 'tasks', 'docs', 'sheets', 'gmail'].includes(initialTab) ? initialTab : 'calendar'
   );
 
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<WorkspaceUser | null>(null);
   const [hasToken, setHasToken] = useState<boolean>(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
   const [isConnecting, setIsConnecting] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [domainCopied, setDomainCopied] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   // Sync active tab when navigating between Workspace sidebar links
@@ -54,12 +61,14 @@ export const WorkspacePage: React.FC = () => {
         setCurrentUser(user);
         setHasToken(!!token);
         setPopupBlocked(false);
+        setUnauthorizedDomain(null);
         setAuthNotice(null);
         setIsCheckingAuth(false);
       },
-      () => {
+      (notice?: string) => {
         setCurrentUser(null);
         setHasToken(false);
+        if (notice) setAuthNotice(notice);
         setIsCheckingAuth(false);
       }
     );
@@ -78,6 +87,7 @@ export const WorkspacePage: React.FC = () => {
   const handleConnect = async (useRedirect = false) => {
     setIsConnecting(true);
     setPopupBlocked(false);
+    setUnauthorizedDomain(null);
     setAuthNotice(null);
     try {
       const res = await connectWorkspace(useRedirect);
@@ -94,6 +104,11 @@ export const WorkspacePage: React.FC = () => {
         setPopupBlocked(true);
         setAuthNotice('La fenêtre pop-up de connexion a été bloquée par votre navigateur.');
         toast.error('La fenêtre de connexion a été bloquée par votre navigateur. Autorisez les pop-ups pour ce site.', { duration: 6000 });
+      } else if (isUnauthorizedDomainError(err)) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setUnauthorizedDomain(host);
+        setAuthNotice("Ce domaine n'est pas encore autorisé pour la connexion Google Firebase.");
+        toast.error('Domaine non autorisé dans Firebase Authentication.', { duration: 6000 });
       } else {
         setAuthNotice(err.message || 'Erreur lors de la connexion Google.');
         toast.error(err.message || 'Erreur lors de la connexion Google');
@@ -271,7 +286,48 @@ export const WorkspacePage: React.FC = () => {
             </p>
           </div>
 
-          {authNotice && (
+          {unauthorizedDomain ? (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left space-y-3 text-xs text-amber-950">
+              <p className="font-bold text-amber-900">
+                Domaine non autorisé pour la connexion Google
+              </p>
+              <p className="text-amber-800 leading-relaxed">
+                L'authentification Google passe actuellement par Firebase car Supabase Auth (<code>SUPABASE_URL</code> et <code>SUPABASE_ANON_KEY</code>) n'est pas configuré sur cet environnement. Ajoutez ce domaine dans les <strong>Domaines autorisés</strong> de votre projet Firebase :
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl font-mono text-[11px] text-slate-800 truncate">
+                  {unauthorizedDomain}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(unauthorizedDomain);
+                    setDomainCopied(true);
+                    toast.success('Domaine copié !');
+                    setTimeout(() => setDomainCopied(false), 2500);
+                  }}
+                  className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {domainCopied ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{domainCopied ? 'Copié' : 'Copier'}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href={getWorkspaceFirebaseSettingsUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-[11px]"
+                >
+                  <span>Ouvrir les paramètres Firebase Auth</span>
+                  <ExternalLink size={12} />
+                </a>
+              </div>
+              <p className="text-[11px] text-amber-800/90 leading-relaxed pt-1 border-t border-amber-200/70">
+                Pour utiliser <strong>Supabase Auth</strong> à la place de Firebase, renseignez <code>SUPABASE_URL</code> et <code>SUPABASE_ANON_KEY</code> sur le serveur et activez le fournisseur Google dans Supabase Dashboard (avec vos identifiants Google OAuth et l'URL de redirection de l'application).
+              </p>
+            </div>
+          ) : authNotice && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
               {authNotice}
             </div>

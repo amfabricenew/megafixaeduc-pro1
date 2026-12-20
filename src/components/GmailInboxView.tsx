@@ -16,7 +16,9 @@ import {
   Sparkles,
   ArrowRight,
   LogOut,
-  AlertTriangle
+  AlertTriangle,
+  Copy,
+  Check
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import {
@@ -29,7 +31,11 @@ import {
   GmailMessageSummary,
   GmailMessageDetail
 } from '../lib/gmail';
-import { onWorkspaceAuthExpired } from '../lib/google-workspace';
+import {
+  onWorkspaceAuthExpired,
+  isUnauthorizedDomainError,
+  getWorkspaceFirebaseSettingsUrl,
+} from '../lib/google-workspace';
 
 const escapeHtml = (value: string): string =>
   value
@@ -47,6 +53,8 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
   const [token, setToken] = useState<string | null>(getGmailAccessToken());
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [domainCopied, setDomainCopied] = useState<boolean>(false);
   const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMessage, setSelectedMessage] = useState<GmailMessageDetail | null>(null);
@@ -82,6 +90,7 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
   const handleConnect = async () => {
     setLoading(true);
     setError(null);
+    setUnauthorizedDomain(null);
     try {
       const res = await connectGmail();
       setToken(res.accessToken);
@@ -93,6 +102,11 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
       } else if (err?.code === 'auth/popup-blocked' || err?.message?.includes('popup-blocked')) {
         setError("La fenêtre pop-up a été bloquée par votre navigateur.");
         toast.error("La fenêtre de connexion a été bloquée par votre navigateur. Veuillez autoriser les fenêtres pop-up.", { duration: 6000 });
+      } else if (isUnauthorizedDomainError(err)) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setUnauthorizedDomain(host);
+        setError("Ce domaine n'est pas encore autorisé pour la connexion Google Firebase.");
+        toast.error("Domaine non autorisé dans Firebase Authentication.", { duration: 6000 });
       } else {
         setError(err.message || "Échec de connexion au compte Gmail.");
         toast.error(err.message || "Échec de connexion au compte Gmail.");
@@ -202,6 +216,48 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
         <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
           Connectez votre compte Google Workspace ou Gmail pour consulter vos emails scolaires, envoyer des convocations et communiquer avec les parents directement depuis l'application.
         </p>
+
+        {unauthorizedDomain ? (
+          <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left space-y-3 text-xs text-amber-950">
+            <p className="font-bold text-amber-900">
+              Domaine non autorisé pour la connexion Google
+            </p>
+            <p className="text-amber-800 leading-relaxed">
+              Ajoutez ce domaine dans les <strong>Domaines autorisés</strong> de Firebase Authentication, ou configurez <code>SUPABASE_URL</code> et <code>SUPABASE_ANON_KEY</code> pour basculer automatiquement vers Supabase Auth :
+            </p>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl font-mono text-[11px] text-slate-800 truncate">
+                {unauthorizedDomain}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(unauthorizedDomain);
+                  setDomainCopied(true);
+                  toast.success('Domaine copié !');
+                  setTimeout(() => setDomainCopied(false), 2500);
+                }}
+                className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {domainCopied ? <Check size={13} /> : <Copy size={13} />}
+                <span>{domainCopied ? 'Copié' : 'Copier'}</span>
+              </button>
+            </div>
+            <a
+              href={getWorkspaceFirebaseSettingsUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl text-[11px]"
+            >
+              <span>Ouvrir Firebase Auth Settings</span>
+              <ExternalLink size={12} />
+            </a>
+          </div>
+        ) : error && (
+          <div className="mb-6 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+            {error}
+          </div>
+        )}
 
         {/* Official Google Sign-In Button compliant with Workspace Guidelines */}
         <button

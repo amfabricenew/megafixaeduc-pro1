@@ -469,15 +469,16 @@ export default function Settings() {
     doc.setTextColor(100);
     doc.text(`Généré le ${new Date().toLocaleDateString('fr-FR')}`, 14, 30);
 
+    const safeActivities = Array.isArray(activities) ? activities : [];
     const filteredActivities = trimester 
-      ? activities.filter(a => a.trimestre === trimester)
-      : [...activities].sort((a, b) => a.trimestre - b.trimestre || new Date(a.date_debut).getTime() - new Date(b.date_debut).getTime());
+      ? safeActivities.filter(a => Number(a.trimestre) === trimester)
+      : [...safeActivities].sort((a, b) => Number(a.trimestre) - Number(b.trimestre) || new Date(a.date_debut).getTime() - new Date(b.date_debut).getTime());
 
     const tableData = filteredActivities.map(a => [
       !trimester ? `${a.trimestre}${a.trimestre === 1 ? 'er' : 'ème'} Trim.` : '',
       a.titre,
-      a.type.charAt(0).toUpperCase() + a.type.slice(1),
-      `${new Date(a.date_debut).toLocaleDateString('fr-FR')}${a.date_fin ? ' au ' + new Date(a.date_fin).toLocaleDateString('fr-FR') : ''}`,
+      (a.type || 'autre').charAt(0).toUpperCase() + (a.type || 'autre').slice(1),
+      a.date_debut ? `${new Date(a.date_debut).toLocaleDateString('fr-FR')}${a.date_fin ? ' au ' + new Date(a.date_fin).toLocaleDateString('fr-FR') : ''}` : '-',
       a.heure || '-',
       a.description || '-'
     ].filter((_val, idx) => trimester ? idx !== 0 : true));
@@ -557,51 +558,73 @@ export default function Settings() {
     description: 'Planning des évaluations trimestrielles pour l\'espace Maternelle & Primaire.'
   });
 
-  const handlePlanifyEvalMaternellePrimaire = (e: React.FormEvent) => {
+  const handlePlanifyEvalMaternellePrimaire = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!showPlanningModal?.id) return;
-    
-    fetchWithAuth('/api/activites', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        annee_id: showPlanningModal.id,
-        trimestre: evalPlanForm.trimestre,
-        type: 'evaluation',
-        titre: evalPlanForm.titre,
-        description: evalPlanForm.description,
-        date_debut: evalPlanForm.date_debut,
-        date_fin: evalPlanForm.date_fin,
-        heure: '08:00'
-      })
-    }).then(() => {
+    try {
+      const res = await fetchWithAuth('/api/activites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          annee_id: showPlanningModal.id,
+          trimestre: evalPlanForm.trimestre,
+          type: 'evaluation',
+          titre: evalPlanForm.titre,
+          description: evalPlanForm.description,
+          date_debut: evalPlanForm.date_debut,
+          date_fin: evalPlanForm.date_fin,
+          heure: '08:00'
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.error || "Impossible d'enregistrer la planification", "error");
+        return;
+      }
       setShowEvalPlanningModal(false);
       fetchActivities(showPlanningModal.id);
       showToast("Évaluations Maternelle & Primaire planifiées avec succès !");
-    });
+    } catch {
+      showToast("Erreur de connexion au serveur", "error");
+    }
   };
 
   const fetchActivities = (yearId: number) => {
     fetchWithAuth(`/api/annees/${yearId}/activites`)
-      .then(res => res.json())
-      .then(setActivities);
+      .then(async (res) => {
+        if (!res.ok) return [];
+        const data = await res.json().catch(() => []);
+        return Array.isArray(data) ? data : [];
+      })
+      .then(setActivities)
+      .catch(() => setActivities([]));
   };
 
-  const handleActivitySubmit = (e: React.FormEvent) => {
+  const handleActivitySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!showPlanningModal?.id) return;
     const url = editingActivity ? `/api/activites/${editingActivity.id}` : '/api/activites';
     const method = editingActivity ? 'PUT' : 'POST';
 
-    fetchWithAuth(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...activityForm, annee_id: showPlanningModal.id })
-    }).then(() => {
+    try {
+      const res = await fetchWithAuth(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...activityForm, annee_id: showPlanningModal.id })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.error || "Erreur lors de l'enregistrement de l'activité", "error");
+        return;
+      }
+      const wasEditing = Boolean(editingActivity);
       setEditingActivity(null);
       setActivityForm({ type: 'reunion', titre: '', description: '', date_debut: '', date_fin: '', heure: '', trimestre: 1 });
       fetchActivities(showPlanningModal.id);
-      showToast(editingActivity ? "Activité modifiée" : "Activité ajoutée");
-    });
+      showToast(wasEditing ? "Activité modifiée" : "Activité ajoutée");
+    } catch {
+      showToast("Erreur de connexion au serveur", "error");
+    }
   };
 
   const handleDeleteActivity = async (id: number) => {
@@ -612,10 +635,18 @@ export default function Settings() {
       variant: "danger",
       icon: "trash"
     })) {
-      fetchWithAuth(`/api/activites/${id}`, { method: 'DELETE' }).then(() => {
+      try {
+        const res = await fetchWithAuth(`/api/activites/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(err?.error || "Impossible de supprimer l'activité", "error");
+          return;
+        }
         fetchActivities(showPlanningModal.id);
         showToast("Activité supprimée");
-      });
+      } catch {
+        showToast("Erreur de connexion au serveur", "error");
+      }
     }
   };
 
@@ -2795,10 +2826,10 @@ export default function Settings() {
                       </div>
                     </div>
                     <div className="space-y-2">
-                      {activities.filter(a => a.trimestre === tri).length === 0 ? (
+                      {(Array.isArray(activities) ? activities : []).filter(a => Number(a.trimestre) === tri).length === 0 ? (
                         <p className="text-xs text-slate-400 italic p-4 border border-dashed border-slate-200 rounded-xl">Aucune activité planifiée pour ce trimestre.</p>
                       ) : (
-                        activities.filter(a => a.trimestre === tri).map(activity => (
+                        (Array.isArray(activities) ? activities : []).filter(a => Number(a.trimestre) === tri).map(activity => (
                           <div key={activity.id} className="p-3 bg-white border border-slate-100 rounded-xl shadow-sm flex items-start justify-between group">
                             <div className="flex gap-3">
                               <div className={`mt-1 w-2 h-2 rounded-full shrink-0 ${

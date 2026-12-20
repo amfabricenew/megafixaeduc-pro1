@@ -69,7 +69,7 @@ export const APP_FEATURES: AppFeatureDefinition[] = [
     id: 'grades',
     name: 'Notes & Bulletins Officiels',
     category: 'Pédagogie',
-    paths: ['/notes', '/notes-primaire', '/notes-secondaire', '/mon-enfant'],
+    paths: ['/notes', '/notes-primaire', '/notes-secondaire', '/mon-enfant', '/notes-eleve'],
     aliases: ['notes', 'bulletins', 'génération bulletins', 'moyennes', 'mon enfant'],
   },
   {
