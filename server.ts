@@ -9385,17 +9385,50 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
   });
 
+  function isSupabaseSecretKey(rawKey: string): boolean {
+    const key = (rawKey || "").trim();
+    if (!key) return false;
+    if (/^sb_secret_/i.test(key)) return true;
+    if (key.startsWith("eyJ") && key.split(".").length === 3) {
+      try {
+        const payload = JSON.parse(Buffer.from(key.split(".")[1], "base64url").toString("utf8"));
+        const role = String(payload?.role || "").toLowerCase();
+        if (role === "service_role" || role === "supabase_admin") return true;
+      } catch {
+        // Not a decodable JWT payload; treat as non-JWT key
+      }
+    }
+    return false;
+  }
+
   // Public (non-secret) configuration for client-side Google Workspace authentication
   app.get("/api/workspace/auth-config", (_req, res) => {
     const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
-    const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
-    const supabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl));
+    const candidates = [
+      process.env.SUPABASE_ANON_KEY,
+      process.env.VITE_SUPABASE_ANON_KEY,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+      process.env.SUPABASE_PUBLISHABLE_KEY,
+    ]
+      .map((v) => (typeof v === "string" ? v.trim() : ""))
+      .filter(Boolean);
+
+    const safePublicKey = candidates.find((k) => !isSupabaseSecretKey(k)) || "";
+    const rejectedSecretKey = !safePublicKey && candidates.some((k) => isSupabaseSecretKey(k));
+    if (rejectedSecretKey) {
+      console.warn(
+        "[SECURITY] Refusing to expose a Supabase secret/service_role key via /api/workspace/auth-config. Set SUPABASE_ANON_KEY to your Publishable/anon key (sb_publishable_... or anon JWT) and rotate the exposed secret key."
+      );
+    }
+
+    const supabaseConfigured = Boolean(supabaseUrl && safePublicKey && /^https?:\/\//i.test(supabaseUrl));
     const projectId = (firebaseConfig as any)?.projectId || "";
     res.setHeader("Cache-Control", "no-store");
     res.json({
       supabaseConfigured,
       supabaseUrl: supabaseConfigured ? supabaseUrl : null,
-      supabaseAnonKey: supabaseConfigured ? supabaseAnonKey : null,
+      supabaseAnonKey: supabaseConfigured ? safePublicKey : null,
+      supabaseMisconfiguredReason: rejectedSecretKey ? "secret_key_in_anon_env" : null,
       activeProvider: supabaseConfigured ? "supabase" : "firebase",
       firebaseAuthSettingsUrl: projectId
         ? `https://console.firebase.google.com/project/${projectId}/authentication/settings`

@@ -17,7 +17,11 @@ declare global {
   var _supabaseRestSignature: string | undefined;
   var _supabaseSchemaReady: boolean | undefined;
   var _supabaseSchemaPromise: Promise<void> | undefined;
+  var _supabaseMissingSchemaAt: number | undefined;
+  var _supabaseMissingSchemaUrl: string | undefined;
 }
+
+const MISSING_SCHEMA_COOLDOWN_MS = 60_000;
 
 export type SupabaseIntegrationMode = 'dual' | 'supabase_pg' | 'supabase_rest' | 'none';
 
@@ -157,7 +161,44 @@ function formatSupabaseError(err: unknown): string {
   }
 }
 
+function isMissingSupabaseTableError(err: unknown): boolean {
+  const anyErr = (err && typeof err === 'object' ? err : {}) as Record<string, any>;
+  const code = String(anyErr.code || anyErr.cause?.code || '').toUpperCase();
+  if (code === 'PGRST205' || code === '42P01') return true;
+  const detail = formatSupabaseError(err).toLowerCase();
+  return /could not find the table .* in the schema cache|relation .* does not exist/.test(detail);
+}
+
+function noteMissingSupabaseSchema(context: string): void {
+  const currentUrl = getSupabaseUrl();
+  const now = Date.now();
+  const shouldLog =
+    !global._supabaseMissingSchemaAt ||
+    global._supabaseMissingSchemaUrl !== currentUrl ||
+    now - global._supabaseMissingSchemaAt >= MISSING_SCHEMA_COOLDOWN_MS;
+  global._supabaseMissingSchemaAt = now;
+  global._supabaseMissingSchemaUrl = currentUrl;
+  if (shouldLog) {
+    let host = currentUrl || 'Supabase';
+    try {
+      host = new URL(currentUrl).host;
+    } catch {
+      // keep raw label
+    }
+    console.warn(
+      `[Supabase] Schema not initialized on ${host} (${context}: table 'public.cloud_checkpoints' missing). Run supabase/schema.sql in Supabase SQL Editor or point SUPABASE_URL to the initialized project.`
+    );
+  }
+}
+
+function isSupabaseSchemaCooldownActive(): boolean {
+  if (!global._supabaseMissingSchemaAt) return false;
+  if (global._supabaseMissingSchemaUrl !== getSupabaseUrl()) return false;
+  return Date.now() - global._supabaseMissingSchemaAt < MISSING_SCHEMA_COOLDOWN_MS;
+}
+
 function isTransientSupabaseError(err: unknown): boolean {
+  if (isMissingSupabaseTableError(err)) return false;
   const detail = formatSupabaseError(err).toLowerCase();
   const anyErr = (err && typeof err === 'object' ? err : {}) as Record<string, any>;
   const code = String(anyErr.code || anyErr.status || anyErr.statusCode || '').toUpperCase();
@@ -303,8 +344,15 @@ export async function testSupabaseConnection(): Promise<{
     try {
       const { error } = await client.from('cloud_checkpoints').select('id').limit(1);
       if (error) {
-        lastError = error.message;
+        if (isMissingSupabaseTableError(error)) {
+          noteMissingSupabaseSchema('connection test');
+          lastError = "Tables Supabase manquantes (public.cloud_checkpoints). Exécutez supabase/schema.sql dans l'éditeur SQL de Supabase.";
+        } else {
+          lastError = error.message;
+        }
       } else {
+        global._supabaseMissingSchemaAt = undefined;
+        global._supabaseMissingSchemaUrl = undefined;
         restOk = true;
       }
     } catch (err: any) {
@@ -763,6 +811,9 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
 
   const client = getSupabaseRestClient();
   if (client) {
+    if (isSupabaseSchemaCooldownActive()) {
+      return null;
+    }
     try {
       const data = await withTransientSupabaseRetry(async () => {
         const { data: row, error } = await client
@@ -777,6 +828,9 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
         }
         return row;
       }, 3, 350);
+
+      global._supabaseMissingSchemaAt = undefined;
+      global._supabaseMissingSchemaUrl = undefined;
 
       if (data) {
         return {
@@ -799,6 +853,10 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
       }
       return null;
     } catch (err) {
+      if (isMissingSupabaseTableError(err)) {
+        noteMissingSupabaseSchema('metadata read');
+        return null;
+      }
       queryError = err;
       const detail = formatSupabaseError(err);
       errors.push(`REST: ${detail}`);
@@ -994,6 +1052,9 @@ export async function syncCheckpointToSupabase(
   if (!isSupabaseConfigured()) {
     return { saved: false, version: 0, skippedReason: 'supabase_not_configured' };
   }
+  if (!isSupabasePgConfigured() && isSupabaseSchemaCooldownActive()) {
+    return { saved: false, version: 0, skippedReason: 'supabase_schema_missing' };
+  }
 
   let existingMeta: CloudCheckpointMeta | null = null;
   if (options.knownExistingMeta !== undefined) {
@@ -1004,6 +1065,9 @@ export async function syncCheckpointToSupabase(
     } catch (metaErr: any) {
       console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', formatSupabaseError(metaErr));
       return { saved: false, version: 0, skippedReason: 'supabase_meta_unreadable' };
+    }
+    if (!isSupabasePgConfigured() && isSupabaseSchemaCooldownActive()) {
+      return { saved: false, version: 0, skippedReason: 'supabase_schema_missing' };
     }
   }
 
@@ -1245,7 +1309,7 @@ export async function syncCheckpointToSupabase(
   }
 
   const client = getSupabaseRestClient();
-  if (client && !savedPg) {
+  if (client && !savedPg && !isSupabaseSchemaCooldownActive()) {
     try {
       await withTransientSupabaseRetry(async () => {
         const { error: cpErr } = await client.from('cloud_checkpoints').upsert(
@@ -1271,6 +1335,8 @@ export async function syncCheckpointToSupabase(
         );
         if (cpErr) throw cpErr;
       }, 3, 400);
+      global._supabaseMissingSchemaAt = undefined;
+      global._supabaseMissingSchemaUrl = undefined;
       savedRest = true;
 
       if (normalizedData) {
