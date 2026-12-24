@@ -9,7 +9,7 @@ export interface WorkspaceAuthConfig {
   firebaseAuthSettingsUrl: string | null;
 }
 
-const SECRET_KEY_ERROR_MESSAGE =
+export const SUPABASE_SECRET_KEY_ERROR_MESSAGE =
   "Clé secrète Supabase détectée dans le navigateur : remplacez SUPABASE_ANON_KEY (ou VITE_SUPABASE_ANON_KEY) sur le serveur par votre clé publique « Publishable / anon » (sb_publishable_… ou JWT avec rôle anon), jamais par la clé secrète sb_secret_… / service_role. Pensez également à régénérer la clé secrète exposée dans Supabase Dashboard.";
 
 function isSupabaseSecretKey(rawKey: string | null | undefined): boolean {
@@ -90,9 +90,11 @@ export async function loadWorkspaceAuthConfig(forceRefresh = false): Promise<Wor
       : null;
     let firebaseAuthSettingsUrl: string | null = null;
 
+    let fetchedOk = false;
     try {
       const res = await fetch('/api/workspace/auth-config', { cache: 'no-store' });
       if (res.ok) {
+        fetchedOk = true;
         const data = await res.json();
         if (data?.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
           misconfiguredReason = 'secret_key_in_anon_env';
@@ -112,11 +114,11 @@ export async function loadWorkspaceAuthConfig(forceRefresh = false): Promise<Wor
         }
       }
     } catch {
-      // Fallback gracefully to build-time env / Firebase default
+      // Fallback gracefully without permanently caching transient fetch failure
     }
 
     const supabaseConfigured = Boolean(url && anonKey && /^https?:\/\//i.test(url) && !isSupabaseSecretKey(anonKey));
-    cachedConfig = {
+    const resolvedConfig: WorkspaceAuthConfig = {
       supabaseConfigured,
       supabaseUrl: supabaseConfigured ? url : null,
       supabaseAnonKey: supabaseConfigured ? anonKey : null,
@@ -124,7 +126,10 @@ export async function loadWorkspaceAuthConfig(forceRefresh = false): Promise<Wor
       activeProvider: supabaseConfigured ? 'supabase' : 'firebase',
       firebaseAuthSettingsUrl,
     };
-    return cachedConfig;
+    if (fetchedOk || supabaseConfigured || misconfiguredReason) {
+      cachedConfig = resolvedConfig;
+    }
+    return resolvedConfig;
   })();
 
   try {
@@ -140,7 +145,7 @@ export function getCachedWorkspaceAuthConfig(): WorkspaceAuthConfig | null {
 
 function getSupabaseClient(url: string, anonKey: string): SupabaseClient {
   if (isSupabaseSecretKey(anonKey)) {
-    throw new Error(SECRET_KEY_ERROR_MESSAGE);
+    throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
   }
   const sig = `${url}|${anonKey}`;
   if (!supabaseClient || supabaseClientKey !== sig) {
@@ -251,7 +256,7 @@ export async function signInWithSupabaseGoogle(
 ): Promise<void> {
   const config = await loadWorkspaceAuthConfig();
   if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
-    throw new Error(SECRET_KEY_ERROR_MESSAGE);
+    throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
   }
   if (!config.supabaseUrl || !config.supabaseAnonKey) {
     throw new Error(
@@ -281,7 +286,7 @@ export async function signInWithSupabaseGoogle(
 
   if (error) {
     if (/forbidden use of secret api key/i.test(error.message || '')) {
-      throw new Error(SECRET_KEY_ERROR_MESSAGE);
+      throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
     }
     throw new Error(error.message || 'Échec de la connexion Google via Supabase.');
   }
@@ -338,7 +343,7 @@ export async function consumeSupabaseLoginCallback(
   const { data, error } = await client.auth.getUser(supabaseAccessToken);
   if (error || !data?.user?.email) {
     if (/forbidden use of secret api key/i.test(error?.message || '')) {
-      throw new Error(SECRET_KEY_ERROR_MESSAGE);
+      throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
     }
     throw new Error(error?.message || "Impossible de vérifier la session Google via Supabase.");
   }

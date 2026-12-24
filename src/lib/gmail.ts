@@ -19,6 +19,7 @@ import {
   loadWorkspaceAuthConfig,
   consumeSupabaseOAuthCallback,
   signInWithSupabaseGoogle,
+  SUPABASE_SECRET_KEY_ERROR_MESSAGE,
 } from './supabase-auth';
 
 export const GMAIL_SCOPES = [
@@ -96,8 +97,11 @@ export const initGmailAuth = (
 export const connectGmail = async (): Promise<{ user: WorkspaceUser; accessToken: string }> => {
   try {
     isSigningIn = true;
-    const config = await loadWorkspaceAuthConfig();
+    const config = await loadWorkspaceAuthConfig(true);
 
+    if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
+      throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
+    }
     if (config.activeProvider === 'supabase') {
       await signInWithSupabaseGoogle(WORKSPACE_SCOPES);
       return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});

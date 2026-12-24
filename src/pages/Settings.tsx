@@ -89,6 +89,7 @@ import {
   loadWorkspaceAuthConfig,
   consumeSupabaseLoginCallback,
   signInWithSupabaseGoogleLogin,
+  SUPABASE_SECRET_KEY_ERROR_MESSAGE,
 } from '../lib/supabase-auth';
 
 export default function Settings() {
@@ -319,7 +320,11 @@ export default function Settings() {
 
   const handleGoogleLogin = async () => {
     try {
-      const config = await loadWorkspaceAuthConfig();
+      const config = await loadWorkspaceAuthConfig(true);
+      if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
+        showToast(SUPABASE_SECRET_KEY_ERROR_MESSAGE, 'error');
+        return;
+      }
       if (config.activeProvider === 'supabase') {
         await signInWithSupabaseGoogleLogin(`${window.location.origin}${window.location.pathname}${window.location.search}`);
         return;

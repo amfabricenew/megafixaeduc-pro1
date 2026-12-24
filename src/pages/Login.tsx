@@ -35,6 +35,7 @@ import {
   loadWorkspaceAuthConfig,
   consumeSupabaseLoginCallback,
   signInWithSupabaseGoogleLogin,
+  SUPABASE_SECRET_KEY_ERROR_MESSAGE,
 } from '../lib/supabase-auth';
 import SchoolCreationRequestModal from '../components/SchoolCreationRequestModal';
 
@@ -290,7 +291,11 @@ export default function Login() {
   const handleGoogleLogin = async () => {
     setLoading(true);
     try {
-      const config = await loadWorkspaceAuthConfig();
+      const config = await loadWorkspaceAuthConfig(true);
+      if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
+        toast.error(SUPABASE_SECRET_KEY_ERROR_MESSAGE, { duration: 10000 });
+        return;
+      }
       if (config.activeProvider === 'supabase') {
         await signInWithSupabaseGoogleLogin(`${window.location.origin}/login`);
         return;
