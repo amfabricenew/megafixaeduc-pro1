@@ -256,3 +256,56 @@ export async function signOutSupabaseWorkspace(): Promise<void> {
     }
   }
 }
+
+/**
+ * Parses a Supabase implicit OAuth callback hash for basic sign-in / account linking
+ * (does not require Google Workspace provider_token). Strips tokens from URL immediately.
+ */
+export async function consumeSupabaseLoginCallback(
+  config: WorkspaceAuthConfig
+): Promise<{ user: WorkspaceUser; supabaseAccessToken: string } | null> {
+  if (typeof window === 'undefined' || !config.supabaseUrl || !config.supabaseAnonKey) {
+    return null;
+  }
+
+  const rawHash = window.location.hash || '';
+  if (!rawHash || rawHash.length < 2) {
+    return null;
+  }
+
+  const params = new URLSearchParams(rawHash.slice(1));
+  const oauthError = params.get('error_description') || params.get('error');
+  if (oauthError) {
+    window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
+    throw new Error(`Erreur OAuth Supabase : ${decodeURIComponent(oauthError.replace(/\+/g, ' '))}`);
+  }
+
+  const supabaseAccessToken = params.get('access_token');
+  if (!supabaseAccessToken) {
+    return null;
+  }
+
+  window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
+
+  const client = getSupabaseClient(config.supabaseUrl, config.supabaseAnonKey);
+  const { data, error } = await client.auth.getUser(supabaseAccessToken);
+  if (error || !data?.user?.email) {
+    throw new Error(error?.message || "Impossible de vérifier la session Google via Supabase.");
+  }
+
+  const meta = data.user.user_metadata || {};
+  return {
+    supabaseAccessToken,
+    user: {
+      uid: data.user.id,
+      email: data.user.email,
+      displayName: meta.full_name || meta.name || data.user.email.split('@')[0],
+      photoURL: meta.avatar_url || meta.picture || null,
+      provider: 'supabase',
+    },
+  };
+}
+
+export async function signInWithSupabaseGoogleLogin(redirectTo?: string): Promise<void> {
+  await signInWithSupabaseGoogle(['openid', 'email', 'profile'], redirectTo);
+}

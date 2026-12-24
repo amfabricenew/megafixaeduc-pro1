@@ -26464,18 +26464,70 @@ function executeYearTransition(
     }
   });
 
-  // Auth - Google Authentication (Strictly Verified ID Token Only)
+  async function verifyGoogleOrSupabaseToken(
+    rawToken: string,
+    providerHint?: string
+  ): Promise<{ uid?: string; email?: string; name?: string }> {
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim().replace(/\/+$/, "");
+    const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+    const canCheckSupabase = Boolean(supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl));
+
+    const trySupabaseVerify = async (): Promise<{ uid?: string; email?: string; name?: string }> => {
+      if (!canCheckSupabase) {
+        throw new Error("Supabase Auth n'est pas configuré sur le serveur.");
+      }
+      const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${rawToken}`,
+        },
+      });
+      if (!res.ok) {
+        throw new Error("Jeton Supabase invalide ou expiré. Veuillez vous reconnecter.");
+      }
+      const data = (await res.json()) as any;
+      if (!data?.email) {
+        throw new Error("Email introuvable ou non vérifié dans le jeton Supabase.");
+      }
+      const meta = data.user_metadata || {};
+      return {
+        uid: data.id || data.email,
+        email: data.email,
+        name: meta.full_name || meta.name || data.email.split("@")[0] || "Utilisateur Google",
+      };
+    };
+
+    if (providerHint === "supabase") {
+      return await trySupabaseVerify();
+    }
+
+    try {
+      const { auth: adminAuth } = await import("./src/lib/firebase-admin.ts");
+      return await adminAuth.verifyIdToken(rawToken);
+    } catch (firebaseErr: any) {
+      if (canCheckSupabase) {
+        try {
+          return await trySupabaseVerify();
+        } catch {
+          // Return original Firebase verification error if both fail
+        }
+      }
+      throw firebaseErr;
+    }
+  }
+
+  // Auth - Google Authentication (Strictly Verified ID Token Only: Firebase or Supabase)
   app.post("/api/auth/google", loginRateLimiter, async (req, res) => {
     try {
       const rawToken = req.body?.idToken || req.body?.credential;
+      const providerHint = typeof req.body?.provider === "string" ? req.body.provider : undefined;
       if (!rawToken || typeof rawToken !== 'string') {
         return res.status(401).json({ success: false, error: "Jeton d'authentification Google manquant." });
       }
 
       let verified: { uid?: string; email?: string; name?: string } | null = null;
       try {
-        const { auth: adminAuth } = await import("./src/lib/firebase-admin.ts");
-        verified = await adminAuth.verifyIdToken(rawToken);
+        verified = await verifyGoogleOrSupabaseToken(rawToken, providerHint);
       } catch (tokenErr: any) {
         return res.status(401).json({
           success: false,
@@ -26591,12 +26643,12 @@ function executeYearTransition(
   app.post("/api/auth/google/link", authenticateToken, async (req: any, res) => {
     try {
       const rawToken = req.body?.idToken || req.body?.credential;
+      const providerHint = typeof req.body?.provider === "string" ? req.body.provider : undefined;
       if (!rawToken || typeof rawToken !== 'string') {
         return res.status(400).json({ success: false, error: "Jeton Google manquant." });
       }
 
-      const { auth: adminAuth } = await import("./src/lib/firebase-admin.ts");
-      const verified = await adminAuth.verifyIdToken(rawToken);
+      const verified = await verifyGoogleOrSupabaseToken(rawToken, providerHint);
       if (!verified?.email) {
         return res.status(401).json({ success: false, error: "Email Google introuvable ou non vérifié." });
       }

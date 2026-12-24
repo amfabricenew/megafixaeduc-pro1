@@ -85,6 +85,11 @@ import SubscriptionSettingsTab from '../components/settings/SubscriptionSettings
 import AutomationSettingsPanel from '../components/messaging/AutomationSettingsPanel';
 import { formatAcademicYearLibelle, getDefaultDatesForAcademicYear, getNextAcademicYearLibelle } from '../utils/academicYear';
 import { auth, googleProvider, signInWithPopup } from '../lib/firebase';
+import {
+  loadWorkspaceAuthConfig,
+  consumeSupabaseLoginCallback,
+  signInWithSupabaseGoogleLogin,
+} from '../lib/supabase-auth';
 
 export default function Settings() {
   const confirm = useConfirm();
@@ -268,8 +273,58 @@ export default function Settings() {
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (typeof window === 'undefined' || (!window.location.hash.includes('access_token=') && !window.location.hash.includes('error='))) {
+        return;
+      }
+      try {
+        const config = await loadWorkspaceAuthConfig();
+        if (cancelled || config.activeProvider !== 'supabase') return;
+        const result = await consumeSupabaseLoginCallback(config);
+        if (cancelled || !result?.supabaseAccessToken) return;
+        const res = await apiFetch('/api/auth/google/link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken: result.supabaseAccessToken, provider: 'supabase' })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showToast(data.error || 'Erreur lors de la liaison avec Google', 'error');
+          return;
+        }
+        if (data.user) {
+          let storedUser: any = {};
+          try {
+            storedUser = JSON.parse(localStorage.getItem('user') || '{}') || {};
+          } catch {
+            storedUser = {};
+          }
+          const mergedUser = { ...storedUser, ...data.user };
+          localStorage.setItem('user', JSON.stringify(mergedUser));
+          setCurrentUser(mergedUser);
+        }
+        showToast('Compte lié à Google avec succès');
+      } catch (err: any) {
+        if (!cancelled) {
+          showToast(err?.message || 'Erreur lors de la liaison avec Google', 'error');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleGoogleLogin = async () => {
     try {
+      const config = await loadWorkspaceAuthConfig();
+      if (config.activeProvider === 'supabase') {
+        await signInWithSupabaseGoogleLogin(`${window.location.origin}${window.location.pathname}${window.location.search}`);
+        return;
+      }
+
       googleProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       if (!result?.user) {
@@ -280,7 +335,7 @@ export default function Settings() {
       const res = await apiFetch('/api/auth/google/link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken })
+        body: JSON.stringify({ idToken, provider: 'firebase' })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {

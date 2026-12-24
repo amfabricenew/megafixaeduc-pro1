@@ -31,6 +31,11 @@ import PasswordStrengthMeter, { evaluatePassword } from '../components/PasswordS
 import { LanguageSelector } from '../components/LanguageSelector';
 import { useTranslation } from '../contexts/TranslationContext';
 import { auth, googleProvider, signInWithPopup } from '../lib/firebase';
+import {
+  loadWorkspaceAuthConfig,
+  consumeSupabaseLoginCallback,
+  signInWithSupabaseGoogleLogin,
+} from '../lib/supabase-auth';
 import SchoolCreationRequestModal from '../components/SchoolCreationRequestModal';
 
 export default function Login() {
@@ -204,7 +209,12 @@ export default function Login() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [simulatedCodeNotice, setSimulatedCodeNotice] = useState<string | null>(null);
 
-  const executeGoogleLogin = async (targetEmail: string, targetName?: string, idToken?: string) => {
+  const executeGoogleLogin = async (
+    targetEmail: string,
+    targetName?: string,
+    idToken?: string,
+    provider?: 'firebase' | 'supabase'
+  ) => {
     try {
       setLoading(true);
       const cleanEmail = targetEmail.trim().toLowerCase();
@@ -215,7 +225,8 @@ export default function Login() {
           email: cleanEmail,
           nom: targetName || cleanEmail.split('@')[0],
           google_id: cleanEmail,
-          idToken
+          idToken,
+          provider
         }),
       });
       
@@ -248,15 +259,49 @@ export default function Login() {
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (typeof window === 'undefined' || !window.location.hash.includes('access_token=') && !window.location.hash.includes('error=')) {
+        return;
+      }
+      try {
+        const config = await loadWorkspaceAuthConfig();
+        if (cancelled || config.activeProvider !== 'supabase') return;
+        const result = await consumeSupabaseLoginCallback(config);
+        if (cancelled || !result?.user?.email) return;
+        await executeGoogleLogin(
+          result.user.email,
+          result.user.displayName || undefined,
+          result.supabaseAccessToken,
+          'supabase'
+        );
+      } catch (err: any) {
+        if (!cancelled) {
+          toast.error(err?.message || "Erreur lors de la connexion Google via Supabase.");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleGoogleLogin = async () => {
     setLoading(true);
     try {
+      const config = await loadWorkspaceAuthConfig();
+      if (config.activeProvider === 'supabase') {
+        await signInWithSupabaseGoogleLogin(`${window.location.origin}/login`);
+        return;
+      }
+
       // Force Google account chooser so the user can select from devices/accounts
       googleProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, googleProvider);
       if (result?.user?.email) {
         const idToken = await result.user.getIdToken();
-        await executeGoogleLogin(result.user.email, result.user.displayName || undefined, idToken);
+        await executeGoogleLogin(result.user.email, result.user.displayName || undefined, idToken, 'firebase');
         return;
       }
     } catch (fbErr: any) {
