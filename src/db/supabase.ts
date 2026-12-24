@@ -129,6 +129,78 @@ export function getSupabaseEnvConfigReport(): SupabaseEnvConfigReport {
   };
 }
 
+function formatSupabaseError(err: unknown): string {
+  if (!err) return 'unknown error';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) {
+    const anyErr = err as any;
+    const causeMsg = anyErr.cause ? formatSupabaseError(anyErr.cause) : '';
+    const code = anyErr.code || anyErr.status || anyErr.statusCode || '';
+    const base = [code ? `[${code}]` : '', err.message || err.name].filter(Boolean).join(' ');
+    if (causeMsg && !base.includes(causeMsg)) {
+      return `${base} (cause: ${causeMsg})`;
+    }
+    return base || String(err);
+  }
+  const obj = err as Record<string, any>;
+  const parts = [
+    obj.code ? `[${obj.code}]` : '',
+    obj.status ? `(HTTP ${obj.status})` : '',
+    obj.message || obj.error_description || obj.details || '',
+    obj.hint ? `hint: ${obj.hint}` : '',
+  ].filter(Boolean);
+  if (parts.length > 0) return parts.join(' ');
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function isTransientSupabaseError(err: unknown): boolean {
+  const detail = formatSupabaseError(err).toLowerCase();
+  const anyErr = (err && typeof err === 'object' ? err : {}) as Record<string, any>;
+  const code = String(anyErr.code || anyErr.status || anyErr.statusCode || '').toUpperCase();
+  const causeCode = String(anyErr.cause?.code || '').toUpperCase();
+
+  // Never retry explicit auth/schema errors that won't resolve on retry
+  if (['401', '403', '404', 'PGRST301', 'PGRST205', '42P01', '42703', '22P02', '23505'].includes(code)) {
+    return false;
+  }
+
+  if (
+    ['408', '425', '429', '500', '502', '503', '504', '57014', 'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ABORT_ERR'].includes(code) ||
+    ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(causeCode)
+  ) {
+    return true;
+  }
+
+  return /fetch failed|network|timeout|timed out|aborted|socket hang up|econnreset|etimedout|eai_again|temporar|bad gateway|gateway timeout|service unavailable|too many requests|rate limit|connection closed|connection reset|statement timeout|schema cache|502|503|504|429|cloudflare/.test(
+    detail
+  );
+}
+
+async function withTransientSupabaseRetry<T>(
+  operation: () => Promise<T>,
+  maxAttempts = 3,
+  baseDelayMs = 300
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxAttempts || !isTransientSupabaseError(err)) {
+        throw err;
+      }
+      const delay = baseDelayMs * Math.pow(2, attempt - 1);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+}
+
 function getSupabaseRestClient(): SupabaseClient | null {
   if (!isSupabaseRestConfigured()) return null;
   const url = getSupabaseUrl();
@@ -144,6 +216,17 @@ function getSupabaseRestClient(): SupabaseClient | null {
       global: {
         headers: {
           'X-Client-Info': 'megafixa-educ-server/1.0',
+        },
+        fetch: (input, init) => {
+          const timeoutSignal =
+            typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(25000)
+              : undefined;
+          const signal =
+            timeoutSignal && init?.signal && typeof AbortSignal.any === 'function'
+              ? AbortSignal.any([init.signal, timeoutSignal])
+              : init?.signal || timeoutSignal;
+          return fetch(input, { ...init, signal });
         },
       },
     });
@@ -637,6 +720,7 @@ function buildNormalizedRowsForWrite(
 export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta | null> {
   if (!isSupabaseConfigured()) return null;
 
+  const errors: string[] = [];
   let queryError: unknown = null;
 
   if (isSupabasePgConfigured()) {
@@ -671,24 +755,30 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
       }
     } catch (err) {
       queryError = err;
-      console.warn('[Supabase PG] Metadata read notice:', (err as any)?.message || String(err));
+      const detail = formatSupabaseError(err);
+      errors.push(`PG: ${detail}`);
+      console.warn('[Supabase PG] Metadata read notice:', detail);
     }
   }
 
   const client = getSupabaseRestClient();
   if (client) {
     try {
-      const { data, error } = await client
-        .from('cloud_checkpoints')
-        .select(
-          'id, version, checksum, encoding, school_count, non_default_school_count, user_count, non_test_user_count, student_count, request_count, super_admin_customized, super_admin_config_updated_at, has_real_data, build_id, updated_at'
-        )
-        .eq('id', 'master')
-        .maybeSingle();
-      if (error) {
-        queryError = error;
-        console.warn('[Supabase REST] Metadata read notice:', error.message);
-      } else if (data) {
+      const data = await withTransientSupabaseRetry(async () => {
+        const { data: row, error } = await client
+          .from('cloud_checkpoints')
+          .select(
+            'id, version, checksum, encoding, school_count, non_default_school_count, user_count, non_test_user_count, student_count, request_count, super_admin_customized, super_admin_config_updated_at, has_real_data, build_id, updated_at'
+          )
+          .eq('id', 'master')
+          .maybeSingle();
+        if (error) {
+          throw error;
+        }
+        return row;
+      }, 3, 350);
+
+      if (data) {
         return {
           id: data.id,
           version: Number(data.version || 1),
@@ -706,17 +796,19 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
           buildId: data.build_id || null,
           updatedAt: data.updated_at ? new Date(data.updated_at) : null,
         };
-      } else {
-        return null;
       }
+      return null;
     } catch (err) {
       queryError = err;
-      console.warn('[Supabase REST] Metadata error:', (err as any)?.message || String(err));
+      const detail = formatSupabaseError(err);
+      errors.push(`REST: ${detail}`);
+      console.warn('[Supabase REST] Metadata error:', detail);
     }
   }
 
   if (queryError) {
-    throw new Error('Supabase metadata query failed.', { cause: queryError });
+    const detailSuffix = errors.length > 0 ? ` (${errors.join(' | ')})` : '';
+    throw new Error(`Supabase metadata query failed${detailSuffix}`, { cause: queryError });
   }
   return null;
 }
@@ -910,7 +1002,7 @@ export async function syncCheckpointToSupabase(
     try {
       existingMeta = await getSupabaseCheckpointMeta();
     } catch (metaErr: any) {
-      console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', metaErr?.message || metaErr);
+      console.warn('[Supabase] Refusing write because existing checkpoint metadata could not be verified:', formatSupabaseError(metaErr));
       return { saved: false, version: 0, skippedReason: 'supabase_meta_unreadable' };
     }
   }
@@ -1155,32 +1247,31 @@ export async function syncCheckpointToSupabase(
   const client = getSupabaseRestClient();
   if (client && !savedPg) {
     try {
-      const { error: cpErr } = await client.from('cloud_checkpoints').upsert(
-        {
-          id: 'master',
-          version: nextVersion,
-          encoding: 'gzip-base64',
-          checksum,
-          payload: compressedPayload,
-          school_count: input.stats.schoolCount,
-          non_default_school_count: input.stats.nonDefaultSchoolCount,
-          user_count: input.stats.userCount,
-          non_test_user_count: input.stats.nonTestUserCount,
-          student_count: input.stats.studentCount,
-          request_count: input.stats.requestCount,
-          super_admin_customized: input.superAdminCustomized,
-          super_admin_config_updated_at: input.superAdminConfigUpdatedAt,
-          has_real_data: input.stats.hasRealData,
-          build_id: input.buildId,
-          updated_at: nowIso,
-        },
-        { onConflict: 'id' }
-      );
-      if (cpErr) {
-        console.warn('[Supabase REST] Checkpoint upsert notice:', cpErr.message);
-      } else {
-        savedRest = true;
-      }
+      await withTransientSupabaseRetry(async () => {
+        const { error: cpErr } = await client.from('cloud_checkpoints').upsert(
+          {
+            id: 'master',
+            version: nextVersion,
+            encoding: 'gzip-base64',
+            checksum,
+            payload: compressedPayload,
+            school_count: input.stats.schoolCount,
+            non_default_school_count: input.stats.nonDefaultSchoolCount,
+            user_count: input.stats.userCount,
+            non_test_user_count: input.stats.nonTestUserCount,
+            student_count: input.stats.studentCount,
+            request_count: input.stats.requestCount,
+            super_admin_customized: input.superAdminCustomized,
+            super_admin_config_updated_at: input.superAdminConfigUpdatedAt,
+            has_real_data: input.stats.hasRealData,
+            build_id: input.buildId,
+            updated_at: nowIso,
+          },
+          { onConflict: 'id' }
+        );
+        if (cpErr) throw cpErr;
+      }, 3, 400);
+      savedRest = true;
 
       if (normalizedData) {
         const restOps: Promise<any>[] = [];

@@ -29,7 +29,12 @@ function GlobalOverlays() {
     location.pathname.startsWith('/verify-doc') ||
     location.pathname === '/confidentialite' ||
     location.pathname === '/privacy' ||
-    location.pathname === '/politique-de-confidentialite';
+    location.pathname === '/politique-de-confidentialite' ||
+    location.pathname === '/conditions' ||
+    location.pathname === '/conditions-utilisation' ||
+    location.pathname === '/conditions-d-utilisation' ||
+    location.pathname === '/cgu' ||
+    location.pathname === '/terms';
 
   if (isIsolatedPage) {
     return null;
@@ -164,6 +169,7 @@ const SubscriptionPayment = lazyWithRetry(() => import('./pages/SubscriptionPaym
 const SetupPassword = lazyWithRetry(() => import('./pages/SetupPassword'));
 const DocumentVerification = lazyWithRetry(() => import('./pages/DocumentVerification'));
 const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'));
+const TermsOfService = lazyWithRetry(() => import('./pages/TermsOfService'));
 const BatimentsSalles = lazyWithRetry(() => import('./pages/BatimentsSalles'));
 const MaterialResources = lazyWithRetry(() => import('./pages/MaterialResources'));
 const Bibliotheque = lazyWithRetry(() => import('./pages/Bibliotheque').then(m => ({ default: m.Bibliotheque })));
@@ -279,6 +285,11 @@ export default function App() {
                   <Route path="/confidentialite" element={<PrivacyPolicy />} />
                   <Route path="/privacy" element={<PrivacyPolicy />} />
                   <Route path="/politique-de-confidentialite" element={<PrivacyPolicy />} />
+                  <Route path="/conditions" element={<TermsOfService />} />
+                  <Route path="/conditions-utilisation" element={<TermsOfService />} />
+                  <Route path="/conditions-d-utilisation" element={<TermsOfService />} />
+                  <Route path="/cgu" element={<TermsOfService />} />
+                  <Route path="/terms" element={<TermsOfService />} />
                   <Route path="/public/recrutement/:token" element={<PublicRecruitment />} />
                   <Route path="/public/inscription/:token" element={<PublicEnrollment />} />
                   <Route path="/public/suivi-candidature" element={<PublicTracking />} />

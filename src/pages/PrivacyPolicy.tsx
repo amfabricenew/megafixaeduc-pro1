@@ -749,6 +749,7 @@ export default function PrivacyPolicy() {
           <p>© {new Date().getFullYear()} MégafixaEduc Pro. Tous droits réservés.</p>
           <div className="flex flex-wrap items-center gap-5 print:hidden">
             <Link to="/" className="hover:text-slate-900 transition-colors">Accueil</Link>
+            <Link to="/conditions" className="hover:text-slate-900 transition-colors">Conditions d’utilisation</Link>
             <Link to="/login" className="hover:text-slate-900 transition-colors">Connexion</Link>
             <a href="mailto:megafixatecheduc@gmail.com" className="hover:text-slate-900 transition-colors">Contact</a>
           </div>

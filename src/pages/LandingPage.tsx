@@ -995,6 +995,11 @@ export default function LandingPage() {
                   <p>
                     {t("La plateforme est destinée exclusivement aux administrateurs, secrétaires, enseignants, élèves et parents autorisés par la direction de l'établissement scolaire partenaire.")}
                   </p>
+                  <p className="pt-1">
+                    <Link to="/conditions" className="text-primary-600 hover:underline font-bold">
+                      {t("Consulter les conditions d'utilisation complètes")} →
+                    </Link>
+                  </p>
                 </motion.div>
               )}
 
@@ -1210,7 +1215,7 @@ export default function LandingPage() {
               <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="hover:text-white transition-colors">{t("Accueil")}</button>
               <button onClick={() => scrollToSection('fonctionnalites')} className="hover:text-white transition-colors">{t("Fonctionnalités")}</button>
               <button onClick={() => scrollToSection('apropos')} className="hover:text-white transition-colors">{t("À propos")}</button>
-              <button onClick={() => scrollToSection('conditions')} className="hover:text-white transition-colors">{t("Conditions")}</button>
+              <Link to="/conditions" className="hover:text-white transition-colors">{t("Conditions")}</Link>
               <Link to="/confidentialite" className="hover:text-white transition-colors">{t("Confidentialité")}</Link>
               <button onClick={() => scrollToSection('contact')} className="hover:text-white transition-colors">{t("Nous contacter")}</button>
               <Link to="/login" className="text-primary-400 hover:text-primary-300 font-bold flex items-center gap-1">

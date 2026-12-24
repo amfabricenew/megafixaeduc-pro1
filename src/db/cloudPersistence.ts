@@ -201,7 +201,10 @@ export async function getMasterCheckpointMetaDetailed(): Promise<{
             supaReadOk = true;
           } catch (error) {
             supaError = error;
-            console.warn('Failed to read Supabase checkpoint metadata:', error instanceof Error ? error.message : String(error));
+            const detail = error instanceof Error
+              ? `${error.message}${error.cause ? ` (cause: ${String((error.cause as any)?.message || error.cause)})` : ''}`
+              : String(error);
+            console.warn('Failed to read Supabase checkpoint metadata:', detail);
           }
         })()
       : Promise.resolve(),
@@ -683,7 +686,10 @@ export async function saveMasterCheckpointToCloudSql(
               supaExistingMeta = await getSupabaseCheckpointMeta();
               supaMetaReadOk = true;
             } catch (err) {
-              console.warn('[Supabase] Metadata pre-check warning before PG write:', err instanceof Error ? err.message : String(err));
+              const detail = err instanceof Error
+                ? `${err.message}${err.cause ? ` (cause: ${String((err.cause as any)?.message || err.cause)})` : ''}`
+                : String(err);
+              console.warn('[Supabase] Metadata pre-check warning before PG write:', detail);
             }
           })()
         : Promise.resolve(),
@@ -1137,8 +1143,11 @@ export async function saveMasterCheckpointToCloudSql(
         precomputedChecksum: checksum,
         precomputedPayload: compressedPayload,
         targetVersion: nextVersion,
-        ...(supaExistingMeta ? { knownExistingMeta: supaExistingMeta } : {}),
-      }).catch(() => ({ saved: false }));
+        ...(supaMetaReadOk ? { knownExistingMeta: supaExistingMeta } : {}),
+      }).catch((err) => {
+        console.warn('[Supabase] Post-PG sync warning:', err instanceof Error ? err.message : String(err));
+        return { saved: false };
+      });
       supabaseSynced = Boolean(supaSync?.saved);
     }
 
