@@ -26,7 +26,10 @@ function GlobalOverlays() {
     location.pathname.startsWith('/collecte-enseignant') ||
     location.pathname.startsWith('/f/') ||
     location.pathname.startsWith('/verifier-document') ||
-    location.pathname.startsWith('/verify-doc');
+    location.pathname.startsWith('/verify-doc') ||
+    location.pathname === '/confidentialite' ||
+    location.pathname === '/privacy' ||
+    location.pathname === '/politique-de-confidentialite';
 
   if (isIsolatedPage) {
     return null;
@@ -160,6 +163,7 @@ const SchoolCreationRequestPage = lazyWithRetry(() => import('./pages/SchoolCrea
 const SubscriptionPayment = lazyWithRetry(() => import('./pages/SubscriptionPayment'));
 const SetupPassword = lazyWithRetry(() => import('./pages/SetupPassword'));
 const DocumentVerification = lazyWithRetry(() => import('./pages/DocumentVerification'));
+const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'));
 const BatimentsSalles = lazyWithRetry(() => import('./pages/BatimentsSalles'));
 const MaterialResources = lazyWithRetry(() => import('./pages/MaterialResources'));
 const Bibliotheque = lazyWithRetry(() => import('./pages/Bibliotheque').then(m => ({ default: m.Bibliotheque })));
@@ -272,6 +276,9 @@ export default function App() {
                   <Route path="/setup-password" element={<SetupPassword />} />
                   <Route path="/verifier-document" element={<DocumentVerification />} />
                   <Route path="/verify-doc" element={<DocumentVerification />} />
+                  <Route path="/confidentialite" element={<PrivacyPolicy />} />
+                  <Route path="/privacy" element={<PrivacyPolicy />} />
+                  <Route path="/politique-de-confidentialite" element={<PrivacyPolicy />} />
                   <Route path="/public/recrutement/:token" element={<PublicRecruitment />} />
                   <Route path="/public/inscription/:token" element={<PublicEnrollment />} />
                   <Route path="/public/suivi-candidature" element={<PublicTracking />} />

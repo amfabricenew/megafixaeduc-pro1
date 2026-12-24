@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { 
   Calendar, 
   CheckSquare, 
@@ -350,9 +350,14 @@ export const WorkspacePage: React.FC = () => {
             </button>
           </div>
 
-          <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1">
-            <ShieldCheck size={13} className="text-emerald-500" />
-            <span>Jeton sécurisé strictement en mémoire, aucune persistance locale.</span>
+          <div className="text-[11px] text-slate-400 flex flex-col items-center justify-center gap-1.5">
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck size={13} className="text-emerald-500" />
+              <span>Jeton sécurisé strictement en mémoire, aucune persistance locale.</span>
+            </span>
+            <Link to="/confidentialite#google-api" className="text-indigo-600 hover:underline font-medium">
+              Politique de confidentialité &amp; usage des données Google
+            </Link>
           </div>
         </div>
       ) : (

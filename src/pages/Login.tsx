@@ -1007,6 +1007,11 @@ export default function Login() {
                 Faire une demande de création de compte
               </button>
             </p>
+            <p className="text-[11px] text-slate-500">
+              <Link to="/confidentialite" className="hover:text-slate-300 underline transition-colors">
+                Politique de confidentialité
+              </Link>
+            </p>
           </div>
 
         </div>

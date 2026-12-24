@@ -1010,6 +1010,11 @@ export default function LandingPage() {
                   <p>
                     {t("Mégafixa s'interdit formellement toute revente, transmission ou commercialisation de vos données à des tiers publicitaires. Les données sont chiffrées et stockées de manière sécurisée.")}
                   </p>
+                  <p className="pt-1">
+                    <Link to="/confidentialite" className="text-primary-600 hover:underline font-bold">
+                      {t("Consulter la politique et les règles de confidentialité complètes")} →
+                    </Link>
+                  </p>
                 </motion.div>
               )}
 
@@ -1206,6 +1211,7 @@ export default function LandingPage() {
               <button onClick={() => scrollToSection('fonctionnalites')} className="hover:text-white transition-colors">{t("Fonctionnalités")}</button>
               <button onClick={() => scrollToSection('apropos')} className="hover:text-white transition-colors">{t("À propos")}</button>
               <button onClick={() => scrollToSection('conditions')} className="hover:text-white transition-colors">{t("Conditions")}</button>
+              <Link to="/confidentialite" className="hover:text-white transition-colors">{t("Confidentialité")}</Link>
               <button onClick={() => scrollToSection('contact')} className="hover:text-white transition-colors">{t("Nous contacter")}</button>
               <Link to="/login" className="text-primary-400 hover:text-primary-300 font-bold flex items-center gap-1">
                 {t("Se connecter")}
