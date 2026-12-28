@@ -94,18 +94,19 @@ function getGeminiClient(): GoogleGenAI | null {
   if (STRICT_OFFLINE_MODE) {
     return null; // En mode strict hors-ligne, aucune requête vers l'extérieur n'est autorisée
   }
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!apiKey) {
+    return null;
+  }
   if (!aiClient) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
-      aiClient = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build'
-          }
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
         }
-      });
-    }
+      }
+    });
   }
   return aiClient;
 }
@@ -9483,43 +9484,29 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
   });
 
-  // AI Providers and configuration (Moved here for better visibility and to fix 404)
+  // AI Providers and configuration (Google Gemini only)
   app.get("/api/ai/providers", authenticateToken, (req: any, res) => {
     console.log(`[API] GET /api/ai/providers - User: ${req.user?.email}, School: ${req.schoolId}`);
-    const hasGemini = Boolean(process.env.GEMINI_API_KEY);
-    const hasOpenAI = Boolean(getOpenAIKey());
+    const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim().replace(/^['"]|['"]$/g, ''));
     const schoolId = req.schoolId || 1;
-    const schoolInfo = db.prepare("SELECT ai_provider, ai_email FROM school_info WHERE id = ?").get(schoolId) as any;
+    const schoolInfo = db.prepare("SELECT ai_email FROM school_info WHERE id = ?").get(schoolId) as any;
 
     res.json({
       success: true,
       hasGemini,
-      hasOpenAI,
-      defaultProvider: schoolInfo?.ai_provider || (hasGemini ? "gemini" : (hasOpenAI ? "openai" : "gemini")),
+      defaultProvider: "gemini",
       aiEmail: schoolInfo?.ai_email || "",
       providers: {
         gemini: {
           id: "gemini",
           name: "Google Gemini",
           available: hasGemini,
-          description: "Intelligence Artificielle de pointe par Google (Gemini 3.8 Flash, Gemini Pro, Veo)",
+          description: "Intelligence Artificielle de pointe par Google (Gemini 3.5 Flash Lite, Gemini Helium)",
           models: [
-            { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", type: "chat", default: true, badge: "Recommandé / Rapide" },
-            { id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro", type: "chat", badge: "Raisonnement avancé" },
+            { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", type: "chat", default: true, badge: "Recommandé / Rapide" },
+            { id: "gemini-helium", name: "Gemini Helium", type: "chat", badge: "Équilibré (bascule auto si lent)" },
             { id: "gemini-3.1-flash-image", name: "Gemini Flash Image", type: "image", badge: "Image HD" },
             { id: "gemini-omni-1.1-flash", name: "Veo / Gemini Omni", type: "video", badge: "Vidéo 5s" }
-          ]
-        },
-        openai: {
-          id: "openai",
-          name: "OpenAI ChatGPT",
-          available: hasOpenAI,
-          description: "Modèles GPT d'OpenAI (GPT-4o, GPT-4o Mini, DALL-E 3)",
-          models: [
-            { id: "gpt-4o", name: "ChatGPT 4o (Omni)", type: "chat", default: true, badge: "Ultra Intelligent" },
-            { id: "gpt-4o-mini", name: "ChatGPT 4o Mini", type: "chat", badge: "Rapide & Économique" },
-            { id: "gpt-3.5-turbo", name: "ChatGPT 3.5 Turbo", type: "chat", badge: "Classique" },
-            { id: "dall-e-3", name: "DALL·E 3", type: "image", badge: "Haute Fidélité" }
           ]
         }
       }
@@ -9530,14 +9517,14 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     if (req.user.role !== 'super_admin' && req.user.role !== 'admin' && req.user.role !== 'direction') {
       return res.status(403).json({ error: "Accès refusé" });
     }
-    const { ai_provider, ai_email } = req.body;
+    const { ai_email } = req.body;
     const schoolId = req.schoolId || 1;
 
     try {
-      db.prepare("UPDATE school_info SET ai_provider = ?, ai_email = ? WHERE id = ?")
-        .run(ai_provider || 'gemini', ai_email || null, schoolId);
+      db.prepare("UPDATE school_info SET ai_provider = 'gemini', ai_email = ? WHERE id = ?")
+        .run(ai_email || null, schoolId);
       
-      logActivity(req.user.id, 'UPDATE_SCHOOL_AI_CONFIG', 'SYSTEM', null, { ai_provider, ai_email }, schoolId);
+      logActivity(req.user.id, 'UPDATE_SCHOOL_AI_CONFIG', 'SYSTEM', null, { ai_provider: 'gemini', ai_email }, schoolId);
       res.json({ success: true, message: "Configuration IA de l'établissement mise à jour" });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Erreur lors de la mise à jour" });
@@ -9550,64 +9537,198 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         error: "Le module Assistant IA & Laboratoires n'est pas actif dans la formule d'abonnement de votre établissement."
       });
     }
-    const { message, history, provider = 'gemini', model } = req.body;
-    if (!message) return res.status(400).json({ error: "Message requis" });
-
-    if (provider === 'openai') {
-      try {
-        const schoolId = (req as any).schoolId || 1;
-        const schoolInfo = db.prepare("SELECT ai_email FROM school_info WHERE id = ?").get(schoolId) as any;
-
-        const openaiMessages = [
-          {
-            role: "system",
-            content: "Tu es un assistant vocal et pédagogique intelligent pour le Complexe Scolaire MégafixaEduc. Tu assistes les enseignants, la direction, les élèves et les parents avec clarté, bienveillance, rigueur pédagogique et en français. Sois concis et direct pour une conversation fluide."
-          },
-          ...(history || []).map((item: any) => {
-            let role = item.role === "model" || item.role === "assistant" ? "assistant" : "user";
-            let content = "";
-            if (typeof item.parts?.[0]?.text === "string") content = item.parts[0].text;
-            else if (typeof item.content === "string") content = item.content;
-            else if (typeof item.text === "string") content = item.text;
-            return { role, content };
-          }),
-          { role: "user", content: message }
-        ];
-
-        const text = await callOpenAIChat({
-          model: model || "gpt-4o",
-          messages: openaiMessages,
-          user: schoolInfo?.ai_email || undefined
-        });
-
-        return res.json({ success: true, text, provider: "openai", model: model || "gpt-4o" });
-      } catch (err: any) {
-        return res.status(400).json({ error: err?.message || "Échec de la conversation avec ChatGPT" });
-      }
-    }
+    const { message, history, model } = req.body;
+    if (!message || !String(message).trim()) return res.status(400).json({ error: "Message requis" });
 
     const ai = getGeminiClient();
-    if (!ai) return res.status(500).json({ error: "Client Gemini non configuré" });
+    if (!ai) {
+      return res.status(500).json({ error: "Client Gemini non configuré sur le serveur (GEMINI_API_KEY manquante)." });
+    }
 
-    try {
-      const interaction = await ai.interactions.create({
-        model: model || "gemini-3.8-live",
-        input: message,
-        system_instruction: "Tu es un assistant vocal intelligent pour une école. Parle de manière concise et naturelle en français."
-      });
-      res.json({ success: true, text: interaction.output_text, provider: "gemini", model: model || "gemini-3.8-live" });
-    } catch (error) {
-      try {
-        const fallbackInteraction = await ai.interactions.create({
-          model: "gemini-3.8-flash",
-          input: message,
-          system_instruction: "Tu es un assistant vocal intelligent pour une école. Parle de manière concise et naturelle en français."
+    const extractGeminiText = (interaction: any): string => {
+      if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+        return interaction.output_text.trim();
+      }
+      const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
+      const collected: string[] = [];
+      for (const step of steps) {
+        if (step?.type === "model_output") {
+          if (typeof step?.text === "string" && step.text.trim()) {
+            collected.push(step.text.trim());
+          } else if (Array.isArray(step?.content)) {
+            const text = step.content
+              .filter((c: any) => c?.type === "text" && typeof c?.text === "string")
+              .map((c: any) => c.text)
+              .join("")
+              .trim();
+            if (text) collected.push(text);
+          }
+        }
+      }
+      return collected.join("\n").trim();
+    };
+
+    const formatGeminiError = (err: any): { status: number; message: string } => {
+      const raw = String(err?.message || err || "");
+      const code = Number(err?.status || err?.code || 0);
+      if (raw === "GEMINI_TIMEOUT") {
+        return {
+          status: 504,
+          message: "Gemini a mis trop de temps à répondre. Veuillez réessayer avec Gemini 3.5 Flash Lite."
+        };
+      }
+      if (code === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(raw) || (code === 400 && /API key/i.test(raw))) {
+        return {
+          status: 403,
+          message: "Clé API Gemini invalide ou non autorisée. Vérifiez GEMINI_API_KEY dans les paramètres du serveur."
+        };
+      }
+      if (code === 429 || /RESOURCE_EXHAUSTED|Rate limit|quota/i.test(raw)) {
+        return {
+          status: 429,
+          message: "Quota Gemini atteint pour ce modèle. Essayez Gemini 3.5 Flash Lite ou vérifiez la facturation de votre clé Gemini."
+        };
+      }
+      if (code === 404 || /not found/i.test(raw)) {
+        return {
+          status: 404,
+          message: `Modèle Gemini introuvable : ${raw}`
+        };
+      }
+      return {
+        status: 502,
+        message: raw ? `Gemini : ${raw}` : "Échec de la conversation avec Gemini."
+      };
+    };
+
+    const isFatalGeminiAuthError = (err: any): boolean => {
+      const raw = String(err?.message || err || "");
+      const code = Number(err?.status || err?.code || 0);
+      return code === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(raw) || (code === 400 && /API key/i.test(raw));
+    };
+
+    const geminiSystemInstruction =
+      "Tu es un assistant vocal et pédagogique intelligent pour le Complexe Scolaire MégafixaEduc. Tu assistes les enseignants, la direction, les élèves et les parents avec clarté, bienveillance, rigueur pédagogique et en français. Sois concis et naturel pour une conversation fluide.";
+
+    const historySteps: any[] = [];
+    if (Array.isArray(history)) {
+      for (const item of history.slice(-16)) {
+        if (item?.isError) continue;
+        const text =
+          typeof item?.parts?.[0]?.text === "string"
+            ? item.parts[0].text.trim()
+            : typeof item?.content === "string"
+              ? item.content.trim()
+              : typeof item?.text === "string"
+                ? item.text.trim()
+                : "";
+        if (!text) continue;
+        const isModel = item?.role === "model" || item?.role === "assistant";
+        historySteps.push({
+          type: isModel ? "model_output" : "user_input",
+          content: [{ type: "text", text }]
         });
-        res.json({ success: true, text: fallbackInteraction.output_text, provider: "gemini", model: "gemini-3.8-flash" });
-      } catch (err: any) {
-        res.status(500).json({ error: err?.message || "Échec de la conversation live avec Gemini" });
       }
     }
+
+    const geminiInput: any =
+      historySteps.length > 0
+        ? [
+            ...historySteps,
+            { type: "user_input", content: [{ type: "text", text: String(message) }] }
+          ]
+        : String(message);
+
+    const requestedRaw = typeof model === "string" ? model.trim() : "";
+    const isDeprecatedOrBrokenModel =
+      !requestedRaw ||
+      /^gemini-(1\.5|2\.0|pro$|3\.8|flash-latest|3\.1-pro)/i.test(requestedRaw);
+    const primaryModel = isDeprecatedOrBrokenModel ? "gemini-3.5-flash-lite" : requestedRaw;
+
+    const attempts: Array<{ model: string; useGenerationConfig: boolean; timeoutMs: number }> = [
+      {
+        model: primaryModel,
+        useGenerationConfig: primaryModel === "gemini-3.5-flash-lite" || primaryModel === "gemini-helium",
+        // Keep non-lite timeout short so fallback to fast Gemini 3.5 Flash Lite happens before proxy timeouts
+        timeoutMs: primaryModel === "gemini-3.5-flash-lite" ? 20000 : 12000
+      }
+    ];
+    if (primaryModel !== "gemini-3.5-flash-lite") {
+      attempts.push({ model: "gemini-3.5-flash-lite", useGenerationConfig: true, timeoutMs: 20000 });
+    }
+    attempts.push({ model: "gemini-3.5-flash-lite", useGenerationConfig: false, timeoutMs: 20000 });
+
+    const runGeminiTurn = async (attempt: { model: string; useGenerationConfig: boolean; timeoutMs: number }) => {
+      const generationConfig = attempt.useGenerationConfig
+        ? attempt.model === "gemini-3.5-flash-lite"
+          ? { thinking_level: "minimal" as const }
+          : attempt.model === "gemini-helium"
+            ? { thinking_level: "low" as const }
+            : undefined
+        : undefined;
+
+      const requestPromise = ai.interactions.create({
+        model: attempt.model,
+        input: geminiInput,
+        system_instruction: geminiSystemInstruction,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+        store: false
+      });
+
+      const interaction = await new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("GEMINI_TIMEOUT")), attempt.timeoutMs);
+        requestPromise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
+      if (interaction?.status === "failed") {
+        throw new Error(interaction?.error?.message || "La requête Gemini a échoué.");
+      }
+
+      const text = extractGeminiText(interaction);
+      if (!text) {
+        console.warn(`[AI Live Chat] Empty Gemini output for "${attempt.model}"`, {
+          status: interaction?.status,
+          stepTypes: Array.isArray(interaction?.steps) ? interaction.steps.map((s: any) => s?.type) : []
+        });
+        throw new Error("Gemini n'a renvoyé aucun texte dans sa réponse.");
+      }
+      return text;
+    };
+
+    let lastError: any = null;
+    for (const attempt of attempts) {
+      try {
+        const text = await runGeminiTurn(attempt);
+        return res.json({
+          success: true,
+          text,
+          provider: "gemini",
+          model: attempt.model
+        });
+      } catch (err: any) {
+        lastError = err;
+        console.warn(
+          `[AI Live Chat] Gemini model "${attempt.model}" (cfg=${attempt.useGenerationConfig}) failed:`,
+          err?.status || "",
+          String(err?.message || err).slice(0, 220)
+        );
+        if (isFatalGeminiAuthError(err)) {
+          break;
+        }
+      }
+    }
+
+    const formatted = formatGeminiError(lastError);
+    return res.status(formatted.status).json({ error: formatted.message });
   });
 
 
@@ -27403,114 +27524,7 @@ function executeYearTransition(
     res.json({ success: true });
   });
 
-  // --- AI & GOOGLE AUTH INTEGRATIONS ---
-
-  // Helper functions for OpenAI and Gemini multi-provider support
-  function getOpenAIKey(): string | null {
-    if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim()) {
-      return process.env.OPENAI_API_KEY.trim();
-    }
-    try {
-      const row = db.prepare("SELECT value FROM super_admin_settings WHERE key = 'openai_api_key'").get() as any;
-      if (row && row.value && row.value.trim()) return row.value.trim();
-    } catch (e) {}
-    return null;
-  }
-
-  async function callOpenAIChat({
-    model = "gpt-4o",
-    messages,
-    temperature = 0.7,
-    max_tokens = 1200,
-    user
-  }: {
-    model?: string;
-    messages: Array<{ role: string; content: string }>;
-    temperature?: number;
-    max_tokens?: number;
-    user?: string;
-  }): Promise<string> {
-    if (STRICT_OFFLINE_MODE) {
-      throw new Error("Mode Hors-ligne strict actif : l'accès aux serveurs externes OpenAI est interdit.");
-    }
-    const apiKey = getOpenAIKey();
-    if (!apiKey) {
-      throw new Error("Clé API OpenAI (OPENAI_API_KEY) non configurée sur le serveur. Veuillez ajouter OPENAI_API_KEY dans votre fichier .env pour activer ChatGPT, ou basculer sur Google Gemini.");
-    }
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model || "gpt-4o",
-        messages,
-        temperature,
-        max_tokens,
-        user
-      })
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const errMsg = data?.error?.message || `Erreur HTTP ${response.status} de l'API OpenAI`;
-      throw new Error(`OpenAI: ${errMsg}`);
-    }
-
-    const content = data?.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error("Réponse vide reçue de ChatGPT");
-    }
-    return content;
-  }
-
-  async function callOpenAIImage({
-    prompt,
-    size = "1024x1024",
-    model = "dall-e-3",
-    user
-  }: {
-    prompt: string;
-    size?: string;
-    model?: string;
-    user?: string;
-  }): Promise<string> {
-    if (STRICT_OFFLINE_MODE) {
-      throw new Error("Mode Hors-ligne strict actif : l'accès aux serveurs externes DALL-E / OpenAI est interdit.");
-    }
-    const apiKey = getOpenAIKey();
-    if (!apiKey) {
-      throw new Error("Clé API OpenAI (OPENAI_API_KEY) non configurée sur le serveur. Veuillez ajouter OPENAI_API_KEY dans votre fichier .env pour utiliser DALL-E 3, ou basculer sur Google Gemini Flash Image.");
-    }
-    const response = await fetch("https://api.openai.com/v1/images/generations", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: model || "dall-e-3",
-        prompt,
-        n: 1,
-        size,
-        response_format: "b64_json",
-        user
-      })
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const errMsg = data?.error?.message || `Erreur HTTP ${response.status} de DALL-E 3`;
-      throw new Error(`DALL-E 3: ${errMsg}`);
-    }
-
-    const b64 = data?.data?.[0]?.b64_json;
-    if (!b64) {
-      throw new Error("Aucune image reçue de DALL-E 3");
-    }
-    return `data:image/png;base64,${b64}`;
-  }
+  // --- GOOGLE AUTH INTEGRATIONS ---
 
   // Public endpoint for signup configuration
   app.get("/api/public/config", (req, res) => {
@@ -30173,26 +30187,63 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
           parts: [{ text: message }]
         });
 
-        const modelsToTry = ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
         let generatedReply = "";
 
-        for (const modelName of modelsToTry) {
-          try {
-            const response = await client.models.generateContent({
-              model: modelName,
-              contents: contentsList,
-              config: {
-                systemInstruction,
-                temperature: 0.5,
-              }
-            });
-
-            if (response.text && response.text.trim()) {
-              generatedReply = response.text.trim();
-              break;
+        // Primary: Gemini 3.5 Flash Lite via Interactions API (fast & reliable)
+        try {
+          const interactionInput: any[] = [];
+          if (Array.isArray(history) && history.length > 0) {
+            for (const item of history.slice(-16)) {
+              const t = typeof item?.text === "string" ? item.text.trim() : "";
+              if (!t) continue;
+              interactionInput.push({
+                type: item.role === "user" ? "user_input" : "model_output",
+                content: [{ type: "text", text: t }]
+              });
             }
-          } catch (_modelErr: any) {
-            // Silently try next model or fallback to embedded smart knowledge base
+          }
+          interactionInput.push({
+            type: "user_input",
+            content: [{ type: "text", text: message }]
+          });
+
+          const interaction: any = await Promise.race([
+            client.interactions.create({
+              model: "gemini-3.5-flash-lite",
+              input: interactionInput.length === 1 ? message : interactionInput,
+              system_instruction: systemInstruction,
+              generation_config: { thinking_level: "minimal" },
+              store: false
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("GEMINI_TIMEOUT")), 15000))
+          ]);
+
+          if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+            generatedReply = interaction.output_text.trim();
+          }
+        } catch (primaryErr: any) {
+          console.warn("[AI Assistant] gemini-3.5-flash-lite failed:", primaryErr?.status || "", String(primaryErr?.message || primaryErr).slice(0, 180));
+        }
+
+        // Secondary fallback: gemini-3.1-flash-lite
+        if (!generatedReply) {
+          try {
+            const response = await Promise.race([
+              client.models.generateContent({
+                model: "gemini-3.1-flash-lite",
+                contents: contentsList,
+                config: {
+                  systemInstruction,
+                  temperature: 0.5,
+                }
+              }),
+              new Promise<any>((_, reject) => setTimeout(() => reject(new Error("GEMINI_TIMEOUT")), 12000))
+            ]);
+            if (response?.text && response.text.trim()) {
+              generatedReply = response.text.trim();
+            }
+          } catch (secondaryErr: any) {
+            console.warn("[AI Assistant] gemini-3.1-flash-lite failed:", secondaryErr?.status || "", String(secondaryErr?.message || secondaryErr).slice(0, 180));
           }
         }
 

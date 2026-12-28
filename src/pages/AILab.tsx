@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Sparkles, 
   Image as ImageIcon, 
@@ -9,11 +9,9 @@ import {
   Loader2, 
   Download, 
   Info, 
-  Maximize2, 
   Trash2, 
   AlertCircle, 
   X,
-  Bot,
   Zap,
   CheckCircle2,
   RefreshCw
@@ -22,10 +20,8 @@ import { apiFetch } from '../utils/api';
 import toast from 'react-hot-toast';
 
 export default function AILab() {
-  const [provider, setProvider] = useState<'gemini' | 'openai'>('gemini');
-  const [geminiModel, setGeminiModel] = useState('gemini-3.8-flash');
-  const [openaiModel, setOpenaiModel] = useState('gpt-4o');
-  const [providerConfig, setProviderConfig] = useState<{ hasGemini?: boolean; hasOpenAI?: boolean } | null>(null);
+  const [geminiModel, setGeminiModel] = useState('gemini-3.5-flash-lite');
+  const [providerConfig, setProviderConfig] = useState<{ hasGemini?: boolean } | null>(null);
   const [aiEmail, setAiEmail] = useState('');
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
@@ -44,6 +40,11 @@ export default function AILab() {
   const [mapsResult, setMapsResult] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<any[]>([]);
   const [voiceInput, setVoiceInput] = useState('');
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chatHistory, loading]);
 
   // Fetch AI providers status on mount
   useEffect(() => {
@@ -53,9 +54,6 @@ export default function AILab() {
         if (res.ok) {
           const data = await res.json();
           setProviderConfig(data);
-          if (data.defaultProvider) {
-            setProvider(data.defaultProvider);
-          }
           if (data.aiEmail) {
             setAiEmail(data.aiEmail);
           }
@@ -73,7 +71,7 @@ export default function AILab() {
       const res = await apiFetch('/api/ai/school-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ai_provider: provider, ai_email: aiEmail })
+        body: JSON.stringify({ ai_provider: 'gemini', ai_email: aiEmail })
       });
       const data = await res.json();
       if (res.ok) {
@@ -89,11 +87,12 @@ export default function AILab() {
     }
   };
 
-  const activeModel = provider === 'openai' ? openaiModel : geminiModel;
+  const activeModel = geminiModel;
 
   const sendVoiceMessage = async () => {
-    if (!voiceInput.trim()) return;
+    if (loading || !voiceInput.trim()) return;
     const inputMsg = voiceInput.trim();
+    const cleanHistory = chatHistory.filter((item) => !item.isError);
     const newMessage = { 
       role: 'user', 
       parts: [{ text: inputMsg }] 
@@ -108,36 +107,62 @@ export default function AILab() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           message: inputMsg, 
-          history: chatHistory,
-          provider,
+          history: cleanHistory,
+          provider: 'gemini',
           model: activeModel
         })
       });
       const data = await res.json();
-      if (data.success) {
+      const replyText = typeof data?.text === 'string' ? data.text.trim() : '';
+      if (res.ok && data?.success && replyText) {
         setChatHistory(prev => [
           ...prev, 
           { 
             role: 'model', 
-            parts: [{ text: data.text }],
-            provider: data.provider || provider,
+            parts: [{ text: replyText }],
+            provider: 'gemini',
             model: data.model || activeModel
           }
         ]);
-        // Speak the response
-        if ('speechSynthesis' in window) {
-          const utterance = new SpeechSynthesisUtterance(data.text);
-          utterance.lang = 'fr-FR';
-          window.speechSynthesis.speak(utterance);
+        // Speak the response without letting browser TTS issues break the chat
+        try {
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(replyText);
+            utterance.lang = 'fr-FR';
+            window.speechSynthesis.speak(utterance);
+          }
+        } catch {
+          // Ignore speech synthesis errors
         }
       } else {
-        const msg = data.error || 'Échec du chat';
+        const msg = data?.error || "Aucune réponse reçue de Gemini. Veuillez réessayer.";
         setErrorMessage(msg);
+        setChatHistory(prev => [
+          ...prev,
+          {
+            role: 'model',
+            isError: true,
+            parts: [{ text: msg }],
+            provider: 'gemini',
+            model: activeModel
+          }
+        ]);
         toast.error(msg);
       }
     } catch (error: any) {
       const msg = error?.message || 'Erreur réseau';
       setErrorMessage(msg);
+      setChatHistory(prev => [
+        ...prev,
+        {
+          role: 'model',
+          isError: true,
+          parts: [{ text: msg }],
+          provider: 'gemini',
+          model: activeModel
+        }
+      ]);
       toast.error(msg);
     } finally {
       setLoading(false);
@@ -167,14 +192,14 @@ export default function AILab() {
         body: JSON.stringify({ 
           prompt: prompt.trim(), 
           aspectRatio,
-          provider,
-          model: provider === 'openai' ? 'dall-e-3' : 'gemini-3.1-flash-image'
+          provider: 'gemini',
+          model: 'gemini-3.1-flash-image'
         })
       });
       const data = await res.json();
       if (data.success) {
         setResult(data.data);
-        toast.success(`Image générée avec ${data.provider === 'openai' ? 'DALL·E 3 (OpenAI)' : 'Gemini Flash'} !`);
+        toast.success('Image générée avec Gemini Flash !');
       } else {
         const msg = data.error || 'Échec de la génération';
         setErrorMessage(msg);
@@ -227,7 +252,7 @@ export default function AILab() {
       const res = await apiFetch('/api/ai/ask-maps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: mapsQuery.trim(), provider })
+        body: JSON.stringify({ query: mapsQuery.trim(), provider: 'gemini' })
       });
       const data = await res.json();
       if (data.success) {
@@ -274,7 +299,7 @@ export default function AILab() {
             Laboratoire d'Intelligence Artificielle
           </h1>
           <p className="text-slate-500 text-sm">
-            Basculez librement entre <strong>Google Gemini</strong> et <strong>OpenAI ChatGPT</strong> selon vos besoins pédagogiques.
+            Assistant pédagogique propulsé par <strong>Google Gemini</strong> pour vos échanges, questions et préparations de cours.
           </p>
         </div>
 
@@ -290,10 +315,10 @@ export default function AILab() {
           )}
           {/* Quick Model Indicator */}
           <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-xl text-xs font-bold text-slate-700">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span className={`w-2 h-2 rounded-full ${providerConfig && !providerConfig.hasGemini ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'}`}></span>
             <span>Moteur actif :</span>
-            <span className={`px-2 py-0.5 rounded-md text-[11px] font-black ${provider === 'openai' ? 'bg-emerald-600 text-white' : 'bg-indigo-600 text-white'}`}>
-              {provider === 'openai' ? `ChatGPT (${openaiModel})` : `Gemini (${geminiModel})`}
+            <span className="px-2 py-0.5 rounded-md text-[11px] font-black bg-indigo-600 text-white">
+              Gemini ({geminiModel})
             </span>
           </div>
         </div>
@@ -306,13 +331,13 @@ export default function AILab() {
             <div className="flex-1 space-y-4 w-full">
               <div className="flex items-center gap-2 mb-1">
                 <Info size={16} className="text-primary" />
-                <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">Paramètres du client IA par défaut</h3>
+                <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">Paramètres Google Gemini</h3>
               </div>
               
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-black text-slate-400 uppercase tracking-widest">
-                    Email à utiliser pour les fonctionnalités IA
+                    Email de contact de l'établissement
                   </label>
                   <input
                     type="email"
@@ -325,35 +350,19 @@ export default function AILab() {
 
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-black text-slate-400 uppercase tracking-widest">
-                    Moteur par défaut de l'établissement
+                    Statut serveur Gemini
                   </label>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setProvider('gemini')}
-                      className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all border ${
-                        provider === 'gemini' 
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' 
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      Google Gemini
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (providerConfig && !providerConfig.hasOpenAI) {
-                          toast.error("ChatGPT non configuré sur le serveur (Clé API manquante)");
-                          return;
-                        }
-                        setProvider('openai');
-                      }}
-                      className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all border ${
-                        provider === 'openai' 
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' 
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      } ${providerConfig && !providerConfig.hasOpenAI ? 'opacity-50 grayscale' : ''}`}
-                    >
-                      OpenAI ChatGPT
-                    </button>
+                  <div className={`w-full p-2.5 rounded-xl text-xs font-bold border flex items-center gap-2 ${
+                    providerConfig?.hasGemini
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}>
+                    <span className={`w-2 h-2 rounded-full ${providerConfig?.hasGemini ? 'bg-emerald-500' : 'bg-rose-500'}`}></span>
+                    <span>
+                      {providerConfig?.hasGemini
+                        ? 'Clé GEMINI_API_KEY détectée sur le serveur'
+                        : 'GEMINI_API_KEY absente sur le serveur'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -368,9 +377,6 @@ export default function AILab() {
               <span>Sauvegarder</span>
             </button>
           </div>
-          <p className="mt-3 text-[10px] text-slate-500 italic">
-            * Ces paramètres définissent le client par défaut pour tous les utilisateurs de l'établissement dans le laboratoire IA.
-          </p>
         </div>
       )}
 
@@ -380,79 +386,31 @@ export default function AILab() {
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <Zap className="text-amber-400" size={18} />
-              <span className="text-xs font-black uppercase tracking-widest text-slate-300">Sélection du modèle d'IA</span>
+              <span className="text-xs font-black uppercase tracking-widest text-slate-300">Moteur Google Gemini</span>
             </div>
             <p className="text-xs text-slate-400">
-              Choisissez l'intelligence artificielle qui alimentera vos requêtes, prompts et conversations.
+              Choisissez la variante Gemini utilisée pour vos discussions pédagogiques et administratives.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-            {/* Provider Switch Buttons */}
-            <div className="flex bg-slate-800/80 p-1 rounded-2xl border border-white/10 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => { setProvider('gemini'); setErrorMessage(null); }}
-                className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
-                  provider === 'gemini'
-                    ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md shadow-indigo-500/30'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Sparkles size={16} className={provider === 'gemini' ? 'text-amber-300' : 'text-slate-400'} />
-                <span>Google Gemini</span>
-                {provider === 'gemini' && <CheckCircle2 size={14} className="text-white" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (providerConfig && !providerConfig.hasOpenAI) {
-                    setErrorMessage("ChatGPT n'est pas encore configuré. Un administrateur doit ajouter une clé API OpenAI dans les Paramètres > Services IA pour activer ce moteur.");
-                    return;
-                  }
-                  setProvider('openai'); 
-                  setErrorMessage(null); 
-                }}
-                className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all ${
-                  provider === 'openai'
-                    ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-500/30'
-                    : 'text-slate-400 hover:text-white'
-                } ${providerConfig && !providerConfig.hasOpenAI ? 'opacity-50 grayscale cursor-not-allowed' : ''}`}
-                title={providerConfig && !providerConfig.hasOpenAI ? "Configuration requise dans les Paramètres" : ""}
-              >
-                <Bot size={16} className={provider === 'openai' ? 'text-emerald-300' : 'text-slate-400'} />
-                <div className="flex flex-col items-start leading-none gap-0.5">
-                  <span>OpenAI ChatGPT</span>
-                  {providerConfig && !providerConfig.hasOpenAI && <span className="text-[9px] text-rose-300 font-bold uppercase">Non configuré</span>}
-                </div>
-                {provider === 'openai' && <CheckCircle2 size={14} className="text-white" />}
-              </button>
+            <div className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white text-xs font-black shadow-md shadow-indigo-500/30">
+              <Sparkles size={16} className="text-amber-300" />
+              <span>Google Gemini</span>
+              <CheckCircle2 size={14} className="text-white" />
             </div>
 
             {/* Model Sub-Select */}
             <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-2xl border border-white/10 w-full sm:w-auto">
               <span className="text-[11px] font-bold text-slate-400">Variante :</span>
-              {provider === 'openai' ? (
-                <select
-                  value={openaiModel}
-                  onChange={(e) => setOpenaiModel(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-emerald-300 outline-none cursor-pointer py-1"
-                >
-                  <option value="gpt-4o" className="bg-slate-900 text-white">GPT-4o (Ultra Intelligent & Polyvalent)</option>
-                  <option value="gpt-4o-mini" className="bg-slate-900 text-white">GPT-4o Mini (Ultra Rapide & Léger)</option>
-                  <option value="gpt-3.5-turbo" className="bg-slate-900 text-white">GPT-3.5 Turbo (Classique)</option>
-                </select>
-              ) : (
-                <select
-                  value={geminiModel}
-                  onChange={(e) => setGeminiModel(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-indigo-300 outline-none cursor-pointer py-1"
-                >
-                  <option value="gemini-3.8-flash" className="bg-slate-900 text-white">Gemini 3.8 Flash (Équilibré & Rapide)</option>
-                  <option value="gemini-3.1-pro-preview" className="bg-slate-900 text-white">Gemini 3.1 Pro (Raisonnement Complexe)</option>
-                </select>
-              )}
+              <select
+                value={geminiModel}
+                onChange={(e) => setGeminiModel(e.target.value)}
+                className="bg-transparent text-xs font-bold text-indigo-300 outline-none cursor-pointer py-1"
+              >
+                <option value="gemini-3.5-flash-lite" className="bg-slate-900 text-white">Gemini 3.5 Flash Lite (Rapide & Recommandé)</option>
+                <option value="gemini-helium" className="bg-slate-900 text-white">Gemini Helium (Équilibré, bascule auto si lent)</option>
+              </select>
             </div>
           </div>
         </div>
@@ -467,7 +425,7 @@ export default function AILab() {
           <Mic size={18} />
           <span>Conversation Live & Texte</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
-            {provider === 'openai' ? 'ChatGPT' : 'Gemini'}
+            Gemini
           </span>
         </button>
 
@@ -478,7 +436,7 @@ export default function AILab() {
           <ImageIcon size={18} />
           <span>Générateur d'Images</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">
-            {provider === 'openai' ? 'DALL·E 3' : 'Gemini Flash'}
+            Gemini Flash
           </span>
         </button>
 
@@ -501,40 +459,28 @@ export default function AILab() {
         </button>
       </div>
 
-      {/* Error / Provider Notice Alert */}
+      {/* Missing GEMINI_API_KEY Notice */}
+      {providerConfig && !providerConfig.hasGemini && (
+        <div className="bg-rose-50 border border-rose-200 p-4 rounded-2xl flex items-start gap-3 text-rose-900 shadow-sm">
+          <AlertCircle className="text-rose-600 shrink-0 mt-0.5" size={20} />
+          <div>
+            <h4 className="text-xs font-black uppercase tracking-wider text-rose-800">Clé Gemini non détectée sur le serveur</h4>
+            <p className="text-sm mt-0.5 text-rose-800 leading-relaxed">
+              Vérifiez que la variable d'environnement <strong>GEMINI_API_KEY</strong> est bien ajoutée sur votre serveur (sans espaces ni guillemets) puis redémarrez le service.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Error Notice Alert */}
       {errorMessage && (
         <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl flex items-start justify-between gap-3 text-amber-900 shadow-sm">
           <div className="flex items-start gap-3">
             <AlertCircle className="text-amber-600 shrink-0 mt-0.5" size={20} />
             <div>
-              <h4 className="text-xs font-black uppercase tracking-wider text-amber-800">Information du Moteur IA</h4>
+              <h4 className="text-xs font-black uppercase tracking-wider text-amber-800">Information Gemini</h4>
               <p className="text-sm mt-0.5 text-amber-800 leading-relaxed">{errorMessage}</p>
               <div className="flex items-center gap-2 mt-3">
-                {provider === 'openai' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProvider('gemini');
-                      setErrorMessage(null);
-                      toast.success('Bascule sur Google Gemini effectuée !');
-                    }}
-                    className="text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-xl transition-colors shadow-sm"
-                  >
-                    🌟 Basculer sur Google Gemini
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProvider('openai');
-                      setErrorMessage(null);
-                      toast.success('Bascule sur ChatGPT effectuée !');
-                    }}
-                    className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl transition-colors shadow-sm"
-                  >
-                    🤖 Basculer sur OpenAI ChatGPT
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setErrorMessage(null)}
@@ -564,7 +510,7 @@ export default function AILab() {
                       Description (Prompt)
                     </label>
                     <span className="text-[10px] font-bold text-slate-400">
-                      {activeTab === 'image' && provider === 'openai' ? 'Moteur : DALL·E 3' : activeTab === 'image' ? 'Moteur : Gemini Flash' : 'Moteur : Google Veo'}
+                      {activeTab === 'image' ? 'Moteur : Gemini Flash' : 'Moteur : Google Veo'}
                     </span>
                   </div>
                   <textarea
@@ -627,15 +573,11 @@ export default function AILab() {
                 <button
                   onClick={activeTab === 'image' ? generateImage : generateVideo}
                   disabled={loading}
-                  className={`w-full py-4 text-white font-bold rounded-2xl flex items-center justify-center gap-2 transition-all disabled:opacity-50 shadow-lg ${
-                    provider === 'openai' && activeTab === 'image'
-                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-                      : 'bg-primary hover:bg-primary/90 shadow-primary/20'
-                  }`}
+                  className="w-full py-4 text-white font-bold rounded-2xl flex items-center justify-center gap-2 transition-all disabled:opacity-50 shadow-lg bg-primary hover:bg-primary/90 shadow-primary/20"
                 >
                   {loading ? <Loader2 className="animate-spin" /> : <Sparkles size={20} />}
                   <span>
-                    {loading ? 'Génération en cours...' : activeTab === 'image' ? `Générer avec ${provider === 'openai' ? 'DALL·E 3' : 'Gemini Flash'}` : 'Générer la Vidéo (Veo)'}
+                    {loading ? 'Génération en cours...' : activeTab === 'image' ? 'Générer avec Gemini Flash' : 'Générer la Vidéo (Veo)'}
                   </span>
                 </button>
               </div>
@@ -656,22 +598,18 @@ export default function AILab() {
                   className="w-full py-4 bg-primary text-white font-bold rounded-2xl flex items-center justify-center gap-2 hover:bg-primary/90 transition-all disabled:opacity-50 shadow-lg shadow-primary/20"
                 >
                   {loading ? <Loader2 className="animate-spin" /> : <MapPin size={20} />}
-                  <span>{loading ? 'Recherche en cours...' : `Consulter (${provider === 'openai' ? 'ChatGPT' : 'Gemini Maps'})`}</span>
+                  <span>{loading ? 'Recherche en cours...' : 'Consulter (Gemini Maps)'}</span>
                 </button>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto animate-pulse mb-2 ${
-                  provider === 'openai' ? 'bg-emerald-100 text-emerald-600' : 'bg-primary/10 text-primary'
-                }`}>
-                  {provider === 'openai' ? <Bot size={32} /> : <Mic size={32} />}
+                <div className="w-16 h-16 rounded-full flex items-center justify-center mx-auto animate-pulse mb-2 bg-primary/10 text-primary">
+                  <Mic size={32} />
                 </div>
 
                 <div className="text-center">
-                  <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wider ${
-                    provider === 'openai' ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'
-                  }`}>
-                    {provider === 'openai' ? `Assistant ChatGPT (${openaiModel})` : `Assistant Gemini (${geminiModel})`}
+                  <span className="inline-block px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-indigo-100 text-indigo-800">
+                    Assistant Gemini ({geminiModel})
                   </span>
                 </div>
 
@@ -682,16 +620,14 @@ export default function AILab() {
                       type="text"
                       value={voiceInput}
                       onChange={(e) => setVoiceInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && sendVoiceMessage()}
+                      onKeyDown={(e) => e.key === 'Enter' && !loading && sendVoiceMessage()}
                       placeholder="Posez une question pédagogique ou administrative..."
                       className="flex-1 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-primary"
                     />
                     <button
                       onClick={sendVoiceMessage}
                       disabled={loading || !voiceInput.trim()}
-                      className={`p-3 text-white rounded-xl transition-all shadow-md ${
-                        provider === 'openai' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-primary hover:bg-primary/90'
-                      }`}
+                      className="p-3 text-white rounded-xl transition-all shadow-md bg-primary hover:bg-primary/90 disabled:opacity-50"
                     >
                       <Send size={18} />
                     </button>
@@ -710,7 +646,7 @@ export default function AILab() {
                 )}
 
                 <p className="text-[10px] text-slate-500 text-center leading-relaxed">
-                  L'IA répond par écrit et via la synthèse vocale intégrée au navigateur.
+                  Gemini répond par écrit et via la synthèse vocale intégrée au navigateur.
                 </p>
               </div>
             )}
@@ -719,9 +655,7 @@ export default function AILab() {
           <div className="bg-blue-50 p-4 rounded-2xl border border-blue-100 flex items-start gap-3">
             <Info className="text-blue-500 shrink-0 mt-0.5" size={18} />
             <p className="text-[11px] text-blue-700 leading-relaxed">
-              <strong>Multi-Modèles :</strong> Vous pouvez basculer d'une IA à l'autre en direct. 
-              <strong> OpenAI ChatGPT</strong> excelle en rédaction et synthèse de devoirs, tandis que 
-              <strong> Google Gemini</strong> propose l'intégration native avec Google Maps et Veo vidéo.
+              <strong>Google Gemini :</strong> Assistant pédagogique et administratif intégré avec réponse rapide via <strong>Gemini 3.5 Flash Lite</strong>.
             </p>
           </div>
         </div>
@@ -733,7 +667,7 @@ export default function AILab() {
             <div className="p-4 bg-slate-800/50 border-b border-white/5 flex items-center justify-between">
               <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
                 <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
-                Aperçu et Interaction • {provider === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}
+                Aperçu et Interaction • Google Gemini
               </span>
               <div className="flex items-center gap-2">
                 {result && (
@@ -752,16 +686,16 @@ export default function AILab() {
             <div className="flex-1 flex items-center justify-center p-6 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-slate-800 via-slate-900 to-slate-950 overflow-hidden">
               {loading && !chatHistory.length ? (
                 <div className="flex flex-col items-center gap-4">
-                  <Loader2 className={`w-12 h-12 animate-spin ${provider === 'openai' ? 'text-emerald-400' : 'text-primary'}`} />
+                  <Loader2 className="w-12 h-12 animate-spin text-primary" />
                   <p className="text-slate-400 text-sm font-medium animate-pulse">
-                    {provider === 'openai' ? 'ChatGPT prépare votre résultat...' : 'Gemini prépare votre résultat...'}
+                    Gemini prépare votre résultat...
                   </p>
                 </div>
               ) : activeTab === 'maps' && mapsResult ? (
                 <div className="w-full max-w-2xl bg-white/5 backdrop-blur-md rounded-2xl p-6 text-slate-200 font-sans text-sm leading-relaxed border border-white/10 max-h-[420px] overflow-y-auto">
                   <div className="flex items-center gap-2 mb-3 text-xs font-black text-emerald-400 uppercase tracking-widest">
                     <MapPin size={14} />
-                    <span>Réponse Géographique ({provider === 'openai' ? 'ChatGPT' : 'Gemini Maps'})</span>
+                    <span>Réponse Géographique (Gemini Maps)</span>
                   </div>
                   {mapsResult}
                 </div>
@@ -771,18 +705,18 @@ export default function AILab() {
                     <div key={i} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                       {msg.role === 'model' && (
                         <div className="flex items-center gap-1.5 mb-1 px-1">
-                          <span className={`text-[10px] font-black px-1.5 py-0.2 rounded ${
-                            msg.provider === 'openai' ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' : 'bg-indigo-950 text-indigo-400 border border-indigo-800'
-                          }`}>
-                            {msg.provider === 'openai' ? '🤖 ChatGPT' : '🌟 Gemini'}
+                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded bg-indigo-950 text-indigo-400 border border-indigo-800">
+                            🌟 Gemini
                           </span>
                           <span className="text-[10px] text-slate-500">{msg.model || ''}</span>
                         </div>
                       )}
-                      <div className={`max-w-[85%] p-3.5 rounded-2xl text-sm leading-relaxed ${
+                      <div className={`max-w-[85%] p-3.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
                         msg.role === 'user' 
                           ? 'bg-primary text-white rounded-tr-none' 
-                          : 'bg-slate-800 text-slate-200 rounded-tl-none border border-white/5'
+                          : msg.isError
+                            ? 'bg-amber-950/70 text-amber-200 rounded-tl-none border border-amber-500/40'
+                            : 'bg-slate-800 text-slate-200 rounded-tl-none border border-white/5'
                       }`}>
                         {msg.parts[0]?.text}
                       </div>
@@ -793,7 +727,7 @@ export default function AILab() {
                     <div className="flex flex-col items-start">
                       <div className="flex items-center gap-1.5 mb-1 px-1">
                         <span className="text-[10px] font-black text-slate-400">
-                          {provider === 'openai' ? '🤖 ChatGPT tape...' : '🌟 Gemini répond...'}
+                          🌟 Gemini répond...
                         </span>
                       </div>
                       <div className="bg-slate-800 p-3 rounded-2xl rounded-tl-none border border-white/5 flex gap-1.5">
@@ -806,14 +740,12 @@ export default function AILab() {
 
                   {!chatHistory.length && (
                     <div className="m-auto text-center space-y-4 py-8">
-                      <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto border border-white/10 ${
-                        provider === 'openai' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-white/5 text-slate-600'
-                      }`}>
-                        {provider === 'openai' ? <Bot size={40} /> : <Mic size={40} />}
+                      <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto border border-white/10 bg-white/5 text-slate-600">
+                        <Mic size={40} />
                       </div>
                       <div className="space-y-1">
                         <p className="text-slate-300 text-sm font-bold">
-                          Conversation avec {provider === 'openai' ? `ChatGPT (${openaiModel})` : `Gemini (${geminiModel})`}
+                          Conversation avec Gemini ({geminiModel})
                         </p>
                         <p className="text-slate-500 text-xs max-w-sm mx-auto">
                           Tapez votre message à gauche pour démarrer une session pédagogique interactive.
@@ -821,6 +753,7 @@ export default function AILab() {
                       </div>
                     </div>
                   )}
+                  <div ref={chatEndRef} />
                 </div>
               ) : result ? (
                 <div className="relative group max-h-[420px] flex items-center justify-center">
@@ -856,7 +789,7 @@ export default function AILab() {
                   <div className="space-y-1">
                     <p className="text-slate-300 text-sm font-bold">Prêt pour la génération</p>
                     <p className="text-slate-500 text-xs">
-                      Moteur sélectionné : <strong>{provider === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}</strong>
+                      Moteur sélectionné : <strong>Google Gemini</strong>
                     </p>
                   </div>
                 </div>
