@@ -19,9 +19,12 @@ declare global {
   var _supabaseSchemaPromise: Promise<void> | undefined;
   var _supabaseMissingSchemaAt: number | undefined;
   var _supabaseMissingSchemaUrl: string | undefined;
+  var _supabaseRestUnreachableAt: number | undefined;
+  var _supabaseRestUnreachableUrl: string | undefined;
 }
 
 const MISSING_SCHEMA_COOLDOWN_MS = 60_000;
+const UNREACHABLE_COOLDOWN_MS = 60_000;
 
 export type SupabaseIntegrationMode = 'dual' | 'supabase_pg' | 'supabase_rest' | 'none';
 
@@ -147,10 +150,17 @@ function formatSupabaseError(err: unknown): string {
     return base || String(err);
   }
   const obj = err as Record<string, any>;
+  const msg = String(obj.message || obj.error_description || '').trim();
+  const rawDetails = typeof obj.details === 'string' ? obj.details.trim() : '';
+  const compactDetails = rawDetails
+    ? rawDetails.replace(/\s+/g, ' ').slice(0, 260)
+    : '';
+  const includeDetails = Boolean(compactDetails && compactDetails !== msg && !msg.includes(compactDetails));
   const parts = [
     obj.code ? `[${obj.code}]` : '',
     obj.status ? `(HTTP ${obj.status})` : '',
-    obj.message || obj.error_description || obj.details || '',
+    msg || compactDetails,
+    includeDetails ? `details: ${compactDetails}` : '',
     obj.hint ? `hint: ${obj.hint}` : '',
   ].filter(Boolean);
   if (parts.length > 0) return parts.join(' ');
@@ -195,6 +205,55 @@ function isSupabaseSchemaCooldownActive(): boolean {
   if (!global._supabaseMissingSchemaAt) return false;
   if (global._supabaseMissingSchemaUrl !== getSupabaseUrl()) return false;
   return Date.now() - global._supabaseMissingSchemaAt < MISSING_SCHEMA_COOLDOWN_MS;
+}
+
+function isNetworkUnreachableSupabaseError(err: unknown): boolean {
+  const anyErr = (err && typeof err === 'object' ? err : {}) as Record<string, any>;
+  const code = String(anyErr.code || anyErr.cause?.code || '').toUpperCase();
+  if (
+    ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'UND_ERR_ABORTED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code)
+  ) {
+    return true;
+  }
+  const detail = formatSupabaseError(err).toLowerCase();
+  return /fetch failed|proxy response \(5\d\d\)|request was cancelled|enotfound|econnrefused|econnreset|etimedout|eai_again|socket hang up|network|timed out/.test(
+    detail
+  );
+}
+
+function noteUnreachableSupabaseRest(context: string, detail: string): void {
+  const currentUrl = getSupabaseUrl();
+  const now = Date.now();
+  const shouldLog =
+    !global._supabaseRestUnreachableAt ||
+    global._supabaseRestUnreachableUrl !== currentUrl ||
+    now - global._supabaseRestUnreachableAt >= UNREACHABLE_COOLDOWN_MS;
+  global._supabaseRestUnreachableAt = now;
+  global._supabaseRestUnreachableUrl = currentUrl;
+  if (shouldLog) {
+    let host = currentUrl || 'Supabase';
+    try {
+      host = new URL(currentUrl).host;
+    } catch {
+      // keep raw label
+    }
+    console.warn(
+      `[Supabase REST] Endpoint ${host} temporarily unreachable (${context}: ${detail}). Pausing Supabase REST sync for 60s before retrying.`
+    );
+  }
+}
+
+function isSupabaseUnreachableCooldownActive(): boolean {
+  if (!global._supabaseRestUnreachableAt) return false;
+  if (global._supabaseRestUnreachableUrl !== getSupabaseUrl()) return false;
+  return Date.now() - global._supabaseRestUnreachableAt < UNREACHABLE_COOLDOWN_MS;
+}
+
+function clearSupabaseRestHealthFlags(): void {
+  global._supabaseMissingSchemaAt = undefined;
+  global._supabaseMissingSchemaUrl = undefined;
+  global._supabaseRestUnreachableAt = undefined;
+  global._supabaseRestUnreachableUrl = undefined;
 }
 
 function isTransientSupabaseError(err: unknown): boolean {
@@ -351,8 +410,7 @@ export async function testSupabaseConnection(): Promise<{
           lastError = error.message;
         }
       } else {
-        global._supabaseMissingSchemaAt = undefined;
-        global._supabaseMissingSchemaUrl = undefined;
+        clearSupabaseRestHealthFlags();
         restOk = true;
       }
     } catch (err: any) {
@@ -811,7 +869,7 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
 
   const client = getSupabaseRestClient();
   if (client) {
-    if (isSupabaseSchemaCooldownActive()) {
+    if (isSupabaseSchemaCooldownActive() || isSupabaseUnreachableCooldownActive()) {
       return null;
     }
     try {
@@ -829,8 +887,7 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
         return row;
       }, 3, 350);
 
-      global._supabaseMissingSchemaAt = undefined;
-      global._supabaseMissingSchemaUrl = undefined;
+      clearSupabaseRestHealthFlags();
 
       if (data) {
         return {
@@ -857,8 +914,12 @@ export async function getSupabaseCheckpointMeta(): Promise<CloudCheckpointMeta |
         noteMissingSupabaseSchema('metadata read');
         return null;
       }
-      queryError = err;
       const detail = formatSupabaseError(err);
+      if (isNetworkUnreachableSupabaseError(err)) {
+        noteUnreachableSupabaseRest('metadata read', detail);
+        return null;
+      }
+      queryError = err;
       errors.push(`REST: ${detail}`);
       console.warn('[Supabase REST] Metadata error:', detail);
     }
@@ -1055,6 +1116,9 @@ export async function syncCheckpointToSupabase(
   if (!isSupabasePgConfigured() && isSupabaseSchemaCooldownActive()) {
     return { saved: false, version: 0, skippedReason: 'supabase_schema_missing' };
   }
+  if (!isSupabasePgConfigured() && isSupabaseUnreachableCooldownActive()) {
+    return { saved: false, version: 0, skippedReason: 'supabase_unreachable' };
+  }
 
   let existingMeta: CloudCheckpointMeta | null = null;
   if (options.knownExistingMeta !== undefined) {
@@ -1068,6 +1132,9 @@ export async function syncCheckpointToSupabase(
     }
     if (!isSupabasePgConfigured() && isSupabaseSchemaCooldownActive()) {
       return { saved: false, version: 0, skippedReason: 'supabase_schema_missing' };
+    }
+    if (!isSupabasePgConfigured() && isSupabaseUnreachableCooldownActive()) {
+      return { saved: false, version: 0, skippedReason: 'supabase_unreachable' };
     }
   }
 
@@ -1309,7 +1376,7 @@ export async function syncCheckpointToSupabase(
   }
 
   const client = getSupabaseRestClient();
-  if (client && !savedPg && !isSupabaseSchemaCooldownActive()) {
+  if (client && !savedPg && !isSupabaseSchemaCooldownActive() && !isSupabaseUnreachableCooldownActive()) {
     try {
       await withTransientSupabaseRetry(async () => {
         const { error: cpErr } = await client.from('cloud_checkpoints').upsert(
@@ -1335,8 +1402,7 @@ export async function syncCheckpointToSupabase(
         );
         if (cpErr) throw cpErr;
       }, 3, 400);
-      global._supabaseMissingSchemaAt = undefined;
-      global._supabaseMissingSchemaUrl = undefined;
+      clearSupabaseRestHealthFlags();
       savedRest = true;
 
       if (normalizedData) {
