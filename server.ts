@@ -9484,29 +9484,195 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
   });
 
+  function buildSchoolGeminiContext(rawSchoolId: number | undefined | null, reqUser: any, requestedYearId?: number | null) {
+    const userRole = String(reqUser?.role || 'utilisateur');
+    const userName = String(reqUser?.nom || reqUser?.email || 'Utilisateur').trim();
+    const userHasOwnSchool = Boolean(reqUser?.school_id);
+    const effectiveSchoolId =
+      userRole === 'super_admin' && !userHasOwnSchool
+        ? null
+        : (Number(reqUser?.school_id || rawSchoolId) || null);
+
+    if (!effectiveSchoolId) {
+      return {
+        isSchoolAccount: false,
+        schoolName: null as string | null,
+        contextBlock:
+          `--- CONTEXTE DE SESSION ---\n` +
+          `- Compte connecté : ${userName} (Rôle : ${userRole} — gestion globale de la plateforme MégafixaEduc Pro, aucun compte école spécifique sélectionné).`
+      };
+    }
+
+    let schoolInfo: any = null;
+    try {
+      schoolInfo = db.prepare(
+        `SELECT id, nom, code_ecole, slogan, adresse, telephone, email, site_web, pays, devise,
+                nom_fondateur, contact_fondateur, periode_active, langue
+         FROM school_info WHERE id = ?`
+      ).get(effectiveSchoolId);
+    } catch {}
+
+    let activeYear: any = null;
+    try {
+      if (requestedYearId) {
+        activeYear = db.prepare(
+          `SELECT id, libelle, date_debut, date_fin FROM annees_scolaires WHERE id = ? AND school_id = ?`
+        ).get(requestedYearId, effectiveSchoolId);
+      }
+      if (!activeYear) {
+        activeYear = db.prepare(
+          `SELECT id, libelle, date_debut, date_fin FROM annees_scolaires WHERE school_id = ? AND est_active = 1 LIMIT 1`
+        ).get(effectiveSchoolId);
+      }
+      if (!activeYear) {
+        activeYear = db.prepare(
+          `SELECT id, libelle, date_debut, date_fin FROM annees_scolaires WHERE school_id = ? ORDER BY id DESC LIMIT 1`
+        ).get(effectiveSchoolId);
+      }
+    } catch {}
+
+    let studentsCount = 0;
+    try {
+      if (activeYear?.id) {
+        const row: any = db.prepare(
+          `SELECT COUNT(DISTINCT ea.eleve_id) as count
+           FROM eleve_annees ea
+           JOIN eleves e ON e.id = ea.eleve_id
+           WHERE ea.school_id = ? AND ea.annee_id = ?
+             AND (e.statut_scolaire IS NULL OR e.statut_scolaire != 'Abandon')
+             AND (e.est_abandonne IS NULL OR e.est_abandonne = 0)`
+        ).get(effectiveSchoolId, activeYear.id);
+        studentsCount = Number(row?.count || 0);
+      }
+      if (studentsCount === 0) {
+        const row: any = db.prepare(
+          `SELECT COUNT(*) as count FROM eleves
+           WHERE school_id = ?
+             AND (statut_scolaire IS NULL OR statut_scolaire != 'Abandon')
+             AND (est_abandonne IS NULL OR est_abandonne = 0)`
+        ).get(effectiveSchoolId);
+        studentsCount = Number(row?.count || 0);
+      }
+    } catch {}
+
+    let teachersCount = 0;
+    try {
+      const row: any = db.prepare(`SELECT COUNT(*) as count FROM enseignants WHERE school_id = ?`).get(effectiveSchoolId);
+      teachersCount = Number(row?.count || 0);
+    } catch {}
+
+    let classesRows: any[] = [];
+    try {
+      classesRows = activeYear?.id
+        ? db.prepare(
+            `SELECT nom, niveau, cycle, frais_inscription, frais_scolarite, devise
+             FROM classes WHERE school_id = ? AND annee_id = ? ORDER BY cycle, nom LIMIT 40`
+          ).all(effectiveSchoolId, activeYear.id)
+        : db.prepare(
+            `SELECT nom, niveau, cycle, frais_inscription, frais_scolarite, devise
+             FROM classes WHERE school_id = ? ORDER BY cycle, nom LIMIT 40`
+          ).all(effectiveSchoolId);
+    } catch {}
+
+    let subjectsRows: any[] = [];
+    try {
+      subjectsRows = db.prepare(
+        `SELECT nom, cycle FROM matieres WHERE school_id = ? ORDER BY nom LIMIT 40`
+      ).all(effectiveSchoolId);
+    } catch {}
+
+    let directorInfo: any = null;
+    let adminInfo: any = null;
+    try {
+      directorInfo = db.prepare(
+        `SELECT nom, email, telephone, role FROM utilisateurs
+         WHERE school_id = ? AND role IN ('direction', 'censeur') ORDER BY id ASC LIMIT 1`
+      ).get(effectiveSchoolId);
+    } catch {}
+    try {
+      adminInfo = db.prepare(
+        `SELECT nom, email, telephone, role FROM utilisateurs
+         WHERE school_id = ? AND role = 'admin' ORDER BY id ASC LIMIT 1`
+      ).get(effectiveSchoolId);
+    } catch {}
+
+    const schoolName = schoolInfo?.nom || `Établissement #${effectiveSchoolId}`;
+    const devise = schoolInfo?.devise || 'FCFA';
+    const classesSummary = classesRows.length
+      ? classesRows
+          .map((c: any) => {
+            const feeParts: string[] = [];
+            if (Number(c.frais_inscription) > 0) feeParts.push(`inscription ${c.frais_inscription} ${c.devise || devise}`);
+            if (Number(c.frais_scolarite) > 0) feeParts.push(`scolarité ${c.frais_scolarite} ${c.devise || devise}`);
+            const feeText = feeParts.length ? ` (${feeParts.join(', ')})` : '';
+            return `${c.nom}${c.cycle ? ` [${c.cycle}]` : ''}${feeText}`;
+          })
+          .join(' ; ')
+      : 'Aucune classe enregistrée';
+    const subjectsSummary = subjectsRows.length
+      ? subjectsRows.map((m: any) => m.nom).join(', ')
+      : 'Aucune matière enregistrée';
+
+    const lines = [
+      `--- INFORMATIONS OFFICIELLES DU COMPTE ÉCOLE CONNECTÉ (CONFIDENTIEL À CET ÉTABLISSEMENT) ---`,
+      `- Nom de l'établissement : ${schoolName}`,
+      schoolInfo?.code_ecole ? `- Code école : ${schoolInfo.code_ecole}` : null,
+      schoolInfo?.slogan ? `- Slogan / Devise : ${schoolInfo.slogan}` : null,
+      schoolInfo?.adresse ? `- Adresse : ${schoolInfo.adresse}` : null,
+      schoolInfo?.pays ? `- Pays : ${schoolInfo.pays}` : null,
+      schoolInfo?.telephone ? `- Téléphone : ${schoolInfo.telephone}` : null,
+      schoolInfo?.email ? `- Email : ${schoolInfo.email}` : null,
+      schoolInfo?.site_web ? `- Site web : ${schoolInfo.site_web}` : null,
+      schoolInfo?.nom_fondateur ? `- Fondateur : ${schoolInfo.nom_fondateur}${schoolInfo?.contact_fondateur ? ` (${schoolInfo.contact_fondateur})` : ''}` : null,
+      directorInfo ? `- Direction / Censeur : ${directorInfo.nom} (${directorInfo.telephone || directorInfo.email || 'contact non renseigné'})` : null,
+      adminInfo ? `- Administrateur de l'école : ${adminInfo.nom} (${adminInfo.telephone || adminInfo.email || 'contact non renseigné'})` : null,
+      activeYear?.libelle ? `- Année scolaire active : ${activeYear.libelle}` : null,
+      schoolInfo?.periode_active ? `- Période active : ${schoolInfo.periode_active}` : null,
+      `- Monnaie par défaut : ${devise}`,
+      `- Effectif élèves actifs : ${studentsCount}`,
+      `- Nombre d'enseignants : ${teachersCount}`,
+      `- Classes (${classesRows.length}) : ${classesSummary}`,
+      `- Matières (${subjectsRows.length}) : ${subjectsSummary}`,
+      `- Utilisateur connecté : ${userName} (Rôle : ${userRole})`
+    ].filter(Boolean);
+
+    return {
+      isSchoolAccount: true,
+      schoolName,
+      contextBlock: lines.join('\n')
+    };
+  }
+
   // AI Providers and configuration (Google Gemini only)
   app.get("/api/ai/providers", authenticateToken, (req: any, res) => {
     console.log(`[API] GET /api/ai/providers - User: ${req.user?.email}, School: ${req.schoolId}`);
     const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim().replace(/^['"]|['"]$/g, ''));
-    const schoolId = req.schoolId || 1;
-    const schoolInfo = db.prepare("SELECT ai_email FROM school_info WHERE id = ?").get(schoolId) as any;
+    const schoolCtx = buildSchoolGeminiContext(req.schoolId, req.user, req.anneeId);
+    let aiEmail = "";
+    if (req.user?.school_id || req.schoolId) {
+      try {
+        const schoolInfo = db.prepare("SELECT ai_email FROM school_info WHERE id = ?").get(req.user?.school_id || req.schoolId) as any;
+        aiEmail = schoolInfo?.ai_email || "";
+      } catch {}
+    }
 
     res.json({
       success: true,
       hasGemini,
       defaultProvider: "gemini",
-      aiEmail: schoolInfo?.ai_email || "",
+      aiEmail,
+      isSchoolAccount: schoolCtx.isSchoolAccount,
+      schoolName: schoolCtx.schoolName,
+      mediaRequiresPaidKey: true,
       providers: {
         gemini: {
           id: "gemini",
           name: "Google Gemini",
           available: hasGemini,
-          description: "Intelligence Artificielle de pointe par Google (Gemini 3.5 Flash Lite, Gemini Helium)",
+          description: "Assistant pédagogique et administratif contextuel (Gemini 3.5 Flash Lite, Gemini Helium)",
           models: [
             { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", type: "chat", default: true, badge: "Recommandé / Rapide" },
-            { id: "gemini-helium", name: "Gemini Helium", type: "chat", badge: "Équilibré (bascule auto si lent)" },
-            { id: "gemini-3.1-flash-image", name: "Gemini Flash Image", type: "image", badge: "Image HD" },
-            { id: "gemini-omni-1.1-flash", name: "Veo / Gemini Omni", type: "video", badge: "Vidéo 5s" }
+            { id: "gemini-helium", name: "Gemini Helium", type: "chat", badge: "Équilibré (bascule auto si lent)" }
           ]
         }
       }
@@ -9537,7 +9703,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         error: "Le module Assistant IA & Laboratoires n'est pas actif dans la formule d'abonnement de votre établissement."
       });
     }
-    const { message, history, model } = req.body;
+    const { message, history, model, mode = 'chat' } = req.body;
     if (!message || !String(message).trim()) return res.status(400).json({ error: "Message requis" });
 
     const ai = getGeminiClient();
@@ -9607,8 +9773,24 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       return code === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(raw) || (code === 400 && /API key/i.test(raw));
     };
 
+    const schoolCtx = buildSchoolGeminiContext(req.schoolId, req.user, req.anneeId);
+    const modeInstruction =
+      mode === 'image_prompt'
+        ? "TÂCHE SPÉCIALE : L'utilisateur souhaite préparer un prompt détaillé pour générer une image illustrative. Rédige un prompt professionnel en français (et une version anglaise optimisée en dessous), précis sur le style, la lumière, le cadrage et l'ambiance scolaire. Si un compte école est connecté, intègre naturellement son nom ou son identité visuelle sans inventer de données manquantes."
+        : mode === 'video_script'
+          ? "TÂCHE SPÉCIALE : L'utilisateur souhaite préparer un scénario/storyboard vidéo court (10 à 30 secondes). Structure ta réponse avec : Titre, Scènes numérotées (visuel, mouvement caméra, voix-off/texte à l'écran, durée), Ambiance sonore, et un prompt vidéo synthétique prêt à l'emploi."
+          : mode === 'maps'
+            ? "TÂCHE SPÉCIALE : L'utilisateur pose une question de localisation, itinéraire ou orientation vers l'école. Appuie-toi en priorité sur l'adresse et les coordonnées officielles du compte école connecté ci-dessous (ne jamais inventer d'adresse inconnue). Sois concret et rassurant."
+            : "Sois concis, clair, naturel et structuré pour une conversation fluide.";
+
     const geminiSystemInstruction =
-      "Tu es un assistant vocal et pédagogique intelligent pour le Complexe Scolaire MégafixaEduc. Tu assistes les enseignants, la direction, les élèves et les parents avec clarté, bienveillance, rigueur pédagogique et en français. Sois concis et naturel pour une conversation fluide.";
+      `Tu es l'assistant intelligent Gemini intégré dans MégafixaEduc Pro.\n` +
+      `RÈGLE ABSOLUE DE CONTEXTE :\n` +
+      `1. Pour TOUTE question sur l'établissement (nom, identité, slogan, adresse, téléphone, email, fondateur, direction, administrateur, année scolaire, classes, frais de scolarité, matières, effectifs, rédaction de lettres/communiqués/scripts/annonces pour l'école), tu DOIS agir au nom du compte école connecté ci-dessous et utiliser EXCLUSIVEMENT ses vraies informations. N'invente aucune information absente et ne cite jamais un autre établissement.\n` +
+      `2. EXCEPTION UNIQUE : si la question porte spécifiquement sur l'application logicielle MégafixaEduc Pro elle-même (fonctionnement des menus, fonctionnalités, bugs, licences, abonnements, FedaPay, passerelle SMS, sauvegardes, support technique), réponds uniquement sur la plateforme MégafixaEduc Pro (Support MEGAFIXA Tech : +229 01 61 10 79 18 / +229 01 41 26 42 38, email : megafixatecheduc@gmail.com) sans la confondre avec l'école.\n` +
+      `3. Réponds toujours en français avec bienveillance et rigueur.\n` +
+      `${modeInstruction}\n\n` +
+      `${schoolCtx.contextBlock}`;
 
     const historySteps: any[] = [];
     if (Array.isArray(history)) {
@@ -30087,8 +30269,10 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 - Directeur / Responsable Pédagogique : ${directorName} (Contact : ${directorContact})
 - Administrateur Système Local : ${adminName} (Contact : ${adminContact})
 - Téléphone & Email de l'école : ${schoolPhone} / ${schoolEmail}
-- Utilisateur connecté : ${userName || 'Utilisateur'} (Rôle : ${userRole})
+${buildSchoolGeminiContext(req.schoolId, req.user, req.anneeId).contextBlock}
 - Page actuelle dans l'application : ${currentPage || '/'}
+
+RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (informations, contacts, classes, frais, matières, effectifs, communications), réponds avec les informations exactes du compte école ci-dessus. Pour les questions concernant l'application MégafixaEduc Pro (fonctionnalités, menus, bugs, abonnements, FedaPay, SMS, support), réponds uniquement à propos du logiciel MégafixaEduc Pro.
 
 --- ARCHITECTURE & CONNAISSANCE GLOBALE DU SYSTÈME MÉGAFIXAEDUC PRO ---
 

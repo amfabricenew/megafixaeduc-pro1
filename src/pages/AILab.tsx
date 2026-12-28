@@ -21,7 +21,11 @@ import toast from 'react-hot-toast';
 
 export default function AILab() {
   const [geminiModel, setGeminiModel] = useState('gemini-3.5-flash-lite');
-  const [providerConfig, setProviderConfig] = useState<{ hasGemini?: boolean } | null>(null);
+  const [providerConfig, setProviderConfig] = useState<{
+    hasGemini?: boolean;
+    schoolName?: string | null;
+    isSchoolAccount?: boolean;
+  } | null>(null);
   const [aiEmail, setAiEmail] = useState('');
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
@@ -31,10 +35,9 @@ export default function AILab() {
 
   const [activeTab, setActiveTab] = useState<'image' | 'video' | 'maps' | 'voice'>('voice');
   const [prompt, setPrompt] = useState('');
-  const [aspectRatio, setAspectRatio] = useState('1:1');
-  const [imageFile, setImageFile] = useState<string | null>(null);
+  const [aspectRatio, setAspectRatio] = useState('16:9');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [mapsQuery, setMapsQuery] = useState('');
   const [mapsResult, setMapsResult] = useState<string | null>(null);
@@ -169,44 +172,33 @@ export default function AILab() {
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setImageFile(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
   const generateImage = async () => {
     if (!prompt.trim()) return toast.error('Veuillez entrer une description (prompt)');
     setLoading(true);
     setResult(null);
     setErrorMessage(null);
     try {
-      const res = await apiFetch('/api/ai/generate-image', {
+      const res = await apiFetch('/api/ai/live-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          prompt: prompt.trim(), 
-          aspectRatio,
-          provider: 'gemini',
-          model: 'gemini-3.1-flash-image'
+        body: JSON.stringify({
+          message: `Rédige un prompt optimisé pour créer une image au format ${aspectRatio} à partir de cette idée : ${prompt.trim()}`,
+          history: [],
+          mode: 'image_prompt',
+          model: activeModel
         })
       });
       const data = await res.json();
-      if (data.success) {
-        setResult(data.data);
-        toast.success('Image générée avec Gemini Flash !');
+      if (res.ok && data?.success && data?.text) {
+        setResult(data.text);
+        toast.success('Prompt visuel optimisé prêt !');
       } else {
-        const msg = data.error || 'Échec de la génération';
+        const msg = data?.error || 'Impossible de générer le prompt visuel.';
         setErrorMessage(msg);
         toast.error(msg);
       }
     } catch (error: any) {
-      const msg = error?.message || 'Erreur réseau lors de la génération';
+      const msg = error?.message || 'Erreur réseau';
       setErrorMessage(msg);
       toast.error(msg);
     } finally {
@@ -215,27 +207,32 @@ export default function AILab() {
   };
 
   const generateVideo = async () => {
-    if (!prompt && !imageFile) return toast.error('Veuillez entrer un prompt ou uploader une image');
+    if (!prompt.trim()) return toast.error('Veuillez entrer une description de la vidéo');
     setLoading(true);
     setResult(null);
     setErrorMessage(null);
     try {
-      const res = await apiFetch('/api/ai/generate-video', {
+      const res = await apiFetch('/api/ai/live-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, aspectRatio, image: imageFile })
+        body: JSON.stringify({
+          message: `Rédige un script vidéo et storyboard au format ${aspectRatio} à partir de cette idée : ${prompt.trim()}`,
+          history: [],
+          mode: 'video_script',
+          model: activeModel
+        })
       });
       const data = await res.json();
-      if (data.success) {
-        setResult(data.data);
-        toast.success('Vidéo générée !');
+      if (res.ok && data?.success && data?.text) {
+        setResult(data.text);
+        toast.success('Script & storyboard vidéo prêts !');
       } else {
-        const msg = data.error || 'Échec de la génération';
+        const msg = data?.error || 'Impossible de générer le script vidéo.';
         setErrorMessage(msg);
         toast.error(msg);
       }
     } catch (error: any) {
-      const msg = error?.message || 'Erreur réseau lors de la génération vidéo';
+      const msg = error?.message || 'Erreur réseau';
       setErrorMessage(msg);
       toast.error(msg);
     } finally {
@@ -249,16 +246,21 @@ export default function AILab() {
     setMapsResult(null);
     setErrorMessage(null);
     try {
-      const res = await apiFetch('/api/ai/ask-maps', {
+      const res = await apiFetch('/api/ai/live-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: mapsQuery.trim(), provider: 'gemini' })
+        body: JSON.stringify({
+          message: mapsQuery.trim(),
+          history: [],
+          mode: 'maps',
+          model: activeModel
+        })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data?.success && data?.text) {
         setMapsResult(data.text);
       } else {
-        const msg = data.error || 'Échec de la requête';
+        const msg = data?.error || 'Échec de la requête';
         setErrorMessage(msg);
         toast.error(msg);
       }
@@ -271,15 +273,14 @@ export default function AILab() {
     }
   };
 
-  const handleDownload = () => {
+  const handleCopyResult = async () => {
     if (!result) return;
-    const link = document.createElement('a');
-    link.href = typeof result === 'string' ? result : (result.url || '');
-    link.download = `megafixa-ia-${activeTab}-${Date.now()}.${activeTab === 'video' ? 'mp4' : 'png'}`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success('Téléchargement lancé');
+    try {
+      await navigator.clipboard.writeText(result);
+      toast.success('Texte copié dans le presse-papiers');
+    } catch {
+      toast.error('Impossible de copier automatiquement');
+    }
   };
 
   const PRESETS = [
@@ -394,6 +395,15 @@ export default function AILab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+            {providerConfig?.isSchoolAccount && providerConfig?.schoolName && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-bold">
+                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span className="truncate max-w-[200px]" title={providerConfig.schoolName}>
+                  Contexte : {providerConfig.schoolName}
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white text-xs font-black shadow-md shadow-indigo-500/30">
               <Sparkles size={16} className="text-amber-300" />
               <span>Google Gemini</span>
@@ -430,23 +440,25 @@ export default function AILab() {
         </button>
 
         <button
-          onClick={() => { setActiveTab('image'); setErrorMessage(null); }}
+          onClick={() => { setActiveTab('image'); setResult(null); setErrorMessage(null); }}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'image' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <ImageIcon size={18} />
-          <span>Générateur d'Images</span>
+          <span>Prompts d'Images</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">
-            Gemini Flash
+            Gratuit
           </span>
         </button>
 
         <button
-          onClick={() => { setActiveTab('video'); setErrorMessage(null); }}
+          onClick={() => { setActiveTab('video'); setResult(null); setErrorMessage(null); }}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'video' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <Video size={18} />
-          <span>Générateur de Vidéos</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-semibold">Veo</span>
+          <span>Scripts Vidéo</span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-semibold">
+            Gratuit
+          </span>
         </button>
 
         <button
@@ -454,7 +466,7 @@ export default function AILab() {
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'maps' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <MapPin size={18} />
-          <span>Conseiller Maps & Trajets</span>
+          <span>Localisation & Trajets</span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">Inclus</span>
         </button>
       </div>
@@ -504,19 +516,22 @@ export default function AILab() {
           <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
             {activeTab === 'image' || activeTab === 'video' ? (
               <div className="space-y-4">
+                <div className="p-3 bg-indigo-50 border border-indigo-100 rounded-2xl text-[11px] text-indigo-800 leading-relaxed">
+                  <strong>Mode gratuit actif :</strong> Le rendu automatique d'images et de vidéos nécessite une clé Gemini payante. Ici, Gemini rédige gratuitement vos <strong>{activeTab === 'image' ? 'prompts visuels optimisés' : 'scripts et storyboards vidéo'}</strong> adaptés à votre école.
+                </div>
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="block text-xs font-black text-slate-400 uppercase tracking-widest">
                       Description (Prompt)
                     </label>
                     <span className="text-[10px] font-bold text-slate-400">
-                      {activeTab === 'image' ? 'Moteur : Gemini Flash' : 'Moteur : Google Veo'}
+                      {activeTab === 'image' ? 'Assistant Prompt Image' : 'Assistant Script Vidéo'}
                     </span>
                   </div>
                   <textarea
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
-                    placeholder={activeTab === 'image' ? "Un élève assis dans une bibliothèque moderne et lumineuse..." : "Un drone survolant une école ensoleillée..."}
+                    placeholder={activeTab === 'image' ? "Un élève assis dans une bibliothèque moderne et lumineuse..." : "Présentation de notre établissement scolaire en vidéo de 20 secondes..."}
                     className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none h-32 resize-none"
                   />
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -533,32 +548,8 @@ export default function AILab() {
                   </div>
                 </div>
 
-                {activeTab === 'video' && (
-                  <div>
-                    <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-2">Image source (Optionnel pour animation)</label>
-                    <div className="flex items-center gap-4">
-                      <label className="flex-1 flex flex-col items-center justify-center h-24 border-2 border-dashed border-slate-200 rounded-2xl hover:border-primary cursor-pointer transition-all bg-slate-50">
-                        {imageFile ? (
-                          <img src={imageFile} alt="Preview" className="h-full w-full object-contain p-2" />
-                        ) : (
-                          <>
-                            <ImageIcon size={24} className="text-slate-400 mb-1" />
-                            <span className="text-[10px] font-bold text-slate-500">Uploader une photo</span>
-                          </>
-                        )}
-                        <input type="file" className="hidden" accept="image/*" onChange={handleImageUpload} />
-                      </label>
-                      {imageFile && (
-                        <button onClick={() => setImageFile(null)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg">
-                          <Trash2 size={18} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 <div>
-                  <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-2">Format d'affichage (Ratio)</label>
+                  <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-2">Format cible (Ratio)</label>
                   <select
                     value={aspectRatio}
                     onChange={(e) => setAspectRatio(e.target.value)}
@@ -577,7 +568,11 @@ export default function AILab() {
                 >
                   {loading ? <Loader2 className="animate-spin" /> : <Sparkles size={20} />}
                   <span>
-                    {loading ? 'Génération en cours...' : activeTab === 'image' ? 'Générer avec Gemini Flash' : 'Générer la Vidéo (Veo)'}
+                    {loading
+                      ? 'Rédaction en cours...'
+                      : activeTab === 'image'
+                        ? 'Optimiser le prompt image'
+                        : 'Rédiger le script & storyboard'}
                   </span>
                 </button>
               </div>
@@ -672,11 +667,11 @@ export default function AILab() {
               <div className="flex items-center gap-2">
                 {result && (
                   <button 
-                    onClick={handleDownload}
-                    title="Télécharger"
-                    className="p-1.5 text-slate-400 hover:text-white transition-colors"
+                    onClick={handleCopyResult}
+                    title="Copier le résultat"
+                    className="px-2.5 py-1 text-[10px] font-bold bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors"
                   >
-                    <Download size={16} />
+                    Copier
                   </button>
                 )}
               </div>
@@ -692,10 +687,10 @@ export default function AILab() {
                   </p>
                 </div>
               ) : activeTab === 'maps' && mapsResult ? (
-                <div className="w-full max-w-2xl bg-white/5 backdrop-blur-md rounded-2xl p-6 text-slate-200 font-sans text-sm leading-relaxed border border-white/10 max-h-[420px] overflow-y-auto">
+                <div className="w-full max-w-2xl bg-white/5 backdrop-blur-md rounded-2xl p-6 text-slate-200 font-sans text-sm leading-relaxed border border-white/10 max-h-[420px] overflow-y-auto whitespace-pre-wrap">
                   <div className="flex items-center gap-2 mb-3 text-xs font-black text-emerald-400 uppercase tracking-widest">
                     <MapPin size={14} />
-                    <span>Réponse Géographique (Gemini Maps)</span>
+                    <span>Réponse Localisation & Trajets</span>
                   </div>
                   {mapsResult}
                 </div>
@@ -748,7 +743,9 @@ export default function AILab() {
                           Conversation avec Gemini ({geminiModel})
                         </p>
                         <p className="text-slate-500 text-xs max-w-sm mx-auto">
-                          Tapez votre message à gauche pour démarrer une session pédagogique interactive.
+                          {providerConfig?.isSchoolAccount && providerConfig?.schoolName
+                            ? `Gemini tient automatiquement compte des informations de ${providerConfig.schoolName} (sauf pour vos questions sur MégafixaEduc Pro).`
+                            : "Tapez votre message à gauche pour démarrer une session pédagogique interactive."}
                         </p>
                       </div>
                     </div>
@@ -756,30 +753,21 @@ export default function AILab() {
                   <div ref={chatEndRef} />
                 </div>
               ) : result ? (
-                <div className="relative group max-h-[420px] flex items-center justify-center">
-                  {activeTab === 'image' ? (
-                    <img 
-                      src={typeof result === 'string' ? result : (result.url || '/placeholder.png')} 
-                      alt="Généré par IA" 
-                      className="max-h-[380px] w-auto rounded-2xl shadow-2xl border border-white/10 object-contain"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <video 
-                      src={typeof result === 'string' ? result : (result.url || '')} 
-                      controls 
-                      className="max-h-[380px] w-auto rounded-2xl shadow-2xl border border-white/10"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center rounded-2xl backdrop-blur-sm gap-3">
-                    <button 
-                      onClick={handleDownload}
-                      className="p-3 bg-white text-slate-900 rounded-full shadow-lg hover:scale-110 transition-transform"
-                      title="Télécharger"
+                <div className="w-full max-w-2xl bg-white/5 backdrop-blur-md rounded-2xl p-6 text-slate-200 font-sans text-sm leading-relaxed border border-white/10 max-h-[420px] overflow-y-auto whitespace-pre-wrap">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="text-xs font-black text-indigo-300 uppercase tracking-widest flex items-center gap-2">
+                      <Sparkles size={14} />
+                      {activeTab === 'image' ? 'Prompt Image Optimisé' : 'Script & Storyboard Vidéo'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyResult}
+                      className="px-2.5 py-1 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors"
                     >
-                      <Download size={22} />
+                      Copier
                     </button>
                   </div>
+                  {result}
                 </div>
               ) : (
                 <div className="text-center space-y-4 py-8">
@@ -787,9 +775,15 @@ export default function AILab() {
                     {activeTab === 'image' ? <ImageIcon size={40} /> : activeTab === 'video' ? <Video size={40} /> : <MapPin size={40} />}
                   </div>
                   <div className="space-y-1">
-                    <p className="text-slate-300 text-sm font-bold">Prêt pour la génération</p>
+                    <p className="text-slate-300 text-sm font-bold">
+                      {activeTab === 'image'
+                        ? 'Prêt à rédiger votre prompt visuel'
+                        : activeTab === 'video'
+                          ? 'Prêt à rédiger votre script vidéo'
+                          : 'Prêt pour votre question de localisation'}
+                    </p>
                     <p className="text-slate-500 text-xs">
-                      Moteur sélectionné : <strong>Google Gemini</strong>
+                      Moteur actif : <strong>Google Gemini</strong>
                     </p>
                   </div>
                 </div>
