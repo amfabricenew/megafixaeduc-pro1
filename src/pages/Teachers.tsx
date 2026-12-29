@@ -5,7 +5,7 @@ import {
   FileText, UserPlus, X, Trash2, Calendar, Folder, Upload, CheckCircle, AlertTriangle, 
   XCircle, File, Eye, Camera, Image as ImageIcon, CheckSquare, Square,
   Key, ShieldCheck, Copy, RefreshCw, Lock, KeyRound, Sparkles, EyeOff, Link2, ExternalLink, Check,
-  Repeat
+  Repeat, Edit2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import TeacherTimetableModal, { generateTeacherTimetablePDF } from '../components/TeacherTimetableModal';
@@ -814,387 +814,428 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredEnseignants.map((prof: any) => {
-          const age = calculateAge(prof.date_naissance);
-          const teacherTitle = getTeacherTitle(prof);
-          const assignedClassesText = prof.classes_noms ? prof.classes_noms : (prof.count_classes > 0 ? `${prof.count_classes} Classe(s)` : 'Aucune classe assignée');
-          const isSelected = selectedTeachers.includes(prof.id);
+      {(() => {
+        const allSelected =
+          filteredEnseignants.length > 0 &&
+          filteredEnseignants.every((t: any) => selectedTeachers.includes(t.id));
+        const missingAccountTeachers = filteredEnseignants.filter((t: any) => {
+          const userAcc = teachersUsersMap[t.id];
+          return !(t.user_id || t.identifiant_compte || userAcc);
+        });
 
-          return (
-            <div 
-              key={prof.id} 
-              className={`bg-white p-6 rounded-2xl border transition-all relative group ${
-                isSelected ? 'border-primary-500 ring-2 ring-primary-500/20 shadow-md' : 'border-slate-100 shadow-sm hover:shadow-md'
-              }`}
-            >
-              {/* Checkbox selection */}
-              <div className="absolute top-4 left-4 z-10">
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  onChange={() => toggleTeacherSelection(prof.id)}
-                  className="w-4 h-4 text-primary-600 rounded border-slate-300 focus:ring-primary-500 cursor-pointer"
-                  title="Sélectionner pour import photo ou action groupée"
-                />
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-1.5 bg-primary-100 text-primary-700 rounded-lg shrink-0">
+                  <GraduationCap size={18} />
+                </div>
+                <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">Liste des enseignants</h3>
+                <span className="px-2 py-0.5 bg-primary-50 text-primary-700 border border-primary-100 rounded-full text-[11px] font-bold whitespace-nowrap">
+                  {filteredEnseignants.length} enseignant{filteredEnseignants.length > 1 ? 's' : ''}
+                </span>
               </div>
+              {canWrite && missingAccountTeachers.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isGeneratingAccount}
+                  onClick={handleGenerateAccounts}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-60"
+                >
+                  <Key size={13} />
+                  <span>Générer manquants ({missingAccountTeachers.length})</span>
+                </button>
+              )}
+            </div>
 
-              <button 
-                onClick={() => {
-                  setSelectedTeacher(prof);
-                  apiFetch(`/api/users/enseignant/${prof.id}`).then(res => res.json()).then(setTeacherUser);
-                  setGeneratedCredentials(null);
-                  setShowDetailsModal(true);
-                }}
-                className="absolute top-4 right-4 p-1 text-slate-400 hover:text-slate-600"
-              >
-                <MoreVertical size={18} />
-              </button>
-              <div className="flex items-center gap-4 mb-5 pl-6">
-                <div className="w-14 h-14 rounded-full overflow-hidden bg-primary-100 text-primary-700 flex items-center justify-center font-bold text-xl shrink-0 border border-slate-200">
-                  {prof.photo ? (
-                    <img src={prof.photo} alt={`${prof.nom} ${prof.prenom}`} className="w-full h-full object-cover" />
-                  ) : (
-                    <span>{prof.nom?.[0] || ''}{prof.prenom?.[0] || ''}</span>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-bold text-slate-900 truncate">{prof.nom} {prof.prenom}</h3>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <p className="text-xs text-primary-600 font-semibold uppercase tracking-wider">
-                      {teacherTitle}
-                    </p>
-                    {prof.matricule && (
-                      <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
-                        {prof.matricule}
-                      </span>
-                    )}
-                    {prof.est_reconduit && (
-                      <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded flex items-center gap-1" title="Enseignant reconduit pour cette année scolaire">
-                        <Repeat size={10} /> Reconduit
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Badges Matière Principale & Secondaires */}
-                  {prof.matieres_noms && (
-                    <div className="flex flex-wrap gap-1 mt-1.5">
-                      {prof.matiere_principale_nom ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-100/90 border border-emerald-200 px-2 py-0.5 rounded-md">
-                          ★ {prof.matiere_principale_nom} (Principale)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-100/90 border border-emerald-200 px-2 py-0.5 rounded-md">
-                          ★ {prof.matieres_noms.split(',')[0]} (Principale)
-                        </span>
-                      )}
-                      {(() => {
-                        const secNoms: string[] = Array.isArray(prof.matieres_secondaires_noms)
-                          ? prof.matieres_secondaires_noms
-                          : typeof prof.matieres_secondaires_noms === 'string' && prof.matieres_secondaires_noms.trim()
-                          ? prof.matieres_secondaires_noms.split(',').map((s: string) => s.trim()).filter(Boolean)
-                          : [];
-
-                        return secNoms.map((secNom: string, sIdx: number) => (
-                          <span key={sIdx} className="inline-flex items-center text-[10px] font-medium text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md">
-                            {secNom}
-                          </span>
-                        ));
-                      })()}
-                    </div>
-                  )}
-                  {age !== null && (
-                    <span className="inline-block mt-1 text-[11px] font-medium bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md">
-                      {age} ans
-                    </span>
-                  )}
-                  <div className="mt-1.5">
-                    {prof.statut_dossier === 'valide' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
-                        <CheckCircle size={12} /> Dossier Validé
-                      </span>
-                    )}
-                    {prof.statut_dossier === 'rejete' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full">
-                        <XCircle size={12} /> Dossier Rejeté
-                      </span>
-                    )}
-                    {prof.statut_dossier === 'soumis' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                        <AlertTriangle size={12} /> Dossier Soumis
-                      </span>
-                    )}
-                    {(!prof.statut_dossier || prof.statut_dossier === 'non_soumis') && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
-                        Dossier Non Soumis
-                      </span>
-                    )}
-                  </div>
-                </div>
+            {filteredEnseignants.length === 0 ? (
+              <div className="py-12 px-4 text-center text-slate-500 text-sm">
+                Aucun enseignant trouvé.
               </div>
-              
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-3 text-sm text-slate-600">
-                  <Mail size={16} className="text-slate-400 shrink-0" />
-                  <span className="truncate">{prof.email || 'Aucun email'}</span>
-                </div>
-                <div className="flex items-center gap-3 text-sm text-slate-600">
-                  <Phone size={16} className="text-slate-400 shrink-0" />
-                  <span>{prof.telephone || 'N/A'}</span>
-                </div>
-                <div className="flex items-center gap-3 text-sm text-slate-600">
-                  <MapPin size={16} className="text-slate-400 shrink-0" />
-                  <span className="truncate">{prof.adresse || 'N/A'}</span>
-                </div>
-              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1180px] text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/70 border-b border-slate-200 text-[11px] uppercase tracking-wider font-bold text-slate-500">
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <button
+                          type="button"
+                          onClick={selectAllTeachers}
+                          className="text-slate-400 hover:text-primary-600 transition-colors"
+                          title={allSelected ? "Tout désélectionner" : "Tout sélectionner"}
+                        >
+                          {allSelected ? <CheckSquare size={16} className="text-primary-600" /> : <Square size={16} />}
+                        </button>
+                      </th>
+                      <th className="py-3 px-3 whitespace-nowrap">Nom</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Prénoms</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Matières &amp; Statut</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Classes</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Dossier</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Email &amp; Téléphone</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Compte enseignant</th>
+                      <th className="py-3 pl-3 pr-4 whitespace-nowrap text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                    {filteredEnseignants.map((prof: any) => {
+                      const age = calculateAge(prof.date_naissance);
+                      const teacherTitle = getTeacherTitle(prof);
+                      const assignedClassesText = prof.classes_noms
+                        ? prof.classes_noms
+                        : prof.count_classes > 0
+                        ? `${prof.count_classes} Classe(s)`
+                        : 'Aucune classe';
+                      const isSelected = selectedTeachers.includes(prof.id);
+                      const userAcc = teachersUsersMap[prof.id];
+                      const hasAccount = !!(prof.user_id || prof.identifiant_compte || userAcc);
+                      const identifiant = prof.identifiant_compte || userAcc?.identifiant || userAcc?.email || '';
+                      const initialPassword = prof.mot_de_passe_initial || userAcc?.mot_de_passe_initial || '';
+                      const isPassVisible = !!visibleCardPasswords[prof.id];
+                      const secNoms: string[] = Array.isArray(prof.matieres_secondaires_noms)
+                        ? prof.matieres_secondaires_noms
+                        : typeof prof.matieres_secondaires_noms === 'string' && prof.matieres_secondaires_noms.trim()
+                        ? prof.matieres_secondaires_noms.split(',').map((s: string) => s.trim()).filter(Boolean)
+                        : [];
 
-              {/* Planche d'Identifiants & Accès École de l'enseignant */}
-              {(() => {
-                const userAcc = teachersUsersMap[prof.id];
-                const hasAccount = !!(prof.user_id || prof.identifiant_compte || userAcc);
-                const identifiant = prof.identifiant_compte || userAcc?.identifiant || userAcc?.email || '';
-                const initialPassword = prof.mot_de_passe_initial || userAcc?.mot_de_passe_initial || '';
-                const isPassVisible = !!visibleCardPasswords[prof.id];
+                      const teacherDataForPdf = {
+                        id: prof.id,
+                        nom: prof.nom,
+                        prenom: prof.prenom,
+                        matricule: prof.matricule,
+                        telephone: prof.telephone,
+                        email: prof.email,
+                        matiere: prof.matieres_noms,
+                        matieres_noms: prof.matieres_noms,
+                        classes_noms: assignedClassesText,
+                        identifiant: identifiant || `${prof.prenom?.toLowerCase() || 'prof'}.${prof.nom?.toLowerCase() || 'user'}`,
+                        password: initialPassword || 'Initialisé',
+                        mot_de_passe_initial: initialPassword,
+                        role: userAcc?.role || prof.user_role || 'enseignant',
+                        schoolName: schoolInfo?.nom || 'Votre Établissement',
+                        schoolCode: schoolCode,
+                        schoolLoginUrl: schoolLoginUrl
+                      };
 
-                const teacherDataForPdf = {
-                  id: prof.id,
-                  nom: prof.nom,
-                  prenom: prof.prenom,
-                  matricule: prof.matricule,
-                  telephone: prof.telephone,
-                  email: prof.email,
-                  matiere: prof.matieres_noms,
-                  matieres_noms: prof.matieres_noms,
-                  classes_noms: assignedClassesText,
-                  identifiant: identifiant || `${prof.prenom?.toLowerCase() || 'prof'}.${prof.nom?.toLowerCase() || 'user'}`,
-                  password: initialPassword || 'Initialisé',
-                  mot_de_passe_initial: initialPassword,
-                  role: userAcc?.role || prof.user_role || 'enseignant',
-                  schoolName: schoolInfo?.nom || 'Votre Établissement',
-                  schoolCode: schoolCode,
-                  schoolLoginUrl: schoolLoginUrl
-                };
-
-                if (hasAccount && (identifiant || initialPassword || userAcc)) {
-                  return (
-                    <div className="mt-3.5 p-3 rounded-2xl bg-gradient-to-b from-slate-50 to-indigo-50/30 border border-indigo-100 shadow-2xs space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                          <KeyRound size={14} className="text-indigo-600" />
-                          <span>Identifiants & Accès</span>
-                        </div>
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          {userAcc?.role ? userAcc.role.toUpperCase() : 'ACTIF'}
-                        </span>
-                      </div>
-
-                      {/* Identifiant & Mot de passe */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                        <div className="bg-white p-2 rounded-xl border border-slate-200 flex items-center justify-between">
-                          <div className="min-w-0">
-                            <span className="text-[9px] uppercase font-bold text-slate-400 block">Identifiant :</span>
-                            <span className="font-mono font-bold text-slate-900 truncate block text-[11px]">
-                              {identifiant || 'Non défini'}
-                            </span>
-                          </div>
-                          {identifiant && (
+                      return (
+                        <tr
+                          key={prof.id}
+                          className={`transition-colors ${
+                            isSelected ? 'bg-primary-50/60' : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          <td className="py-3 pl-4 pr-2 align-middle">
                             <button
                               type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(identifiant);
-                                toast.success("Identifiant copié !");
-                              }}
-                              className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors"
-                              title="Copier l'identifiant"
+                              onClick={() => toggleTeacherSelection(prof.id)}
+                              className="text-slate-400 hover:text-primary-600 transition-colors"
+                              title="Sélectionner l'enseignant"
                             >
-                              <Copy size={13} />
+                              {isSelected ? <CheckSquare size={16} className="text-primary-600" /> : <Square size={16} />}
                             </button>
-                          )}
-                        </div>
+                          </td>
 
-                        <div className="bg-white p-2 rounded-xl border border-emerald-200 flex items-center justify-between">
-                          <div className="min-w-0">
-                            <span className="text-[9px] uppercase font-bold text-emerald-600 block">Mot de passe :</span>
-                            <span className="font-mono font-bold text-slate-900 truncate block text-[11px]">
-                              {initialPassword ? (isPassVisible ? initialPassword : '••••••••') : '••••••••'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-0.5">
-                            {initialPassword && (
+                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-8 h-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-700 overflow-hidden shrink-0 border border-slate-200">
+                                {prof.photo ? (
+                                  <img
+                                    src={prof.photo}
+                                    alt={`${prof.nom} ${prof.prenom}`}
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                ) : (
+                                  <span className="text-[11px] font-bold">
+                                    {`${(prof.nom || '')[0] || ''}${(prof.prenom || '')[0] || ''}`.toUpperCase() || '?'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-900 uppercase leading-tight">{prof.nom || '—'}</p>
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  {prof.matricule && (
+                                    <span className="text-[10px] font-mono text-primary-600 font-semibold leading-tight">
+                                      {prof.matricule}
+                                    </span>
+                                  )}
+                                  {age !== null && (
+                                    <span className="text-[10px] text-slate-400 leading-tight">{age} ans</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-middle whitespace-nowrap font-medium text-slate-800">
+                            <div>{prof.prenom || '—'}</div>
+                            <div className="text-[10px] text-primary-600 font-semibold uppercase tracking-wider mt-0.5">
+                              {teacherTitle}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-middle">
+                            <div className="flex flex-wrap gap-1 max-w-[230px]">
+                              {prof.matieres_noms ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                  ★ {prof.matiere_principale_nom || prof.matieres_noms.split(',')[0]}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                              {secNoms.map((secNom: string, sIdx: number) => (
+                                <span
+                                  key={sIdx}
+                                  className="inline-flex items-center text-[10px] font-medium text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md whitespace-nowrap"
+                                >
+                                  {secNom}
+                                </span>
+                              ))}
+                              {prof.est_reconduit && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded-md whitespace-nowrap"
+                                  title="Enseignant reconduit pour cette année scolaire"
+                                >
+                                  <Repeat size={10} /> Reconduit
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-middle">
+                            <div
+                              className="flex items-center gap-1.5 text-xs font-medium text-slate-700 max-w-[170px]"
+                              title={assignedClassesText}
+                            >
+                              <GraduationCap size={14} className="text-primary-600 shrink-0" />
+                              <span className="truncate">{assignedClassesText}</span>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                            {prof.statut_dossier === 'valide' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
+                                <CheckCircle size={12} /> Validé
+                              </span>
+                            )}
+                            {prof.statut_dossier === 'rejete' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full">
+                                <XCircle size={12} /> Rejeté
+                              </span>
+                            )}
+                            {prof.statut_dossier === 'soumis' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                                <AlertTriangle size={12} /> Soumis
+                              </span>
+                            )}
+                            {(!prof.statut_dossier || prof.statut_dossier === 'non_soumis') && (
+                              <span className="inline-flex items-center text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
+                                Non soumis
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5 text-xs text-slate-700">
+                                <Mail size={12} className="text-slate-400 shrink-0" />
+                                <span>{prof.email || '—'}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-xs text-slate-700">
+                                <Phone size={12} className="text-slate-400 shrink-0" />
+                                <span>{prof.telephone || '—'}</span>
+                              </div>
+                              {prof.adresse && (
+                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 max-w-[180px]" title={prof.adresse}>
+                                  <MapPin size={11} className="text-slate-400 shrink-0" />
+                                  <span className="truncate">{prof.adresse}</span>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                            {hasAccount && (identifiant || initialPassword || userAcc) ? (
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-400">ID:</span>
+                                  <span className="font-mono text-xs font-bold text-primary-700 bg-primary-50 px-1.5 py-0.5 rounded border border-primary-100 select-all">
+                                    {identifiant || 'Non défini'}
+                                  </span>
+                                  {identifiant && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(identifiant);
+                                        toast.success("Identifiant copié !");
+                                      }}
+                                      className="p-0.5 text-slate-400 hover:text-primary-600 transition-colors"
+                                      title="Copier l'identifiant"
+                                    >
+                                      <Copy size={13} />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-400">MDP:</span>
+                                  <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 select-all">
+                                    {initialPassword ? (isPassVisible ? initialPassword : '••••••••') : '••••••••'}
+                                  </span>
+                                  {initialPassword && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleCardPasswordVisibility(prof.id)}
+                                        className="p-0.5 text-slate-400 hover:text-slate-700 transition-colors"
+                                        title={isPassVisible ? "Masquer" : "Afficher"}
+                                      >
+                                        {isPassVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          navigator.clipboard.writeText(initialPassword);
+                                          toast.success("Mot de passe copié !");
+                                        }}
+                                        className="p-0.5 text-slate-400 hover:text-amber-700 transition-colors"
+                                        title="Copier le mot de passe"
+                                      >
+                                        <Copy size={13} />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 pt-0.5">
+                                  <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                    {userAcc?.role ? userAcc.role.toUpperCase() : 'ACTIF'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(schoolLoginUrl);
+                                      toast.success("Lien de connexion école copié !");
+                                    }}
+                                    className="text-[10px] font-bold text-sky-700 hover:underline flex items-center gap-0.5"
+                                    title="Copier le lien de connexion école"
+                                  >
+                                    <Link2 size={11} />
+                                    <span>Lien</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => toggleCardPasswordVisibility(prof.id)}
-                                className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors"
-                                title={isPassVisible ? "Masquer" : "Afficher"}
+                                disabled={isGeneratingAccount}
+                                onClick={() => handleGenerateSingleTeacher(prof)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary-50 hover:bg-primary-100 text-primary-700 border border-primary-200 rounded-lg text-xs font-bold transition-colors disabled:opacity-60"
                               >
-                                {isPassVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                                <Key size={12} />
+                                <span>Générer</span>
                               </button>
                             )}
-                            {initialPassword && (
+                          </td>
+
+                          <td className="py-3 pl-3 pr-4 align-middle whitespace-nowrap text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 onClick={() => {
-                                  navigator.clipboard.writeText(initialPassword);
-                                  toast.success("Mot de passe copié !");
+                                  setSelectedTeacher(prof);
+                                  apiFetch(`/api/users/enseignant/${prof.id}`).then(res => res.json()).then(data => {
+                                    setTeacherUser(data);
+                                    setTeacherSelectedRole(data?.role || 'enseignant');
+                                  });
+                                  setGeneratedCredentials(null);
+                                  setShowDetailsModal(true);
                                 }}
-                                className="p-1 text-slate-400 hover:text-slate-700 rounded transition-colors"
-                                title="Copier le mot de passe"
+                                className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                                title="Voir la fiche & gérer le rôle"
                               >
-                                <Copy size={13} />
+                                <Eye size={15} />
                               </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
 
-                      {/* Lien de connexion école */}
-                      <div className="p-2 bg-white/90 rounded-xl border border-slate-200/80 flex items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-1.5 min-w-0 text-slate-600">
-                          <Link2 size={13} className="text-sky-600 shrink-0" />
-                          <span className="truncate font-mono text-[10px] text-sky-800" title={schoolLoginUrl}>
-                            {schoolLoginUrl}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(schoolLoginUrl);
-                            toast.success("Lien de connexion école copié !");
-                          }}
-                          className="text-[11px] font-bold text-sky-700 hover:text-sky-900 shrink-0 flex items-center gap-1 hover:underline"
-                          title="Copier le lien"
-                        >
-                          <Copy size={12} />
-                          <span>Copier</span>
-                        </button>
-                      </div>
+                              {hasAccount && (identifiant || initialPassword || userAcc) && (
+                                <button
+                                  type="button"
+                                  onClick={() => generateSingleTeacherAccessPdf(teacherDataForPdf, schoolInfo)}
+                                  className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                                  title="Télécharger la fiche d'accès PDF"
+                                >
+                                  <FileText size={15} />
+                                </button>
+                              )}
 
-                      {/* Actions row: PDF download + Manage role */}
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => generateSingleTeacherAccessPdf(teacherDataForPdf, schoolInfo)}
-                          className="flex-1 py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center justify-center gap-1.5"
-                          title="Télécharger la fiche d'accès officielle en PDF"
-                        >
-                          <FileText size={13} />
-                          <span>Fiche PDF</span>
-                        </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTimetableTeacher(prof);
+                                  setShowTimetableModal(true);
+                                }}
+                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Afficher l'emploi du temps"
+                              >
+                                <Calendar size={15} />
+                              </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedTeacher(prof);
-                            apiFetch(`/api/users/enseignant/${prof.id}`).then(res => res.json()).then(data => {
-                              setTeacherUser(data);
-                              setTeacherSelectedRole(data?.role || 'enseignant');
-                            });
-                            setGeneratedCredentials(null);
-                            setShowDetailsModal(true);
-                          }}
-                          className="py-1.5 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1"
-                          title="Gérer les accès et le rôle"
-                        >
-                          <Key size={13} />
-                          <span>Rôle</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const res = await apiFetch(`/api/emplois/enseignant/${prof.id}`);
+                                    const slots = await res.json();
+                                    generateTeacherTimetablePDF(prof, Array.isArray(slots) ? slots : []);
+                                  } catch {
+                                    generateTeacherTimetablePDF(prof, []);
+                                  }
+                                }}
+                                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                title="Télécharger l'EDT en PDF"
+                              >
+                                <Download size={15} />
+                              </button>
 
-                // If no account generated yet
-                return (
-                  <div className="mt-3.5 p-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-amber-900 flex items-center gap-1.5">
-                        <Key size={13} className="text-amber-600" />
-                        Compte d'accès non généré
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isGeneratingAccount}
-                      onClick={() => handleGenerateSingleTeacher(prof)}
-                      className="w-full py-2 px-3 bg-primary-600 hover:bg-primary-700 active:bg-primary-800 text-white rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center justify-center gap-1.5"
-                    >
-                      <Sparkles size={14} className="text-amber-300" />
-                      <span>Générer Compte & Accès</span>
-                    </button>
-                  </div>
-                );
-              })()}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDossier(prof)}
+                                className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                                title="Dossier PDF de l'enseignant"
+                              >
+                                <Folder size={15} />
+                              </button>
 
-              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600 truncate max-w-[170px]" title={assignedClassesText}>
-                  <GraduationCap size={15} className="text-primary-600 shrink-0" />
-                  <span className="truncate">{assignedClassesText}</span>
-                </div>
-                {canWrite && (
-                  <div className="flex gap-2 shrink-0">
-                    <button 
-                      onClick={() => handleEdit(prof)}
-                      className="text-xs font-bold text-primary-600 hover:underline"
-                    >
-                      Modifier
-                    </button>
-                    <button 
-                      onClick={() => handleDelete(prof.id)}
-                      className="text-xs font-bold text-red-600 hover:underline flex items-center gap-1"
-                    >
-                      <Trash2 size={12} />
-                      Supprimer
-                    </button>
-                  </div>
-                )}
+                              {canWrite && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEdit(prof)}
+                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                    title="Modifier"
+                                  >
+                                    <Edit2 size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(prof.id)}
+                                    className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                                    title="Supprimer"
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-
-              {/* Emploi du Temps Action Buttons */}
-              <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTimetableTeacher(prof);
-                    setShowTimetableModal(true);
-                  }}
-                  className="flex-1 py-2 px-3 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 text-blue-700 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 border border-blue-200/80 shadow-2xs"
-                >
-                  <Calendar size={14} />
-                  <span>Afficher l'EDT</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const res = await apiFetch(`/api/emplois/enseignant/${prof.id}`);
-                      const slots = await res.json();
-                      generateTeacherTimetablePDF(prof, Array.isArray(slots) ? slots : []);
-                    } catch(e) {
-                      generateTeacherTimetablePDF(prof, []);
-                    }
-                  }}
-                  className="py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-2xs shrink-0"
-                  title="Télécharger l'emploi du temps au format PDF"
-                >
-                  <Download size={14} />
-                  <span>PDF EDT</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleOpenDossier(prof)}
-                  className="py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 border border-indigo-200/80 shadow-2xs shrink-0"
-                  title="Gérer les dossiers PDF de l'enseignant"
-                >
-                  <Folder size={14} />
-                  <span>Dossier PDF</span>
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Details Modal */}
       {showDetailsModal && selectedTeacher && (
