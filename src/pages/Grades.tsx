@@ -9,6 +9,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
 import { getPrimaryColor, hexToRgb } from '../utils/theme';
 import { formatClassName } from '../utils/format';
 import * as XLSX from 'xlsx';
+import { downloadXlsxWithBoldHeaders } from '../utils/excelStyles';
 import { toast } from 'react-hot-toast';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useNotifications } from '../contexts/NotificationContext';
@@ -3779,7 +3780,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         XLSX.utils.book_append_sheet(wb, ws, finalName);
       });
 
-      XLSX.writeFile(wb, `Notes_${className.replace(/\s+/g, '_')}_T${trimestre}.xlsx`);
+      await downloadXlsxWithBoldHeaders(wb, `Notes_${className.replace(/\s+/g, '_')}_T${trimestre}.xlsx`, [1]);
       toast.success("Export Excel terminé !", { id: toastId });
     } catch (err: any) {
       console.error(err);
@@ -3970,7 +3971,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           }
         });
         
-        XLSX.writeFile(wb, `Template_Notes_${className.replace(/\s+/g, '_')}.xlsx`);
+        void downloadXlsxWithBoldHeaders(wb, `Template_Notes_${className.replace(/\s+/g, '_')}.xlsx`, [1, 2]);
       })
       .catch(err => {
         console.error(err);

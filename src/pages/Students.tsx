@@ -5,6 +5,7 @@ import { jsPDF } from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { getPrimaryColor, hexToRgb } from '../utils/theme';
 import * as XLSX from 'xlsx';
+import { downloadXlsxWithBoldHeaders } from '../utils/excelStyles';
 import { Mail } from 'lucide-react';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { toast } from 'react-hot-toast';
@@ -435,7 +436,7 @@ export default function Students({ cycle = 'all' }: StudentsProps) {
       XLSX.utils.book_append_sheet(wb, ws, sheetName);
     });
 
-    XLSX.writeFile(wb, `template_import_eleves_${cycle}.xlsx`);
+    void downloadXlsxWithBoldHeaders(wb, `template_import_eleves_${cycle}.xlsx`, [1]);
   };
 
   const handleBulkDelete = async () => {

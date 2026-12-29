@@ -105,63 +105,63 @@ ${schoolLoginUrl}
             @page { size: A5 landscape; margin: 12mm; }
             body {
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-              color: #0f172a;
+              color: #000000;
               margin: 0;
               padding: 16px;
               background: #ffffff;
             }
             .card {
-              border: 2px solid #0284c7;
+              border: 2px solid #0c4a6e;
               border-radius: 16px;
               padding: 22px;
               max-width: 620px;
               margin: 0 auto;
               background: #ffffff;
-              box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
             }
             .header {
               display: flex;
               align-items: center;
               justify-content: space-between;
-              border-bottom: 2px solid #e2e8f0;
+              border-bottom: 2px solid #000000;
               padding-bottom: 14px;
               margin-bottom: 16px;
             }
             .school-name {
               font-size: 19px;
               font-weight: 800;
-              color: #0369a1;
+              color: #0c4a6e;
             }
             .badge {
               background: #e0f2fe;
-              color: #0369a1;
+              color: #0c4a6e;
               padding: 4px 12px;
               border-radius: 20px;
               font-size: 11px;
               font-weight: 800;
               text-transform: uppercase;
               letter-spacing: 0.5px;
+              border: 1px solid #0c4a6e;
             }
             .user-info {
               margin-bottom: 16px;
-              background: #f8fafc;
+              background: #ffffff;
               padding: 10px 14px;
               border-radius: 10px;
-              border: 1px solid #e2e8f0;
+              border: 1.5px solid #000000;
             }
             .user-name {
               font-size: 16px;
               font-weight: 800;
               margin: 0 0 2px 0;
-              color: #0f172a;
+              color: #000000;
             }
             .user-role {
               font-size: 13px;
-              color: #475569;
+              color: #000000;
             }
             .creds-box {
               background: #f0fdf4;
-              border: 1.5px solid #86efac;
+              border: 1.5px solid #065f46;
               border-radius: 12px;
               padding: 14px 16px;
               margin-bottom: 14px;
@@ -171,25 +171,25 @@ ${schoolLoginUrl}
               justify-content: space-between;
               align-items: center;
               padding: 7px 0;
-              border-bottom: 1px dashed #bbf7d0;
+              border-bottom: 1px dashed #065f46;
             }
             .cred-row:last-child {
               border-bottom: none;
             }
             .cred-label {
               font-weight: 700;
-              color: #166534;
+              color: #065f46;
               font-size: 13px;
             }
             .cred-val {
               font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
               font-size: 15px;
               font-weight: 800;
-              color: #0f172a;
+              color: #000000;
             }
             .link-box {
               background: #f0f9ff;
-              border: 1.5px solid #7dd3fc;
+              border: 1.5px solid #0c4a6e;
               border-radius: 10px;
               padding: 10px 14px;
               margin-bottom: 12px;
@@ -197,7 +197,7 @@ ${schoolLoginUrl}
             .link-title {
               font-size: 11px;
               font-weight: 800;
-              color: #0369a1;
+              color: #0c4a6e;
               text-transform: uppercase;
               margin-bottom: 3px;
             }
@@ -205,15 +205,15 @@ ${schoolLoginUrl}
               font-family: monospace;
               font-size: 12px;
               font-weight: 700;
-              color: #0284c7;
+              color: #000000;
               word-break: break-all;
             }
             .footer {
               text-align: center;
               font-size: 11px;
-              color: #64748b;
+              color: #000000;
               margin-top: 12px;
-              border-top: 1px solid #f1f5f9;
+              border-top: 1px solid #000000;
               padding-top: 8px;
             }
           </style>
@@ -223,7 +223,7 @@ ${schoolLoginUrl}
             <div class="header">
               <div>
                 <div class="school-name">🏛️ ${currentSchoolName}</div>
-                <div style="font-size: 11px; color: #64748b; margin-top: 2px;">Plateforme Scolaire MégafixaEduc Pro</div>
+                <div style="font-size: 11px; color: #000000; margin-top: 2px; font-weight: 600;">Plateforme Scolaire MégafixaEduc Pro</div>
               </div>
               <span class="badge">Accès Professionnel</span>
             </div>

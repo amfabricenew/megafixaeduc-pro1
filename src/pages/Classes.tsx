@@ -837,12 +837,12 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
         <head>
           <title>${title}</title>
           <style>
-            body { font-family: sans-serif; padding: 20px; }
-            h1 { text-align: center; color: #1e293b; margin-bottom: 4px; }
-            .subtitle { text-align: center; color: #64748b; font-size: 13px; margin-bottom: 20px; }
-            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-            th, td { border: 1px solid #cbd5e1; padding: 10px; text-align: left; font-size: 12px; }
-            th { background-color: ${isAbandonsTab ? '#ffe4e6' : '#ecfdf5'}; color: ${isAbandonsTab ? '#9f1239' : '#065f46'}; }
+            body { font-family: sans-serif; padding: 20px; color: #000000; background: #ffffff; }
+            h1 { text-align: center; color: #000000; margin-bottom: 4px; }
+            .subtitle { text-align: center; color: #000000; font-size: 13px; margin-bottom: 20px; font-weight: 600; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; color: #000000; }
+            th, td { border: 1px solid #000000; padding: 10px; text-align: left; font-size: 12px; color: #000000; }
+            th { background-color: ${isAbandonsTab ? '#ffe4e6' : '#ecfdf5'}; color: ${isAbandonsTab ? '#881337' : '#065f46'}; font-weight: 700; }
           </style>
         </head>
         <body>
@@ -870,7 +870,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                   ${isAbandonsTab ? `<td>${formatDateSafe(e.date_abandon, '-')}</td><td>${e.motif_abandon || 'Non spécifié'}</td>` : `<td>${e.tel_parent || '-'}</td>`}
                 </tr>
               `).join('')}
-              ${sortedEleves.length === 0 ? `<tr><td colspan="${isAbandonsTab ? 6 : 5}" style="text-align: center; color: #94a3b8; padding: 20px;">Aucun élève trouvé</td></tr>` : ''}
+              ${sortedEleves.length === 0 ? `<tr><td colspan="${isAbandonsTab ? 6 : 5}" style="text-align: center; color: #000000; padding: 20px;">Aucun élève trouvé</td></tr>` : ''}
             </tbody>
           </table>
           <script>

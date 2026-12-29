@@ -88,6 +88,7 @@ import {
   generateReceiptPdfBuffer, 
   generateFicheAbonnementPdfBuffer 
 } from "./src/utils/subscriptionPdf.ts";
+import { buildXlsxBufferWithBoldHeaders } from "./src/utils/excelStyles.ts";
 import {
   APP_FEATURES,
   resolvePlanFeatureIds,
@@ -21421,7 +21422,7 @@ function executeYearTransition(
     res.json(enseignants);
   });
 
-  app.get("/api/enseignants/template", authenticateToken, (req: any, res) => {
+  app.get("/api/enseignants/template", authenticateToken, async (req: any, res) => {
     const data = [
       {
         'Nom': 'DOE',
@@ -21444,7 +21445,7 @@ function executeYearTransition(
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Enseignants");
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const buffer = await buildXlsxBufferWithBoldHeaders(wb, [1]);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="template_enseignants.xlsx"');
@@ -22615,7 +22616,7 @@ function executeYearTransition(
 
   
 
-  app.get("/api/personnel-administratif/template", authenticateToken, (req: any, res) => {
+  app.get("/api/personnel-administratif/template", authenticateToken, async (req: any, res) => {
     const data = [
       {
         'Nom': 'KOUASSI',
@@ -22637,7 +22638,7 @@ function executeYearTransition(
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Personnel");
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const buffer = await buildXlsxBufferWithBoldHeaders(wb, [1]);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="template_import_personnel.xlsx"');
@@ -26104,7 +26105,7 @@ function executeYearTransition(
   });
 
   // Import/Export
-  app.get("/api/eleves/template", authenticateToken, (req: any, res) => {
+  app.get("/api/eleves/template", authenticateToken, async (req: any, res) => {
     const classes = db.prepare("SELECT id, nom FROM classes WHERE school_id = ? ORDER BY nom").all(req.schoolId);
     const workbook = XLSX.utils.book_new();
     
@@ -26115,7 +26116,7 @@ function executeYearTransition(
       XLSX.utils.book_append_sheet(workbook, worksheet, c.nom);
     });
     
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    const buffer = await buildXlsxBufferWithBoldHeaders(workbook, [1]);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="template_eleves.xlsx"');
     res.send(buffer);

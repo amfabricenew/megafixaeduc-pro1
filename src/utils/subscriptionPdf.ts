@@ -1,4 +1,4 @@
-import { jsPDF } from 'jspdf';
+import { jsPDF } from './compressedPdf';
 
 export interface SubscriptionPdfData {
   reference: string;

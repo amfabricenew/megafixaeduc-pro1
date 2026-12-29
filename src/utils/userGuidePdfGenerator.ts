@@ -56,15 +56,15 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   let currentY = 20;
 
   // Harmonious, high-contrast professional color palette
-  const primaryColor: [number, number, number] = [30, 58, 138]; // Deep Royal Blue
+  const primaryColor: [number, number, number] = [23, 37, 84]; // Print-ideal Deep Navy
   const primaryLight: [number, number, number] = [238, 242, 255];
-  const secondaryColor: [number, number, number] = [5, 150, 105]; // Emerald
+  const secondaryColor: [number, number, number] = [6, 95, 70]; // Print-ideal Deep Emerald
   const secondaryLight: [number, number, number] = [236, 253, 245];
-  const accentAmber: [number, number, number] = [217, 119, 6]; // Amber
+  const accentAmber: [number, number, number] = [146, 64, 14]; // Print-ideal Deep Amber
   const accentLight: [number, number, number] = [254, 243, 199];
-  const textDark: [number, number, number] = [15, 23, 42]; // Slate 900
-  const textMuted: [number, number, number] = [71, 85, 105]; // Slate 600
-  const borderGray: [number, number, number] = [226, 232, 240];
+  const textDark: [number, number, number] = [0, 0, 0]; // Pure Print Black
+  const textMuted: [number, number, number] = [0, 0, 0]; // Pure Print Black (no gray text)
+  const borderGray: [number, number, number] = [148, 163, 184];
 
   const checkPageBreak = (neededHeight: number) => {
     if (currentY + neededHeight > pageHeight - 26) {

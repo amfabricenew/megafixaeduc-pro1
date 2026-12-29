@@ -33,6 +33,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { exportExamResultsToPDF, exportBulletinPDF } from '../utils/pdfExport';
 import * as XLSX from 'xlsx';
+import { downloadXlsxWithBoldHeaders } from '../utils/excelStyles';
 import { toast } from 'react-hot-toast';
 import {
   useEffectiveCycle,
@@ -541,7 +542,7 @@ const Examens: React.FC<ExamensProps> = ({ cycle }) => {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Notes");
-    XLSX.writeFile(wb, `Notes_Examen_${selectedSession.nom}_${matiere?.nom || 'Matiere'}.xlsx`);
+    void downloadXlsxWithBoldHeaders(wb, `Notes_Examen_${selectedSession.nom}_${matiere?.nom || 'Matiere'}.xlsx`, [1]);
     toast.success("Modèle Excel téléchargé !");
   };
 

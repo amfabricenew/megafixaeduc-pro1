@@ -5,9 +5,10 @@ import {
   FileText, UserPlus, X, Trash2, Calendar, Folder, Upload, CheckCircle, AlertTriangle, 
   XCircle, File, Eye, Camera, Image as ImageIcon, CheckSquare, Square,
   Key, ShieldCheck, Copy, RefreshCw, Lock, KeyRound, Sparkles, EyeOff, Link2, ExternalLink, Check,
-  Repeat, Edit2
+  Repeat, Edit2, LayoutGrid, Table2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { downloadXlsxWithBoldHeaders } from '../utils/excelStyles';
 import TeacherTimetableModal, { generateTeacherTimetablePDF } from '../components/TeacherTimetableModal';
 import BatchPhotoImportModal, { ImportEntity } from '../components/BatchPhotoImportModal';
 import { AccountCreatedModal, AccountCredentials } from '../components/AccountCreatedModal';
@@ -73,6 +74,18 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
 
   // Selection & Batch Photo states
   const [selectedTeachers, setSelectedTeachers] = React.useState<number[]>([]);
+  const [viewMode, setViewMode] = React.useState<'table' | 'cards'>(() => {
+    try {
+      return localStorage.getItem('teachers_view_mode') === 'cards' ? 'cards' : 'table';
+    } catch {
+      return 'table';
+    }
+  });
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('teachers_view_mode', viewMode);
+    } catch {}
+  }, [viewMode]);
   const [showBatchPhotoModal, setShowBatchPhotoModal] = React.useState(false);
   const [batchPhotoFiles, setBatchPhotoFiles] = React.useState<FileList | null>(null);
   const batchPhotoInputRef = React.useRef<HTMLInputElement>(null);
@@ -398,7 +411,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
     const ws = XLSX.utils.json_to_sheet(templateData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Enseignants");
-    XLSX.writeFile(wb, "template_import_enseignants.xlsx");
+    void downloadXlsxWithBoldHeaders(wb, "template_import_enseignants.xlsx", [1]);
   };
 
   const handleFormPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -791,9 +804,9 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
           )}
         </div>
 
-        {/* Selection summary toggle */}
-        {filteredEnseignants.length > 0 && (
-          <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
+        {/* Selection summary & view toggle */}
+        <div className="flex items-center gap-2 self-start md:self-auto shrink-0">
+          {filteredEnseignants.length > 0 && (
             <button
               onClick={selectAllTeachers}
               className="text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 transition-colors"
@@ -810,8 +823,36 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
                 </>
               )}
             </button>
+          )}
+          <div className="flex items-center bg-slate-100 rounded-xl p-1 gap-0.5" role="group" aria-label="Mode d'affichage">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                viewMode === 'table'
+                  ? 'bg-white text-primary-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+              title="Vue tableau"
+            >
+              <Table2 size={15} />
+              <span className="hidden sm:inline">Tableau</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                viewMode === 'cards'
+                  ? 'bg-white text-primary-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+              title="Vue cartes"
+            >
+              <LayoutGrid size={15} />
+              <span className="hidden sm:inline">Cartes</span>
+            </button>
           </div>
-        )}
+        </div>
       </div>
 
       {(() => {
@@ -852,7 +893,7 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
               <div className="py-12 px-4 text-center text-slate-500 text-sm">
                 Aucun enseignant trouvé.
               </div>
-            ) : (
+            ) : viewMode === 'table' ? (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1180px] text-left border-collapse">
                   <thead>
@@ -1231,6 +1272,351 @@ export default function Teachers({ cycle = 'all' }: TeachersProps) {
                     })}
                   </tbody>
                 </table>
+              </div>
+            ) : (
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredEnseignants.map((prof: any) => {
+                  const age = calculateAge(prof.date_naissance);
+                  const teacherTitle = getTeacherTitle(prof);
+                  const assignedClassesText = prof.classes_noms
+                    ? prof.classes_noms
+                    : prof.count_classes > 0
+                    ? `${prof.count_classes} Classe(s)`
+                    : 'Aucune classe';
+                  const isSelected = selectedTeachers.includes(prof.id);
+                  const userAcc = teachersUsersMap[prof.id];
+                  const hasAccount = !!(prof.user_id || prof.identifiant_compte || userAcc);
+                  const identifiant = prof.identifiant_compte || userAcc?.identifiant || userAcc?.email || '';
+                  const initialPassword = prof.mot_de_passe_initial || userAcc?.mot_de_passe_initial || '';
+                  const isPassVisible = !!visibleCardPasswords[prof.id];
+                  const secNoms: string[] = Array.isArray(prof.matieres_secondaires_noms)
+                    ? prof.matieres_secondaires_noms
+                    : typeof prof.matieres_secondaires_noms === 'string' && prof.matieres_secondaires_noms.trim()
+                    ? prof.matieres_secondaires_noms.split(',').map((s: string) => s.trim()).filter(Boolean)
+                    : [];
+
+                  const teacherDataForPdf = {
+                    id: prof.id,
+                    nom: prof.nom,
+                    prenom: prof.prenom,
+                    matricule: prof.matricule,
+                    telephone: prof.telephone,
+                    email: prof.email,
+                    matiere: prof.matieres_noms,
+                    matieres_noms: prof.matieres_noms,
+                    classes_noms: assignedClassesText,
+                    identifiant: identifiant || `${prof.prenom?.toLowerCase() || 'prof'}.${prof.nom?.toLowerCase() || 'user'}`,
+                    password: initialPassword || 'Initialisé',
+                    mot_de_passe_initial: initialPassword,
+                    role: userAcc?.role || prof.user_role || 'enseignant',
+                    schoolName: schoolInfo?.nom || 'Votre Établissement',
+                    schoolCode: schoolCode,
+                    schoolLoginUrl: schoolLoginUrl
+                  };
+
+                  return (
+                    <div
+                      key={prof.id}
+                      className={`rounded-2xl border p-4 transition-all flex flex-col gap-3 bg-white ${
+                        isSelected
+                          ? 'border-primary-400 ring-2 ring-primary-100 bg-primary-50/20'
+                          : 'border-slate-200 hover:border-slate-300 hover:shadow-md'
+                      }`}
+                    >
+                      {/* Top row: selection, avatar, identity */}
+                      <div className="flex items-start gap-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleTeacherSelection(prof.id)}
+                          className="mt-1 text-slate-400 hover:text-primary-600 transition-colors shrink-0"
+                          title="Sélectionner l'enseignant"
+                        >
+                          {isSelected ? <CheckSquare size={18} className="text-primary-600" /> : <Square size={18} />}
+                        </button>
+
+                        <div className="w-12 h-12 rounded-2xl bg-primary-100 flex items-center justify-center text-primary-700 overflow-hidden shrink-0 border border-slate-200">
+                          {prof.photo ? (
+                            <img
+                              src={prof.photo}
+                              alt={`${prof.nom} ${prof.prenom}`}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <span className="text-sm font-bold">
+                              {`${(prof.nom || '')[0] || ''}${(prof.prenom || '')[0] || ''}`.toUpperCase() || '?'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-slate-900 truncate leading-tight">
+                              <span className="uppercase">{prof.nom || '—'}</span> {prof.prenom || ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <span className="text-[10px] text-primary-600 font-semibold uppercase tracking-wider">
+                              {teacherTitle}
+                            </span>
+                            {prof.matricule && (
+                              <span className="text-[10px] font-mono text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded font-semibold">
+                                {prof.matricule}
+                              </span>
+                            )}
+                            {age !== null && (
+                              <span className="text-[10px] text-slate-500">{age} ans</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Subjects & badges */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {prof.matieres_noms && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                            ★ {prof.matiere_principale_nom || prof.matieres_noms.split(',')[0]}
+                          </span>
+                        )}
+                        {secNoms.map((secNom: string, sIdx: number) => (
+                          <span
+                            key={sIdx}
+                            className="inline-flex items-center text-[10px] font-medium text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded-md"
+                          >
+                            {secNom}
+                          </span>
+                        ))}
+                        {prof.est_reconduit && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded-md"
+                            title="Enseignant reconduit pour cette année scolaire"
+                          >
+                            <Repeat size={10} /> Reconduit
+                          </span>
+                        )}
+                        {prof.statut_dossier === 'valide' && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
+                            <CheckCircle size={11} /> Dossier validé
+                          </span>
+                        )}
+                        {prof.statut_dossier === 'rejete' && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full">
+                            <XCircle size={11} /> Dossier rejeté
+                          </span>
+                        )}
+                        {prof.statut_dossier === 'soumis' && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                            <AlertTriangle size={11} /> Dossier soumis
+                          </span>
+                        )}
+                        {(!prof.statut_dossier || prof.statut_dossier === 'non_soumis') && (
+                          <span className="inline-flex items-center text-[10px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
+                            Dossier non soumis
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Classes & contact details */}
+                      <div className="space-y-1.5 text-xs text-slate-700 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                        <div className="flex items-center gap-2 font-medium" title={assignedClassesText}>
+                          <GraduationCap size={14} className="text-primary-600 shrink-0" />
+                          <span className="truncate">{assignedClassesText}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Mail size={13} className="text-slate-400 shrink-0" />
+                          <span className="truncate">{prof.email || '—'}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Phone size={13} className="text-slate-400 shrink-0" />
+                          <span>{prof.telephone || '—'}</span>
+                        </div>
+                        {prof.adresse && (
+                          <div className="flex items-center gap-2 text-slate-600" title={prof.adresse}>
+                            <MapPin size={13} className="text-slate-400 shrink-0" />
+                            <span className="truncate">{prof.adresse}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Account credentials */}
+                      {hasAccount && (identifiant || initialPassword || userAcc) ? (
+                        <div className="rounded-xl border border-primary-100 bg-primary-50/40 p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              {userAcc?.role ? userAcc.role.toUpperCase() : 'ACTIF'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(schoolLoginUrl);
+                                toast.success("Lien de connexion école copié !");
+                              }}
+                              className="text-[11px] font-bold text-sky-700 hover:underline flex items-center gap-1"
+                              title="Copier le lien de connexion école"
+                            >
+                              <Link2 size={12} />
+                              <span>Lien école</span>
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase text-slate-500">ID</span>
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="font-mono text-xs font-bold text-primary-700 bg-white px-1.5 py-0.5 rounded border border-primary-100 truncate select-all">
+                                {identifiant || 'Non défini'}
+                              </span>
+                              {identifiant && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(identifiant);
+                                    toast.success("Identifiant copié !");
+                                  }}
+                                  className="p-0.5 text-slate-400 hover:text-primary-600 transition-colors shrink-0"
+                                  title="Copier l'identifiant"
+                                >
+                                  <Copy size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase text-slate-500">MDP</span>
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 select-all">
+                                {initialPassword ? (isPassVisible ? initialPassword : '••••••••') : '••••••••'}
+                              </span>
+                              {initialPassword && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleCardPasswordVisibility(prof.id)}
+                                    className="p-0.5 text-slate-400 hover:text-slate-700 transition-colors"
+                                    title={isPassVisible ? "Masquer" : "Afficher"}
+                                  >
+                                    {isPassVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(initialPassword);
+                                      toast.success("Mot de passe copié !");
+                                    }}
+                                    className="p-0.5 text-slate-400 hover:text-amber-700 transition-colors"
+                                    title="Copier le mot de passe"
+                                  >
+                                    <Copy size={13} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isGeneratingAccount}
+                          onClick={() => handleGenerateSingleTeacher(prof)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-primary-50 hover:bg-primary-100 text-primary-700 border border-primary-200 rounded-xl text-xs font-bold transition-colors disabled:opacity-60"
+                        >
+                          <Key size={13} />
+                          <span>Générer un compte d'accès</span>
+                        </button>
+                      )}
+
+                      {/* Footer actions */}
+                      <div className="mt-auto pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTimetableTeacher(prof);
+                              setShowTimetableModal(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
+                            title="Afficher l'emploi du temps"
+                          >
+                            <Calendar size={13} />
+                            <span>EDT</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await apiFetch(`/api/emplois/enseignant/${prof.id}`);
+                                const slots = await res.json();
+                                generateTeacherTimetablePDF(prof, Array.isArray(slots) ? slots : []);
+                              } catch {
+                                generateTeacherTimetablePDF(prof, []);
+                              }
+                            }}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                            title="Télécharger l'EDT en PDF"
+                          >
+                            <Download size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDossier(prof)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                            title="Dossier PDF de l'enseignant"
+                          >
+                            <Folder size={13} />
+                            <span>Dossier</span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedTeacher(prof);
+                              apiFetch(`/api/users/enseignant/${prof.id}`).then(res => res.json()).then(data => {
+                                setTeacherUser(data);
+                                setTeacherSelectedRole(data?.role || 'enseignant');
+                              });
+                              setGeneratedCredentials(null);
+                              setShowDetailsModal(true);
+                            }}
+                            className="p-1.5 text-slate-500 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                            title="Voir la fiche & gérer le rôle"
+                          >
+                            <Eye size={15} />
+                          </button>
+                          {hasAccount && (identifiant || initialPassword || userAcc) && (
+                            <button
+                              type="button"
+                              onClick={() => generateSingleTeacherAccessPdf(teacherDataForPdf, schoolInfo)}
+                              className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
+                              title="Télécharger la fiche d'accès PDF"
+                            >
+                              <FileText size={15} />
+                            </button>
+                          )}
+                          {canWrite && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleEdit(prof)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                                title="Modifier"
+                              >
+                                <Edit2 size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(prof.id)}
+                                className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                                title="Supprimer"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -11,6 +11,7 @@ import { toast } from 'react-hot-toast';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useAuth } from '../contexts/AuthContext';
 import * as XLSX from 'xlsx';
+import { downloadXlsxWithBoldHeaders } from '../utils/excelStyles';
 import BatchPhotoImportModal, { ImportEntity } from '../components/BatchPhotoImportModal';
 import { AccountCreatedModal, AccountCredentials } from '../components/AccountCreatedModal';
 import { DuplicateVerificationModal } from '../components/DuplicateVerificationModal';
@@ -177,7 +178,7 @@ export default function AdministrativeStaff() {
     const ws = XLSX.utils.json_to_sheet(templateData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Personnel");
-    XLSX.writeFile(wb, "template_import_personnel.xlsx");
+    void downloadXlsxWithBoldHeaders(wb, "template_import_personnel.xlsx", [1]);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
