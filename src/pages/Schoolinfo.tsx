@@ -46,6 +46,7 @@ import { useTranslation } from '../contexts/TranslationContext';
 import SchoolCarousel, { SCHOOL_SLIDES } from '../components/SchoolCarousel';
 import ElectronicStampStudio from '../components/ElectronicStampStudio';
 import { formatAcademicYearLibelle, getDefaultDatesForAcademicYear } from '../utils/academicYear';
+import { EDUCATION_SYSTEMS, resolveEducationSystem } from '../utils/educationSystems';
 import { APIProvider, Map, AdvancedMarker, useMap, useAdvancedMarkerRef } from '@vis.gl/react-google-maps';
 
 const GOOGLE_MAPS_API_KEY = "AIzaSyB3Q9f0Tyc8b6fMkZ0GfnkpaGsptig2P1Q";
@@ -329,6 +330,7 @@ export default function SchoolInfo() {
     longitude: null as number | null,
     geofence_radius: 200
   });
+  const [applyCountrySystem, setApplyCountrySystem] = React.useState(false);
 
   const [years, setYears] = React.useState<any[]>([]);
   const [loadingYears, setLoadingYears] = React.useState(false);
@@ -671,12 +673,30 @@ export default function SchoolInfo() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          apply_country_system: applyCountrySystem
+        })
       });
       
       if (response.ok) {
-        showToast(t('success_update'));
+        const result = await response.json().catch(() => ({}));
+        if (result?.education_system) {
+          setFormData(prev => ({
+            ...prev,
+            devise: result.school?.devise ?? prev.devise,
+            langue: result.school?.langue ?? prev.langue,
+            timezone: result.school?.timezone ?? prev.timezone,
+          }));
+        }
+        setApplyCountrySystem(false);
+        showToast(
+          result?.countrySystemApplied
+            ? `Informations et système éducatif (${result?.education_system?.systemName || formData.pays}) mis à jour !`
+            : t('success_update')
+        );
         window.dispatchEvent(new CustomEvent('schoolInfoChanged'));
+        window.dispatchEvent(new CustomEvent('educationSystemChanged'));
       } else {
         const data = await response.json();
         throw new Error(data.error || 'Erreur lors de la mise à jour');
@@ -858,42 +878,111 @@ export default function SchoolInfo() {
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-700">{t('country')}</label>
                   <div className="relative">
-                    <Flag className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                    <input 
-                      value={formData.pays}
+                    <Flag className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={18} />
+                    <select 
+                      value={(() => {
+                        const matched = resolveEducationSystem(formData.pays);
+                        return matched.code === 'INTL' ? (formData.pays || 'Autre pays') : matched.country;
+                      })()}
                       onChange={e => {
                         const newPays = e.target.value;
-                        let newTimezone = formData.timezone;
-                        const lowerPays = newPays.toLowerCase();
-                        if (['bénin', 'benin', 'togo', 'côte d\'ivoire', 'cote d\'ivoire', 'burkina faso', 'mali', 'sénégal', 'senegal'].some(c => lowerPays.includes(c))) {
-                          newTimezone = 'Africa/Abidjan';
-                        } else if (['nigéria', 'nigeria', 'cameroun', 'cameroon', 'gabon', 'congo', 'tchad', 'chad', 'niger'].some(c => lowerPays.includes(c))) {
-                          newTimezone = 'Africa/Lagos';
-                        }
-                        setFormData({...formData, pays: newPays, timezone: newTimezone});
+                        const profile = resolveEducationSystem(newPays);
+                        setFormData({
+                          ...formData,
+                          pays: newPays,
+                          timezone: profile.timezone,
+                          devise: profile.currency,
+                          langue: profile.defaultLanguage,
+                        });
+                        setApplyCountrySystem(true);
                       }}
-                      className="w-full pl-12 pr-4 py-3 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-primary-500"
-                      placeholder="Ex: Bénin"
-                    />
+                      className="w-full pl-12 pr-4 py-3 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-primary-500 appearance-none font-medium"
+                    >
+                      {EDUCATION_SYSTEMS.map(sys => (
+                        <option key={sys.code} value={sys.country}>
+                          {sys.flagEmoji} {sys.country}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-slate-700">Fuseau Horaire (Timezone)</label>
                   <div className="relative">
-                    <Clock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                    <Clock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={18} />
                     <select 
                       value={formData.timezone}
                       onChange={e => setFormData({...formData, timezone: e.target.value})}
                       className="w-full pl-12 pr-4 py-3 bg-slate-50 border-none rounded-2xl outline-none focus:ring-2 focus:ring-primary-500 appearance-none"
                     >
-                      <option value="Africa/Abidjan">Afrique de l'Ouest (GMT)</option>
-                      <option value="Africa/Lagos">Afrique Centrale (GMT+1)</option>
-                      <option value="Africa/Nairobi">Afrique de l'Est (GMT+3)</option>
-                      <option value="Africa/Johannesburg">Afrique du Sud (GMT+2)</option>
-                      <option value="UTC">UTC / GMT</option>
+                      {Array.from(new Set([
+                        'Africa/Porto-Novo',
+                        'Africa/Abidjan',
+                        'Africa/Lome',
+                        'Africa/Dakar',
+                        'Africa/Douala',
+                        'Africa/Ouagadougou',
+                        'Africa/Bamako',
+                        'Africa/Niamey',
+                        'Africa/Conakry',
+                        'Africa/Libreville',
+                        'Africa/Brazzaville',
+                        'Africa/Kinshasa',
+                        'Africa/Lagos',
+                        'Africa/Accra',
+                        'Africa/Casablanca',
+                        'Africa/Tunis',
+                        'Africa/Algiers',
+                        'Indian/Antananarivo',
+                        'America/Port-au-Prince',
+                        'America/Toronto',
+                        'America/New_York',
+                        'Europe/Paris',
+                        'Europe/Brussels',
+                        'Europe/London',
+                        'Africa/Nairobi',
+                        'Africa/Johannesburg',
+                        'UTC',
+                        formData.timezone
+                      ].filter(Boolean))).map(tz => (
+                        <option key={tz} value={tz}>{tz}</option>
+                      ))}
                     </select>
                   </div>
+                </div>
+
+                <div className="md:col-span-2 rounded-2xl bg-indigo-50/70 border border-indigo-100 p-4 space-y-2.5">
+                  {(() => {
+                    const matchedSystem = resolveEducationSystem(formData.pays);
+                    return (
+                      <>
+                        <div className="flex items-start gap-3">
+                          <span className="text-2xl leading-none shrink-0">{matchedSystem.flagEmoji}</span>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <p className="text-xs font-black text-slate-900">
+                              {matchedSystem.systemName} <span className="font-bold text-indigo-700">• {matchedSystem.ministry}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-600 leading-relaxed">
+                              Périodes : <strong>{matchedSystem.periodLabels.join(', ')}</strong>
+                              {' · '}Notation : <strong>/{matchedSystem.gradingScale}</strong> (seuil {matchedSystem.passingScore})
+                              {' · '}Devise : <strong>{matchedSystem.currency}</strong>
+                              {' · '}Examens : <strong>{matchedSystem.exams.join(', ')}</strong>
+                            </p>
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-xs font-semibold text-indigo-900 cursor-pointer pt-1 border-t border-indigo-100">
+                          <input
+                            type="checkbox"
+                            checked={applyCountrySystem}
+                            onChange={e => setApplyCountrySystem(e.target.checked)}
+                            className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Appliquer aussi ce système aux cartes scolaires (drapeau, république, ministère) lors de l'enregistrement</span>
+                        </label>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

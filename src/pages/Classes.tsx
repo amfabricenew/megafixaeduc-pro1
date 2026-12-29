@@ -11,6 +11,7 @@ import { ClassDuplicateModal } from '../components/ClassDuplicateModal';
 
 import { isPrimarySubject } from '../utils/subjectCatalog';
 import { useEffectiveCycle, matchesCycleClass, matchesCycleTeacher, matchesCycleSubject, withCycleQuery } from '../utils/cycleScope';
+import { useEducationSystem } from '../hooks/useEducationSystem';
 
 const NIVEAU_TYPES = ["Maternelle", "Primaire", "Secondaire"];
 
@@ -33,6 +34,8 @@ interface ClassesProps {
 
 export default function Classes({ cycle = 'all' }: ClassesProps) {
   const effectiveCycle = useEffectiveCycle(cycle);
+  const { educationSystem } = useEducationSystem();
+  const defaultCurrency = educationSystem.currency || 'FCFA';
   const navigate = useNavigate();
   const confirm = useConfirm();
   const [classes, setClasses] = React.useState([]);
@@ -572,7 +575,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       tranche2_date_limite: c.tranche2_date_limite ?? '',
       tranche3_montant: c.tranche3_montant ?? 0,
       tranche3_date_limite: c.tranche3_date_limite ?? '',
-      devise: c.devise ?? 'FCFA',
+      devise: c.devise ?? defaultCurrency,
       annee_id: c.annee_id ?? 1,
       enseignant_id: c.enseignant_id ?? '',
       professeur_principal_id: c.professeur_principal_id ?? '',
@@ -934,7 +937,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
       tranche2_date_limite: '',
       tranche3_montant: 0,
       tranche3_date_limite: '',
-      devise: 'FCFA', 
+      devise: defaultCurrency, 
       annee_id: 1, 
       enseignant_id: '', 
       professeur_principal_id: '',
@@ -988,7 +991,7 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
             niveau: nom,
             frais_scolarite: 0, // Default value 0
             frais_inscription: 0, // Default value 0
-            devise: 'FCFA',
+            devise: defaultCurrency,
             annee_id: 1
           })
         });
@@ -1504,10 +1507,9 @@ export default function Classes({ cycle = 'all' }: ClassesProps) {
                   onChange={e => setFormData(prev => ({...prev, devise: e.target.value}))}
                   className="w-full px-4 py-2 bg-slate-50 border-none rounded-xl outline-none focus:ring-2 focus:ring-primary-500"
                 >
-                  <option value="FCFA">FCFA</option>
-                  <option value="USD">USD ($)</option>
-                  <option value="EUR">EUR (€)</option>
-                  <option value="GNF">GNF</option>
+                  {Array.from(new Set([defaultCurrency, 'FCFA', 'USD', 'EUR', 'GBP', 'CAD', 'GNF', 'MAD', 'TND', 'DZD', 'HTG', 'NGN', 'GHS', 'MGA', 'CDF'])).map((curr) => (
+                    <option key={curr} value={curr}>{curr}</option>
+                  ))}
                 </select>
               </div>
 

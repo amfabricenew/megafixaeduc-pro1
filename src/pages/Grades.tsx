@@ -17,6 +17,8 @@ import StampPicker from '../components/StampPicker';
 import { generateQRCodeDataUrl } from '../utils/qrAuth';
 import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
 import { findCatalogMatch, getCanonicalSubjectBase } from '../utils/subjectCatalog';
+import { useEducationSystem } from '../hooks/useEducationSystem';
+import { getPeriodLabel } from '../utils/educationSystems';
 
 interface GradesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -231,6 +233,23 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [customEvals, setCustomEvals] = React.useState<{id: string, label: string}[]>([]);
   const [newCustomEvalInput, setNewCustomEvalInput] = React.useState('');
   const [selectedGridEval, setSelectedGridEval] = React.useState<string>('EvalSommative1');
+  const { educationSystem } = useEducationSystem();
+  const periodIndices = React.useMemo(
+    () => (educationSystem.periodCount === 2 ? [1, 2] : [1, 2, 3]),
+    [educationSystem.periodCount]
+  );
+  const periodTypeHeading =
+    educationSystem.periodType === 'semestre'
+      ? 'Semestre'
+      : educationSystem.periodType === 'etape'
+      ? 'Étape'
+      : educationSystem.periodType === 'term'
+      ? 'Term'
+      : 'Trimestre';
+  const getEduPeriodLabel = React.useCallback(
+    (index: number) => getPeriodLabel(educationSystem, index),
+    [educationSystem]
+  );
   const [selectedTrimestre, setSelectedTrimestre] = React.useState<number | null>(null);
   const [selectedStudentIds, setSelectedStudentIds] = React.useState<Set<number>>(new Set());
   const [selectedEvalRapid, setSelectedEvalRapid] = React.useState<string>('EvalSommative1');
@@ -433,44 +452,95 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   });
 
   React.useEffect(() => {
-    if (selectedClasse) {
-      const savedConfig = localStorage.getItem(`class_eval_config_${selectedClasse}`);
-      if (savedConfig) {
-        try {
-          const parsed = JSON.parse(savedConfig);
-          const cleaned: any = {};
-          for (const k in parsed) {
-            if (Array.isArray(parsed[k])) {
-              cleaned[k] = parsed[k].filter((x: string) => x !== 'NoteObtenue' && x !== 'NotePerfectionnement');
-            }
-          }
-          setClassEvalConfig(cleaned);
-        } catch (e) {}
-      } else {
-        const currentClasseObj = classes.find((c: any) => c.id === parseInt(selectedClasse));
-        const isPrim = isPrimary(currentClasseObj);
-        if (isPrim) {
-          setClassEvalConfig({
-            1: ['EvalFormative', 'EvalSommative1', 'EvalSommative2'],
-            2: ['EvalFormative', 'EvalSommative1', 'EvalSommative2'],
-            3: ['EvalFormative', 'EvalSommative1', 'EvalSommative2']
-          });
-        } else {
-          setClassEvalConfig({
-            1: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition'],
-            2: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition'],
-            3: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition']
-          });
+    if (!selectedClasse) return;
+    let cancelled = false;
+
+    const cleanConfig = (parsed: any) => {
+      const cleaned: any = {};
+      for (const k in parsed) {
+        if (Array.isArray(parsed[k])) {
+          cleaned[k] = parsed[k].filter((x: string) => x !== 'NoteObtenue' && x !== 'NotePerfectionnement');
         }
       }
+      return cleaned;
+    };
 
-      const savedCustom = localStorage.getItem(`custom_evals_${selectedClasse}`);
-      if (savedCustom) {
-        try { setCustomEvals(JSON.parse(savedCustom)); } catch (e) {}
+    const applyDefaults = () => {
+      const currentClasseObj = classes.find((c: any) => c.id === parseInt(selectedClasse));
+      const isPrim = isPrimary(currentClasseObj);
+      if (isPrim) {
+        setClassEvalConfig({
+          1: ['EvalFormative', 'EvalSommative1', 'EvalSommative2'],
+          2: ['EvalFormative', 'EvalSommative1', 'EvalSommative2'],
+          3: ['EvalFormative', 'EvalSommative1', 'EvalSommative2']
+        });
       } else {
-        setCustomEvals([]);
+        setClassEvalConfig({
+          1: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition'],
+          2: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition'],
+          3: ['EvalFormative', 'EvalSommative1', 'I1', 'I2', 'Dev1', 'Composition']
+        });
       }
+      setCustomEvals([]);
+    };
+
+    // Load local cache immediately for instant rendering, then reconcile from server
+    let localParsedConfig: any = null;
+    let localParsedCustom: any[] | null = null;
+    const savedConfig = localStorage.getItem(`class_eval_config_${selectedClasse}`);
+    if (savedConfig) {
+      try {
+        localParsedConfig = cleanConfig(JSON.parse(savedConfig));
+        setClassEvalConfig(localParsedConfig);
+      } catch {}
+    } else {
+      applyDefaults();
     }
+
+    const savedCustom = localStorage.getItem(`custom_evals_${selectedClasse}`);
+    if (savedCustom) {
+      try {
+        localParsedCustom = JSON.parse(savedCustom);
+        if (Array.isArray(localParsedCustom)) {
+          setCustomEvals(localParsedCustom);
+        }
+      } catch {}
+    } else {
+      setCustomEvals([]);
+    }
+
+    apiFetch(`/api/classes/${encodeURIComponent(selectedClasse)}/eval-config`, { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (cancelled || !data) return;
+        const hasServerConfig = data.classEvalConfig && typeof data.classEvalConfig === 'object';
+        const hasServerCustom = Array.isArray(data.customEvals);
+        if (hasServerConfig) {
+          const cleaned = cleanConfig(data.classEvalConfig);
+          setClassEvalConfig(cleaned);
+          try { localStorage.setItem(`class_eval_config_${selectedClasse}`, JSON.stringify(cleaned)); } catch {}
+        }
+        if (hasServerCustom) {
+          setCustomEvals(data.customEvals);
+          try { localStorage.setItem(`custom_evals_${selectedClasse}`, JSON.stringify(data.customEvals)); } catch {}
+        }
+        // Silently migrate existing device-only config to server on first load
+        if (!hasServerConfig && !hasServerCustom && (localParsedConfig || (Array.isArray(localParsedCustom) && localParsedCustom.length > 0))) {
+          void apiFetch(`/api/classes/${encodeURIComponent(selectedClasse)}/eval-config`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ...(localParsedConfig ? { classEvalConfig: localParsedConfig } : {}),
+              ...(Array.isArray(localParsedCustom) ? { customEvals: localParsedCustom } : {}),
+            }),
+          }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedClasse, classes]);
 
   React.useEffect(() => {
@@ -4816,11 +4886,12 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
               <Lock size={14} className="text-slate-500" />
-              <span>Verrouillage par trimestre :</span>
+              <span>Verrouillage par {periodTypeHeading.toLowerCase()} :</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {[1, 2, 3].map((t) => {
+              {periodIndices.map((t) => {
                 const locked = Boolean(lockedTrimesters[t]);
+                const pLabel = getEduPeriodLabel(t);
                 return (
                   <button
                     key={t}
@@ -4832,10 +4903,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                     }`}
-                    title={locked ? `Déverrouiller le Trimestre ${t}` : `Verrouiller le Trimestre ${t}`}
+                    title={locked ? `Déverrouiller : ${pLabel}` : `Verrouiller : ${pLabel}`}
                   >
                     {locked ? <Lock size={13} className="text-rose-600" /> : <Unlock size={13} className="text-emerald-600" />}
-                    <span>Trimestre {t} : {locked ? 'Verrouillé' : 'Ouvert'}</span>
+                    <span>{pLabel} : {locked ? 'Verrouillé' : 'Ouvert'}</span>
                   </button>
                 );
               })}
@@ -4869,8 +4940,8 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
       {selectedClasse ? (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {[1, 2, 3].map((t) => {
+          <div className={`grid grid-cols-1 ${periodIndices.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-6`}>
+            {periodIndices.map((t) => {
               const trimPub = publications.find(p => 
                 p.type_periode === 'trimestre' && 
                 p.periode_valeur === t.toString() && 
@@ -4915,7 +4986,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         )}
                       </div>
                     </div>
-                    <h3 className="text-xl font-bold text-slate-900">Trimestre {t}</h3>
+                    <h3 className="text-xl font-bold text-slate-900">{getEduPeriodLabel(t)}</h3>
                     <p className="text-slate-500 text-sm mt-1">
                       {isTrimLocked ? 'Consulter la grille (saisie verrouillée)' : 'Voir la grille des notes'}
                     </p>
@@ -5942,11 +6013,24 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                 </button>
                 <button 
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     localStorage.setItem(`class_eval_config_${selectedClasse}`, JSON.stringify(classEvalConfig));
                     localStorage.setItem(`custom_evals_${selectedClasse}`, JSON.stringify(customEvals));
+                    try {
+                      const res = await apiFetch(`/api/classes/${encodeURIComponent(selectedClasse)}/eval-config`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ classEvalConfig, customEvals }),
+                      });
+                      if (!res.ok) {
+                        toast.error("Configuration enregistrée localement (synchronisation serveur en attente).");
+                      } else {
+                        toast.success("Configuration des évaluations synchronisée sur tous vos appareils !");
+                      }
+                    } catch {
+                      toast.error("Configuration enregistrée localement (synchronisation serveur en attente).");
+                    }
                     setShowConfigEvalModal(false);
-                    toast.success("Configuration des évaluations enregistrée pour cette classe !");
                   }}
                   className="px-6 py-2.5 bg-amber-500 text-white rounded-xl font-bold hover:bg-amber-600 text-xs transition-colors shadow-md shadow-amber-200 flex items-center gap-2"
                 >
@@ -8299,7 +8383,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     <table className="w-full text-left text-xs">
                       <thead className="bg-indigo-50/60 text-indigo-900 uppercase tracking-wider border-b border-indigo-200/80 font-bold">
                         <tr>
-                          <th className="px-4 py-3">Trimestre</th>
+                          <th className="px-4 py-3">{periodTypeHeading}</th>
                           <th className="px-4 py-3">Périmètre</th>
                           <th className="px-4 py-3 text-center">Visibilité Notes</th>
                           <th className="px-4 py-3 text-center">Téléchargement Bulletin</th>
@@ -8307,7 +8391,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {[1, 2, 3].map((trim) => {
+                        {periodIndices.map((trim) => {
                           const trimVal = trim.toString();
                           const pub = publications.find(p => p.type_periode === 'trimestre' && p.periode_valeur === trimVal && (p.cycle === 'secondaire' || !p.cycle));
                           const isPub = pub?.est_publie === 1;
@@ -8317,7 +8401,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                             <tr key={trim} className="hover:bg-indigo-50/30 transition-colors">
                               <td className="px-4 py-3 font-bold text-slate-800 flex items-center gap-2">
                                 <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-                                {trim === 1 ? '1er Trimestre' : trim === 2 ? '2ème Trimestre' : '3ème Trimestre'}
+                                {getEduPeriodLabel(trim)}
                               </td>
                               <td className="px-4 py-3 text-slate-500">
                                 {pub?.classe_id ? `Classe spécifiée` : `Tout le cycle Secondaire`}

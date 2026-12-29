@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '../utils/api';
+import { fetchAccountPreferences, saveAccountPreferences } from '../utils/accountPreferences';
 import { Language, translations, frToEnPhrases, enToFrPhrases, translateText } from '../i18n/translations';
 
 export type { Language };
@@ -50,9 +51,11 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
       document.documentElement.lang = newLang;
       window.dispatchEvent(new CustomEvent('appLanguageChanged', { detail: { language: newLang } }));
 
-      // Sync with school info if authenticated
+      // Persist per-account preference on server so PC & phone always share the same language
       const token = localStorage.getItem('token');
       if (token) {
+        void saveAccountPreferences({ language: newLang });
+        // Also keep school default aligned when changed by admin/direction
         apiFetch('/api/school-info', {
           headers: { 'Authorization': `Bearer ${token}` }
         })
@@ -85,65 +88,74 @@ export const TranslationProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const lastSyncedSchoolLangRef = React.useRef<string | null>(null);
 
-  // Sync initial language from school info on mount ONLY when no local preference is stored yet
+  // Always reconcile language from the server for authenticated accounts so PC & phone stay uniform
   useEffect(() => {
-    let token: string | null = null;
-    let localLang: string | null = null;
-    try {
-      token = window.localStorage?.getItem('token') || null;
-      localLang = window.localStorage?.getItem('app_language') || null;
-    } catch {
-      token = null;
-    }
-    if (token && !localLang) {
-      apiFetch('/api/school-info', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-        .then(res => res.json())
-        .then(data => {
-          if (data && data.langue && (data.langue === 'en' || data.langue === 'fr')) {
-            lastSyncedSchoolLangRef.current = data.langue;
-            setLanguageState(data.langue as Language);
-            languageRef.current = data.langue as Language;
-            try {
-              window.localStorage?.setItem('app_language', data.langue);
-            } catch {}
-          }
-        })
-        .catch(() => {});
-    }
+    const applyLang = (nextLang: Language) => {
+      if (languageRef.current === nextLang) return;
+      languageRef.current = nextLang;
+      setLanguageState(nextLang);
+      try {
+        window.localStorage?.setItem('app_language', nextLang);
+        document.documentElement.lang = nextLang;
+      } catch {}
+    };
+
+    const syncFromServer = async (force = false) => {
+      let token: string | null = null;
+      try {
+        token = window.localStorage?.getItem('token') || null;
+      } catch {
+        token = null;
+      }
+      if (!token) return;
+      const prefs = await fetchAccountPreferences(force);
+      if (prefs?.language === 'en' || prefs?.language === 'fr') {
+        lastSyncedSchoolLangRef.current = prefs.language;
+        applyLang(prefs.language);
+        return;
+      }
+      try {
+        const res = await apiFetch('/api/school-info', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        const data = await res.json();
+        if (data && (data.langue === 'en' || data.langue === 'fr')) {
+          lastSyncedSchoolLangRef.current = data.langue;
+          applyLang(data.langue as Language);
+        }
+      } catch {
+        // ignore network hiccup
+      }
+    };
+
+    void syncFromServer(false);
 
     const handleSchoolInfoChange = () => {
-      let activeToken: string | null = null;
-      try {
-        activeToken = window.localStorage?.getItem('token') || null;
-      } catch {
-        activeToken = null;
+      void syncFromServer(true);
+    };
+    const handleSyncedEvent = (e: Event) => {
+      const lang = (e as CustomEvent<{ language?: string }>)?.detail?.language;
+      if (lang === 'en' || lang === 'fr') {
+        lastSyncedSchoolLangRef.current = lang;
+        applyLang(lang);
       }
-      if (activeToken) {
-        apiFetch('/api/school-info', {
-          headers: { 'Authorization': `Bearer ${activeToken}` }
-        })
-          .then(res => res.json())
-          .then(data => {
-            if (data && data.langue && (data.langue === 'en' || data.langue === 'fr')) {
-              const previousSchoolLang = lastSyncedSchoolLangRef.current;
-              lastSyncedSchoolLangRef.current = data.langue;
-              if (previousSchoolLang && data.langue !== previousSchoolLang) {
-                setLanguageState(data.langue as Language);
-                languageRef.current = data.langue as Language;
-                try {
-                  window.localStorage?.setItem('app_language', data.langue);
-                } catch {}
-              }
-            }
-          })
-          .catch(() => {});
+    };
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void syncFromServer(false);
       }
     };
 
     window.addEventListener('schoolInfoChanged', handleSchoolInfoChange);
-    return () => window.removeEventListener('schoolInfoChanged', handleSchoolInfoChange);
+    window.addEventListener('appLanguageSynced', handleSyncedEvent);
+    window.addEventListener('focus', handleVisibility);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('schoolInfoChanged', handleSchoolInfoChange);
+      window.removeEventListener('appLanguageSynced', handleSyncedEvent);
+      window.removeEventListener('focus', handleVisibility);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   // Comprehensive, ultra-smooth DOM Localization Engine

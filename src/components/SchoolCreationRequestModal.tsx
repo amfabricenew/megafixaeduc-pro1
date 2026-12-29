@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
+import { EDUCATION_SYSTEMS, resolveEducationSystem } from '../utils/educationSystems';
 
 async function parseSafeJsonResponse(res: Response): Promise<any> {
   try {
@@ -55,6 +56,7 @@ interface SchoolCreationRequestModalProps {
   defaultEmail?: string;
   defaultNom?: string;
   defaultSchoolName?: string;
+  defaultCountry?: string;
 }
 
 export default function SchoolCreationRequestModal({
@@ -64,6 +66,7 @@ export default function SchoolCreationRequestModal({
   defaultEmail = '',
   defaultNom = '',
   defaultSchoolName = '',
+  defaultCountry = 'Bénin',
   initialMode = 'creation'
 }: SchoolCreationRequestModalProps & { initialMode?: 'creation' | 'tracking' }) {
   const [mode, setMode] = useState<'creation' | 'tracking'>(initialMode);
@@ -103,7 +106,7 @@ export default function SchoolCreationRequestModal({
   const [form, setForm] = useState({
     nom_ecole: defaultSchoolName,
     type_etablissement: 'Maternelle & Primaire & Secondaire',
-    pays: 'Bénin',
+    pays: defaultCountry || 'Bénin',
     ville: '',
     adresse: '',
     telephone_ecole: '',
@@ -145,7 +148,8 @@ export default function SchoolCreationRequestModal({
         nom_ecole: prev.nom_ecole || defaultSchoolName || '',
         demandeur_nom: prev.demandeur_nom || defaultNom || '',
         demandeur_email: prev.demandeur_email || defaultEmail || '',
-        plan_souhaite: prev.plan_souhaite || defaultPlan || ''
+        plan_souhaite: prev.plan_souhaite || defaultPlan || '',
+        pays: defaultCountry || prev.pays || 'Bénin'
       }));
       if (initialMode === 'tracking') {
         setMode('tracking');
@@ -160,7 +164,7 @@ export default function SchoolCreationRequestModal({
         setViewingStatus(null);
       }
     }
-  }, [isOpen, initialMode, defaultSchoolName, defaultNom, defaultEmail, defaultPlan]);
+  }, [isOpen, initialMode, defaultSchoolName, defaultNom, defaultEmail, defaultPlan, defaultCountry]);
 
   // Load config on mount or open
   useEffect(() => {
@@ -627,17 +631,37 @@ export default function SchoolCreationRequestModal({
                       onChange={(e) => setForm({ ...form, pays: e.target.value })}
                       className="w-full px-3.5 py-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     >
-                      <option>Bénin</option>
-                      <option>Togo</option>
-                      <option>Côte d'Ivoire</option>
-                      <option>Sénégal</option>
-                      <option>Cameroun</option>
-                      <option>Burkina Faso</option>
-                      <option>Mali</option>
-                      <option>Niger</option>
-                      <option>Autre pays</option>
+                      {EDUCATION_SYSTEMS.map((sys) => (
+                        <option key={sys.code} value={sys.country}>
+                          {sys.flagEmoji} {sys.country}
+                        </option>
+                      ))}
                     </select>
                   </div>
+
+                  {(() => {
+                    const matchedSystem = resolveEducationSystem(form.pays);
+                    return (
+                      <div className="sm:col-span-2 rounded-2xl bg-indigo-500/10 border border-indigo-400/25 p-3.5 flex items-start gap-3">
+                        <span className="text-2xl leading-none shrink-0 mt-0.5">{matchedSystem.flagEmoji}</span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <p className="text-xs font-black text-white">{matchedSystem.systemName}</p>
+                            <span className="text-[10px] font-bold text-indigo-300">• {matchedSystem.ministry}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">
+                            Votre compte s'adaptera automatiquement : <strong className="text-white">{matchedSystem.periodLabels.join(' · ')}</strong>
+                            {' | '}Notation <strong className="text-white">/{matchedSystem.gradingScale}</strong> (seuil {matchedSystem.passingScore})
+                            {' | '}Devise <strong className="text-white">{matchedSystem.currency}</strong>
+                            {' | '}Fuseau <strong className="text-white">{matchedSystem.timezone}</strong>
+                          </p>
+                          <p className="text-[10px] text-indigo-200/80">
+                            Examens officiels : {matchedSystem.exams.join(', ')} · Langue par défaut : {matchedSystem.defaultLanguage === 'en' ? 'English' : 'Français'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-300">Ville / Commune</label>
@@ -645,7 +669,7 @@ export default function SchoolCreationRequestModal({
                       type="text"
                       value={form.ville}
                       onChange={(e) => setForm({ ...form, ville: e.target.value })}
-                      placeholder="ex: Cotonou, Lomé, Abidjan..."
+                      placeholder={`ex: ${resolveEducationSystem(form.pays).sampleCity}...`}
                       className="w-full px-4 py-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
@@ -656,7 +680,7 @@ export default function SchoolCreationRequestModal({
                       type="text"
                       value={form.adresse}
                       onChange={(e) => setForm({ ...form, adresse: e.target.value })}
-                      placeholder="ex: Quartier Akpakpa, Rue 125..."
+                      placeholder="ex: Quartier central, Rue 125..."
                       className="w-full px-4 py-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
@@ -667,7 +691,7 @@ export default function SchoolCreationRequestModal({
                       type="text"
                       value={form.telephone_ecole}
                       onChange={(e) => setForm({ ...form, telephone_ecole: e.target.value })}
-                      placeholder="(+229) 21 00 00 00"
+                      placeholder={`(${resolveEducationSystem(form.pays).phonePrefix}) 00 00 00 00`}
                       className="w-full px-4 py-2.5 bg-slate-800/80 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>

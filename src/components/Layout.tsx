@@ -76,6 +76,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { LanguageSelector } from './LanguageSelector';
 import SchoolOnboardingReminders from './SchoolOnboardingReminders';
+import { fetchAccountPreferences, saveAccountPreferences } from '../utils/accountPreferences';
 
 
 function cn(...inputs: ClassValue[]) {
@@ -149,14 +150,23 @@ export default function Layout() {
     fetchSchoolInfo(true);
     const handleSync = () => fetchSchoolInfo(false);
     const handleForcedSync = () => fetchSchoolInfo(true);
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        fetchSchoolInfo(false);
+      }
+    };
 
     window.addEventListener('schoolInfoChanged', handleForcedSync);
+    window.addEventListener('workspaceBindingChanged', handleForcedSync);
     window.addEventListener('school_permissions_updated', handleSync);
     window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('schoolInfoChanged', handleForcedSync);
+      window.removeEventListener('workspaceBindingChanged', handleForcedSync);
       window.removeEventListener('school_permissions_updated', handleSync);
       window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [fetchSchoolInfo]);
 
@@ -191,13 +201,45 @@ export default function Layout() {
 
   const [lockedModalInfo, setLockedModalInfo] = React.useState<{ spaceName: string; motif: string } | null>(null);
 
-  const updateActiveSpace = (space: 'all' | 'primaire' | 'secondaire') => {
+  const updateActiveSpace = React.useCallback((space: 'all' | 'primaire' | 'secondaire', persistToServer = false) => {
     setActiveSpace(space);
     if (typeof window !== 'undefined') {
       localStorage.setItem('activeSpace', space);
       window.dispatchEvent(new Event('activeSpaceChanged'));
     }
-  };
+    if (persistToServer && localUser?.id && localUser?.role !== 'super_admin') {
+      void saveAccountPreferences({ activeSpace: space });
+    }
+  }, [localUser?.id, localUser?.role]);
+
+  // Reconcile server-saved activeSpace so PC & phone always share the same active workspace space
+  React.useEffect(() => {
+    if (!localUser?.id || localUser?.role === 'super_admin') return;
+    if (localUser?.role === 'enseignant' || localUser?.role === 'parent' || localUser?.role === 'eleve') return;
+    let cancelled = false;
+    const syncSpaceFromServer = async (force = false) => {
+      const prefs = await fetchAccountPreferences(force);
+      if (cancelled || !prefs?.activeSpace) return;
+      if (prefs.activeSpace === 'primaire' && isPrimaireLocked) return;
+      if (prefs.activeSpace === 'secondaire' && isSecondaireLocked) return;
+      try {
+        localStorage.setItem('activeSpace', prefs.activeSpace);
+      } catch {}
+      setActiveSpace((prev) => (prev === prefs.activeSpace ? prev : prefs.activeSpace!));
+    };
+    void syncSpaceFromServer(false);
+    const onFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void syncSpaceFromServer(false);
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [localUser?.id, localUser?.role, isPrimaireLocked, isSecondaireLocked]);
 
   React.useEffect(() => {
     const syncSpaceFromStorage = () => {
@@ -658,7 +700,7 @@ export default function Layout() {
                 <button
                   type="button"
                   onClick={() => {
-                    updateActiveSpace('all');
+                    updateActiveSpace('all', true);
                     setIsSidebarOpen(false);
                     navigate('/accueil');
                   }}
@@ -682,7 +724,7 @@ export default function Layout() {
                         });
                         return;
                       }
-                      updateActiveSpace('primaire');
+                      updateActiveSpace('primaire', true);
                       setIsSidebarOpen(false);
                       navigate('/accueil-primaire');
                     }}
@@ -711,7 +753,7 @@ export default function Layout() {
                         });
                         return;
                       }
-                      updateActiveSpace('secondaire');
+                      updateActiveSpace('secondaire', true);
                       setIsSidebarOpen(false);
                       navigate('/accueil-secondaire');
                     }}
@@ -734,10 +776,26 @@ export default function Layout() {
           )}
 
           <nav className="flex-1 min-h-0 px-4 py-4 space-y-6 overflow-y-auto overscroll-contain custom-scrollbar">
-            {sortedGroupNames.map((groupName) => (
+            {sortedGroupNames.map((groupName) => {
+              const boundWsEmail = String(schoolInfo?.google_workspace_email || localUser?.workspace_binding?.boundWorkspaceEmail || '').trim();
+              const schoolEmailNorm = String(schoolInfo?.email || localUser?.workspace_binding?.schoolEmail || '').trim().toLowerCase();
+              const isWsGroupBound =
+                groupName === 'Google Workspace' &&
+                Boolean(
+                  (boundWsEmail && (!schoolEmailNorm || boundWsEmail.toLowerCase() === schoolEmailNorm)) ||
+                  localUser?.workspace_binding?.isBound
+                );
+              return (
               <div key={groupName} className="space-y-1">
-                <h3 className="px-3 text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 flex items-center justify-between">
-                  {t(groupName)}
+                <h3 className="px-3 text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 flex items-center justify-between gap-2">
+                  <span className="truncate">{t(groupName)}</span>
+                  {isWsGroupBound && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                      title={`Google Workspace activé pour ce compte${boundWsEmail ? ` (${boundWsEmail})` : ''}`}
+                      aria-label="Google Workspace activé"
+                    />
+                  )}
                 </h3>
                 <div className="space-y-1">
                   {groupedSidebarItems[groupName].map((item: any) => {
@@ -801,7 +859,8 @@ export default function Layout() {
                   })}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </nav>
 
           {/* Bouton de l'Assistant IA en dessous des options du menu latéral */}

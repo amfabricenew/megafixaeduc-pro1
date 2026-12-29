@@ -40,6 +40,7 @@ import toast from 'react-hot-toast';
 import SchoolRequestsManagement from '../../components/super-admin/SchoolRequestsManagement';
 import SchoolMessagingModal from '../../components/super-admin/SchoolMessagingModal';
 import { apiFetch } from '../../utils/api';
+import { EDUCATION_SYSTEMS, resolveEducationSystem } from '../../utils/educationSystems';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -1259,18 +1260,18 @@ export default function SchoolsManagement() {
                   </label>
                   <select 
                     value={newSchoolForm.pays}
-                    onChange={(e) => setNewSchoolForm({ ...newSchoolForm, pays: e.target.value })}
+                    onChange={(e) => {
+                      const nextPays = e.target.value;
+                      const profile = resolveEducationSystem(nextPays);
+                      setNewSchoolForm({ ...newSchoolForm, pays: nextPays, devise: profile.currency });
+                    }}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                   >
-                    <option value="Bénin">Bénin</option>
-                    <option value="Togo">Togo</option>
-                    <option value="Côte d'Ivoire">Côte d'Ivoire</option>
-                    <option value="Sénégal">Sénégal</option>
-                    <option value="Burkina Faso">Burkina Faso</option>
-                    <option value="Mali">Mali</option>
-                    <option value="Niger">Niger</option>
-                    <option value="Cameroun">Cameroun</option>
-                    <option value="France">France</option>
+                    {EDUCATION_SYSTEMS.map((sys) => (
+                      <option key={sys.code} value={sys.country}>
+                        {sys.flagEmoji} {sys.country}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1283,11 +1284,21 @@ export default function SchoolsManagement() {
                     onChange={(e) => setNewSchoolForm({ ...newSchoolForm, devise: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                   >
-                    <option value="FCFA">FCFA</option>
-                    <option value="EUR">Euro (€)</option>
-                    <option value="USD">Dollar ($)</option>
-                    <option value="GNF">Franc Guinéen (GNF)</option>
+                    {Array.from(new Set(['FCFA', 'EUR', 'USD', 'GBP', 'CAD', 'GNF', 'MAD', 'TND', 'DZD', 'HTG', 'NGN', 'GHS', 'MGA', 'CDF', resolveEducationSystem(newSchoolForm.pays).currency])).map((curr) => (
+                      <option key={curr} value={curr}>{curr}</option>
+                    ))}
                   </select>
+                </div>
+
+                <div className="sm:col-span-2 rounded-xl bg-indigo-50 border border-indigo-100 px-3.5 py-2.5 text-[11px] text-indigo-900">
+                  {(() => {
+                    const p = resolveEducationSystem(newSchoolForm.pays);
+                    return (
+                      <span>
+                        <strong>{p.flagEmoji} {p.systemName}</strong> — {p.summary}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-1.5">
@@ -1931,12 +1942,17 @@ export default function SchoolsManagement() {
                   <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
                     Pays
                   </label>
-                  <input 
-                    type="text" 
+                  <select 
                     value={editingSchool.pays}
                     onChange={(e) => setEditingSchool({ ...editingSchool, pays: e.target.value })}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    {EDUCATION_SYSTEMS.map((sys) => (
+                      <option key={sys.code} value={sys.country}>
+                        {sys.flagEmoji} {sys.country}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="space-y-1.5 sm:col-span-2">

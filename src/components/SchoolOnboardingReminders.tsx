@@ -208,10 +208,24 @@ export const SchoolOnboardingReminders: React.FC = () => {
 
       const sId = Number(data.schoolId || localUser?.school_id || localUser?.schoolId || 0);
       const uId = Number(localUser?.id || 0);
-      if (sId && uId && (lastFetchedSchoolRef.current !== sId || lastFetchedUserRef.current !== uId)) {
+      if (sId && uId) {
         lastFetchedSchoolRef.current = sId;
         lastFetchedUserRef.current = uId;
-        setLocalPrefs(readLocalPrefs(sId, uId));
+        if (Array.isArray(data.steps) && data.steps.length > 0) {
+          const serverSyncedPrefs: Record<string, LocalStepPref> = {};
+          for (const st of data.steps) {
+            if (st.dismissedPermanently || Number(st.snoozeUntilMs || 0) > 0) {
+              serverSyncedPrefs[st.key] = {
+                dismissedPermanently: Boolean(st.dismissedPermanently),
+                snoozeUntilMs: Number(st.snoozeUntilMs || 0),
+              };
+            }
+          }
+          setLocalPrefs(serverSyncedPrefs);
+          writeLocalPrefs(sId, uId, serverSyncedPrefs);
+        } else {
+          setLocalPrefs(readLocalPrefs(sId, uId));
+        }
       }
     } catch {
       // silent non-blocking failure
@@ -258,8 +272,12 @@ export const SchoolOnboardingReminders: React.FC = () => {
     if (!statusData?.eligible || !Array.isArray(statusData.steps)) return [];
     return statusData.steps.map((step) => {
       const lp = localPrefs[step.key];
-      const dismissedPermanently = Boolean(step.dismissedPermanently || lp?.dismissedPermanently);
-      const snoozeUntilMs = Math.max(Number(step.snoozeUntilMs || 0), Number(lp?.snoozeUntilMs || 0));
+      const dismissedPermanently = lp?.dismissedPermanently !== undefined
+        ? Boolean(lp.dismissedPermanently)
+        : Boolean(step.dismissedPermanently);
+      const snoozeUntilMs = lp?.snoozeUntilMs !== undefined
+        ? Number(lp.snoozeUntilMs || 0)
+        : Number(step.snoozeUntilMs || 0);
       return {
         ...step,
         dismissedPermanently,

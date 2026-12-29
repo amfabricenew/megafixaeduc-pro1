@@ -77,6 +77,13 @@ import {
   getPlanMeta, 
   KNOWN_PLANS 
 } from "./src/utils/licenseManager.ts";
+import {
+  EDUCATION_SYSTEMS,
+  resolveEducationSystem,
+  getDefaultAcademicYearLabel,
+  serializeEducationSystemConfig,
+  parseSchoolEducationSystem,
+} from "./src/utils/educationSystems.ts";
 import { 
   generateReceiptPdfBuffer, 
   generateFicheAbonnementPdfBuffer 
@@ -722,6 +729,25 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+
+  CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INTEGER NOT NULL,
+    school_id INTEGER NOT NULL DEFAULT 0,
+    pref_key TEXT NOT NULL,
+    pref_value TEXT,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, school_id, pref_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS class_eval_configs (
+    school_id INTEGER NOT NULL,
+    classe_id INTEGER NOT NULL,
+    config_json TEXT,
+    custom_evals_json TEXT,
+    updated_by INTEGER,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (school_id, classe_id)
+  );
 `);
 
 const SESSION_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
@@ -5788,6 +5814,12 @@ ensureColumn('school_info', 'ai_email', 'TEXT');
 ensureColumn('school_info', 'google_workspace_email', 'TEXT');
 ensureColumn('school_info', 'google_workspace_connected_at', 'DATETIME');
 ensureColumn('school_info', 'frais_adhesion_bibliotheque', 'REAL DEFAULT 1000');
+ensureColumn('school_info', 'systeme_educatif_code', 'TEXT');
+ensureColumn('school_info', 'systeme_educatif_nom', 'TEXT');
+ensureColumn('school_info', 'systeme_educatif_config', 'TEXT');
+ensureColumn('school_info', 'type_periode', "TEXT DEFAULT 'trimestre'");
+ensureColumn('school_info', 'bareme_notation', 'REAL DEFAULT 20');
+ensureColumn('school_info', 'seuil_reussite', 'REAL DEFAULT 10');
 ensureColumn('utilisateurs', 'must_change_password', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed_at', 'DATETIME');
@@ -8666,6 +8698,132 @@ function evaluateEleveSeniority(eleve: any, activeYearId: number | null, schoolI
   };
 }
 
+// Auto-configure a school account's education system, currency, timezone, language,
+// official card headers, and initial academic year from the selected country.
+function applyCountryEducationSystemToSchool(
+  schoolId: number,
+  countryInput?: string | null,
+  options?: {
+    city?: string | null;
+    overrideCurrency?: string | null;
+    overrideLanguage?: string | null;
+    updateCurrency?: boolean;
+    updateLanguage?: boolean;
+    seedCardSettings?: boolean;
+    forceUpdateCardSettings?: boolean;
+    seedAcademicYear?: boolean;
+  }
+) {
+  const rawCountry = String(countryInput || '').trim();
+  const profile = resolveEducationSystem(rawCountry);
+  const canonicalCountry =
+    profile.code === 'INTL' ? (rawCountry || profile.country) : profile.country;
+  const serializedConfig = serializeEducationSystemConfig(profile);
+  const currency =
+    options?.overrideCurrency && String(options.overrideCurrency).trim()
+      ? String(options.overrideCurrency).trim()
+      : profile.currency;
+  const language =
+    options?.overrideLanguage && ['fr', 'en'].includes(String(options.overrideLanguage).trim().toLowerCase())
+      ? String(options.overrideLanguage).trim().toLowerCase()
+      : profile.defaultLanguage;
+  const cityLabel = String(options?.city || '').trim() || profile.sampleCity;
+
+  const sets: string[] = [
+    'pays = ?',
+    'timezone = ?',
+    'systeme_educatif_code = ?',
+    'systeme_educatif_nom = ?',
+    'systeme_educatif_config = ?',
+    'type_periode = ?',
+    'bareme_notation = ?',
+    'seuil_reussite = ?',
+  ];
+  const params: any[] = [
+    canonicalCountry,
+    profile.timezone,
+    profile.code,
+    profile.systemName,
+    serializedConfig,
+    profile.periodType,
+    profile.gradingScale,
+    profile.passingScore,
+  ];
+
+  if (options?.updateCurrency !== false) {
+    sets.push('devise = ?');
+    params.push(currency);
+  }
+  if (options?.updateLanguage !== false) {
+    sets.push('langue = ?');
+    params.push(language);
+  }
+  params.push(schoolId);
+
+  db.prepare(`UPDATE school_info SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+  if (options?.seedCardSettings || options?.forceUpdateCardSettings) {
+    try {
+      const existingCard = db
+        .prepare('SELECT id FROM card_settings WHERE school_id = ?')
+        .get(schoolId) as any;
+      const emissionLabel = profile.defaultLanguage === 'en' ? `Issued in ${cityLabel}` : `Fait à ${cityLabel}`;
+      if (!existingCard) {
+        db.prepare(`
+          INSERT INTO card_settings (
+            school_id, nom_pays, ministere_tutelle, drapeau_pays, lieu_emission
+          ) VALUES (?, ?, ?, ?, ?)
+        `).run(
+          schoolId,
+          profile.republicLabel,
+          profile.ministry,
+          profile.flagUrl || null,
+          emissionLabel
+        );
+      } else if (options?.forceUpdateCardSettings) {
+        db.prepare(`
+          UPDATE card_settings
+          SET nom_pays = ?, ministere_tutelle = ?, drapeau_pays = ?, lieu_emission = ?
+          WHERE school_id = ?
+        `).run(
+          profile.republicLabel,
+          profile.ministry,
+          profile.flagUrl || null,
+          emissionLabel,
+          schoolId
+        );
+      }
+    } catch (cardErr: any) {
+      console.warn('[EducationSystem] card_settings seed warning:', cardErr?.message || cardErr);
+    }
+  }
+
+  if (options?.seedAcademicYear) {
+    try {
+      const yearCount = db
+        .prepare('SELECT COUNT(*) as c FROM annees_scolaires WHERE school_id = ?')
+        .get(schoolId) as any;
+      if (!yearCount || Number(yearCount.c) === 0) {
+        const libelle = getDefaultAcademicYearLabel(profile);
+        const [startStr, endStr] = libelle.split('-');
+        const startMonth = String(profile.academicYearStartMonth || 9).padStart(2, '0');
+        const endMonthNum = profile.academicYearStartMonth === 1 ? 12 : Math.max(1, (profile.academicYearStartMonth - 2 + 12) % 12 || 12);
+        const endMonth = String(endMonthNum).padStart(2, '0');
+        const dateDebut = `${startStr}-${startMonth}-01`;
+        const dateFin = `${profile.academicYearStartMonth === 1 ? startStr : endStr}-${endMonth}-30`;
+        db.prepare(`
+          INSERT INTO annees_scolaires (libelle, date_debut, date_fin, est_active, archivee, cloturee, school_id)
+          VALUES (?, ?, ?, 1, 0, 0, ?)
+        `).run(libelle, dateDebut, dateFin, schoolId);
+      }
+    } catch (yearErr: any) {
+      console.warn('[EducationSystem] annees_scolaires seed warning:', yearErr?.message || yearErr);
+    }
+  }
+
+  return profile;
+}
+
 async function startServer() {
   console.log("Starting server implementation...");
   
@@ -9525,6 +9683,205 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
+  // Cross-device per-account preferences (activeSpace, selectedYearId, language)
+  app.get("/api/account/preferences", authenticateToken, (req: any, res) => {
+    try {
+      const userId = Number(req.userId || req.user?.id || 0);
+      const schoolId = Number(req.schoolId || req.user?.school_id || 0);
+      if (!userId) {
+        return res.status(401).json({ error: "Utilisateur non authentifié" });
+      }
+      const rows = db.prepare(
+        "SELECT pref_key, pref_value, updated_at FROM user_preferences WHERE user_id = ? AND school_id = ?"
+      ).all(userId, schoolId) as Array<{ pref_key: string; pref_value: string | null; updated_at: string }>;
+
+      const map: Record<string, string> = {};
+      for (const row of rows) {
+        if (row.pref_key && typeof row.pref_value === "string") {
+          map[row.pref_key] = row.pref_value;
+        }
+      }
+
+      let schoolLang: string | null = null;
+      if (schoolId) {
+        const sRow = db.prepare("SELECT langue FROM school_info WHERE id = ?").get(schoolId) as any;
+        if (sRow?.langue === "fr" || sRow?.langue === "en") {
+          schoolLang = sRow.langue;
+        }
+      }
+
+      const activeSpace = ["all", "primaire", "secondaire"].includes(map.activeSpace) ? map.activeSpace : null;
+      const language = map.language === "fr" || map.language === "en" ? map.language : schoolLang;
+      const parsedYearId = map.selectedYearId ? Number.parseInt(map.selectedYearId, 10) : NaN;
+      let selectedYearId: number | null = null;
+      if (Number.isInteger(parsedYearId) && parsedYearId > 0 && schoolId) {
+        const yearRow = db.prepare("SELECT id FROM annees_scolaires WHERE id = ? AND school_id = ?").get(parsedYearId, schoolId) as any;
+        if (yearRow?.id) selectedYearId = Number(yearRow.id);
+      }
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        activeSpace,
+        selectedYearId,
+        language,
+        preferences: {
+          ...(activeSpace ? { activeSpace } : {}),
+          ...(selectedYearId ? { selectedYearId: String(selectedYearId) } : {}),
+          ...(language ? { language } : {}),
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur lecture préférences du compte" });
+    }
+  });
+
+  app.put("/api/account/preferences", authenticateToken, async (req: any, res) => {
+    try {
+      const userId = Number(req.userId || req.user?.id || 0);
+      const schoolId = Number(req.schoolId || req.user?.school_id || 0);
+      if (!userId) {
+        return res.status(401).json({ error: "Utilisateur non authentifié" });
+      }
+      const body = req.body || {};
+      const upsert = db.prepare(`
+        INSERT INTO user_preferences (user_id, school_id, pref_key, pref_value, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, school_id, pref_key) DO UPDATE SET
+          pref_value = excluded.pref_value,
+          updated_at = CURRENT_TIMESTAMP
+      `);
+
+      const updated: Record<string, string | number> = {};
+
+      if (body.activeSpace !== undefined) {
+        const val = String(body.activeSpace).trim().toLowerCase();
+        if (!["all", "primaire", "secondaire"].includes(val)) {
+          return res.status(400).json({ error: "Espace actif invalide." });
+        }
+        upsert.run(userId, schoolId, "activeSpace", val);
+        updated.activeSpace = val;
+      }
+
+      if (body.language !== undefined) {
+        const val = String(body.language).trim().toLowerCase();
+        if (val !== "fr" && val !== "en") {
+          return res.status(400).json({ error: "Langue invalide." });
+        }
+        upsert.run(userId, schoolId, "language", val);
+        updated.language = val;
+      }
+
+      if (body.selectedYearId !== undefined) {
+        const parsed = Number.parseInt(String(body.selectedYearId), 10);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          return res.status(400).json({ error: "Année scolaire invalide." });
+        }
+        if (schoolId) {
+          const yearRow = db.prepare("SELECT id FROM annees_scolaires WHERE id = ? AND school_id = ?").get(parsed, schoolId) as any;
+          if (!yearRow?.id) {
+            return res.status(404).json({ error: "Année scolaire introuvable pour cet établissement." });
+          }
+        }
+        upsert.run(userId, schoolId, "selectedYearId", String(parsed));
+        updated.selectedYearId = parsed;
+      }
+
+      if (Object.keys(updated).length === 0) {
+        return res.status(400).json({ error: "Aucune préférence valide fournie." });
+      }
+
+      bumpServerDataVersion();
+      saveLocalCheckpointSync();
+      scheduleCheckpoint("account_preferences", 1200);
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur sauvegarde préférences du compte" });
+    }
+  });
+
+  // Cross-device class evaluation configuration (syncs PC & phone for the same school/class)
+  app.get("/api/classes/:id/eval-config", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = Number(req.schoolId || req.user?.school_id || 0);
+      const classeId = Number.parseInt(String(req.params?.id || ""), 10);
+      if (!schoolId || !Number.isInteger(classeId) || classeId <= 0) {
+        return res.status(400).json({ error: "Paramètres de classe invalides." });
+      }
+      const cls = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classeId, schoolId) as any;
+      if (!cls) {
+        return res.status(404).json({ error: "Classe introuvable." });
+      }
+      const row = db.prepare(
+        "SELECT config_json, custom_evals_json, updated_at FROM class_eval_configs WHERE school_id = ? AND classe_id = ?"
+      ).get(schoolId, classeId) as any;
+
+      let classEvalConfig = null;
+      let customEvals = null;
+      try {
+        if (row?.config_json) classEvalConfig = JSON.parse(row.config_json);
+      } catch {}
+      try {
+        if (row?.custom_evals_json) customEvals = JSON.parse(row.custom_evals_json);
+      } catch {}
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        classeId,
+        classEvalConfig,
+        customEvals,
+        updatedAt: row?.updated_at || null,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur lecture configuration évaluations." });
+    }
+  });
+
+  app.put("/api/classes/:id/eval-config", authenticateToken, async (req: any, res) => {
+    try {
+      const schoolId = Number(req.schoolId || req.user?.school_id || 0);
+      const userId = Number(req.userId || req.user?.id || 0);
+      const classeId = Number.parseInt(String(req.params?.id || ""), 10);
+      const allowedRoles = ["admin", "fonde", "super_admin", "direction", "censeur", "surveillant", "enseignant", "secretariat"];
+      if (!allowedRoles.includes(String(req.user?.role || "").toLowerCase())) {
+        return res.status(403).json({ error: "Action non autorisée pour ce rôle." });
+      }
+      if (!schoolId || !Number.isInteger(classeId) || classeId <= 0) {
+        return res.status(400).json({ error: "Paramètres de classe invalides." });
+      }
+      const cls = db.prepare("SELECT id FROM classes WHERE id = ? AND school_id = ?").get(classeId, schoolId) as any;
+      if (!cls) {
+        return res.status(404).json({ error: "Classe introuvable." });
+      }
+
+      const configJson = req.body?.classEvalConfig !== undefined ? JSON.stringify(req.body.classEvalConfig) : null;
+      const customEvalsJson = req.body?.customEvals !== undefined ? JSON.stringify(req.body.customEvals) : null;
+      if ((configJson && configJson.length > 50000) || (customEvalsJson && customEvalsJson.length > 50000)) {
+        return res.status(400).json({ error: "Configuration trop volumineuse." });
+      }
+
+      db.prepare(`
+        INSERT INTO class_eval_configs (school_id, classe_id, config_json, custom_evals_json, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(school_id, classe_id) DO UPDATE SET
+          config_json = COALESCE(excluded.config_json, class_eval_configs.config_json),
+          custom_evals_json = COALESCE(excluded.custom_evals_json, class_eval_configs.custom_evals_json),
+          updated_by = excluded.updated_by,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(schoolId, classeId, configJson, customEvalsJson, userId || null);
+
+      bumpServerDataVersion();
+      saveLocalCheckpointSync();
+      scheduleCheckpoint("class_eval_config", 1200);
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ success: true, classeId });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur sauvegarde configuration évaluations." });
+    }
+  });
+
   app.get("/api/app-version", (req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
@@ -10353,6 +10710,26 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
+  // Public catalog of supported country education systems
+  app.get("/api/public/education-systems", (_req, res) => {
+    res.json({
+      success: true,
+      systems: EDUCATION_SYSTEMS,
+    });
+  });
+
+  // Authenticated school's resolved education system
+  app.get("/api/school/education-system", authenticateToken, (req: any, res) => {
+    const school = db.prepare("SELECT * FROM school_info WHERE id = ?").get(req.schoolId) as any;
+    if (!school) {
+      return res.status(404).json({ error: "Établissement introuvable" });
+    }
+    res.json({
+      success: true,
+      education_system: parseSchoolEducationSystem(school),
+    });
+  });
+
   // School Info (Authenticated: full school data for req.schoolId; Public: safe branding fields only)
   app.get("/api/school-info", (req: any, res) => {
     if (req.user && req.schoolId) {
@@ -10366,13 +10743,15 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         ...school,
         plan_abonnement: school.plan_abonnement || 'standard',
         active_year_id: activeYearId,
-        annee_active: activeYear?.libelle || 'N/A'
+        annee_active: activeYear?.libelle || 'N/A',
+        education_system: parseSchoolEducationSystem(school)
       });
     }
 
     // Unauthenticated callers receive only non-sensitive public UI defaults
     const publicSchool = db.prepare(`
-      SELECT id, nom, slogan, logo, couleur_primaire, police, taille_police, pays, devise, langue, code_ecole
+      SELECT id, nom, slogan, logo, couleur_primaire, police, taille_police, pays, devise, langue, code_ecole,
+             systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite
       FROM school_info
       ORDER BY id ASC LIMIT 1
     `).get() as any;
@@ -10380,7 +10759,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     if (publicSchool) {
       return res.json({
         ...publicSchool,
-        plan_abonnement: 'standard'
+        plan_abonnement: 'standard',
+        education_system: parseSchoolEducationSystem(publicSchool)
       });
     }
     return res.status(404).json({ error: "Établissement introuvable" });
@@ -12358,7 +12738,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const { 
         nom, slogan, adresse, telephone, email, site_web, numero_enregistrement, pays, 
         devise, logo, langue, couleur_primaire, police, taille_police, periode_active,
-        latitude, longitude, geofence_radius
+        latitude, longitude, geofence_radius, apply_country_system
       } = req.body;
       
       if (!nom) {
@@ -12369,10 +12749,15 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ success: false, error: "ID de l'école manquant dans la session" });
       }
 
-      const previousSchool = db.prepare("SELECT email FROM school_info WHERE id = ?").get(req.schoolId) as any;
+      const previousSchool = db.prepare("SELECT email, pays, systeme_educatif_code FROM school_info WHERE id = ?").get(req.schoolId) as any;
       const prevEmailNorm = String(previousSchool?.email || "").trim().toLowerCase();
       const nextEmailNorm = String(email || "").trim().toLowerCase();
       const schoolEmailChanged = prevEmailNorm !== nextEmailNorm;
+
+      const prevPaysNorm = String(previousSchool?.pays || "").trim().toLowerCase();
+      const nextPaysNorm = String(pays || "").trim().toLowerCase();
+      const countryChanged = Boolean(nextPaysNorm && prevPaysNorm !== nextPaysNorm);
+      const shouldApplyCountrySystem = Boolean(apply_country_system === true || countryChanged || (pays && !previousSchool?.systeme_educatif_code));
 
       const result = db.prepare(`
         UPDATE school_info 
@@ -12397,9 +12782,30 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(404).json({ success: false, error: "École non trouvée" });
       }
 
-      logActivity(req.userId, 'UPDATE', 'SCHOOL_INFO', req.schoolId, { nom, workspaceResetOnEmailChange: schoolEmailChanged }, req.schoolId);
+      let appliedEducationSystem: any = null;
+      if (shouldApplyCountrySystem && pays) {
+        appliedEducationSystem = applyCountryEducationSystemToSchool(req.schoolId, pays, {
+          city: adresse || null,
+          updateCurrency: apply_country_system === true || countryChanged,
+          updateLanguage: apply_country_system === true || countryChanged,
+          seedCardSettings: true,
+          forceUpdateCardSettings: apply_country_system === true,
+          seedAcademicYear: false,
+        });
+      }
+
+      const updatedSchool = db.prepare("SELECT * FROM school_info WHERE id = ?").get(req.schoolId) as any;
+      const resolvedSystem = appliedEducationSystem || parseSchoolEducationSystem(updatedSchool);
+
+      logActivity(req.userId, 'UPDATE', 'SCHOOL_INFO', req.schoolId, { nom, workspaceResetOnEmailChange: schoolEmailChanged, countrySystemApplied: shouldApplyCountrySystem }, req.schoolId);
       await persistAccountChangeImmediately(req, 'school_info_update');
-      res.json({ success: true, workspaceReset: schoolEmailChanged });
+      res.json({
+        success: true,
+        workspaceReset: schoolEmailChanged,
+        countrySystemApplied: shouldApplyCountrySystem,
+        education_system: resolvedSystem,
+        school: updatedSchool,
+      });
     } catch (error: any) {
       console.error("Error updating school info:", error);
       res.status(500).json({ success: false, error: error.message });
@@ -27719,9 +28125,25 @@ function executeYearTransition(
     
     if (user.school_id) {
       try {
-        const school = db.prepare("SELECT nom, code_ecole, statut_abonnement, plan_abonnement, espace_primaire_actif, espace_secondaire_actif, espace_primaire_motif_verrouillage, espace_secondaire_motif_verrouillage, features_locked, features_locked_motif FROM school_info WHERE id = ?").get(user.school_id) as any;
+        const school = db.prepare("SELECT nom, email, ai_email, langue, pays, devise, timezone, systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite, code_ecole, statut_abonnement, plan_abonnement, espace_primaire_actif, espace_secondaire_actif, espace_primaire_motif_verrouillage, espace_secondaire_motif_verrouillage, features_locked, features_locked_motif, google_workspace_email, google_workspace_connected_at FROM school_info WHERE id = ?").get(user.school_id) as any;
         if (school) {
+          const schoolEmail = String(school.email || "").trim();
+          const aiEmail = String(school.ai_email || "").trim();
+          const boundWorkspaceEmail = String(school.google_workspace_email || "").trim();
+          const emailMismatch = Boolean(
+            boundWorkspaceEmail && schoolEmail && boundWorkspaceEmail.toLowerCase() !== schoolEmail.toLowerCase()
+          );
+          const resolvedEducationSystem = parseSchoolEducationSystem(school);
           user.school_info = school;
+          user.education_system = resolvedEducationSystem;
+          user.workspace_binding = {
+            isBound: Boolean(!emailMismatch && boundWorkspaceEmail),
+            boundWorkspaceEmail: emailMismatch ? "" : boundWorkspaceEmail,
+            connectedAt: emailMismatch ? null : (school.google_workspace_connected_at || null),
+            defaultLoginEmail: schoolEmail || aiEmail || boundWorkspaceEmail || "",
+            schoolEmail,
+            emailChanged: emailMismatch,
+          };
           user.espace_primaire_actif = (school.espace_primaire_actif !== undefined && school.espace_primaire_actif !== null) ? Number(school.espace_primaire_actif) : 1;
           user.espace_secondaire_actif = (school.espace_secondaire_actif !== undefined && school.espace_secondaire_actif !== null) ? Number(school.espace_secondaire_actif) : 1;
           user.espace_primaire_motif_verrouillage = school.espace_primaire_motif_verrouillage || null;
@@ -37457,28 +37879,45 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       const months = parseInt(duree_mois, 10) || 12;
       const expiryDate = new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
+      const rawCountry = String(pays || 'Bénin').trim() || 'Bénin';
+      const eduProfile = resolveEducationSystem(rawCountry);
+      const canonicalPays = eduProfile.code === 'INTL' ? rawCountry : eduProfile.country;
+      const resolvedDevise = (devise && String(devise).trim()) ? String(devise).trim() : eduProfile.currency;
+
       let newSchoolId = 0;
 
       const createSchoolTx = db.transaction(() => {
         const info = db.prepare(`
           INSERT INTO school_info (
-            nom, code_ecole, email, telephone, adresse, pays, devise, 
+            nom, code_ecole, email, telephone, adresse, pays, devise, timezone, langue,
             plan_abonnement, statut_abonnement, date_fin_abonnement, subscription_key
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'actif', ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'actif', ?, ?)
         `).run(
           nom.trim(), 
           cleanCode, 
           cleanEmail, 
           telephone || null, 
-          adresse || (ville ? `${ville}` : null), 
-          pays || 'Bénin', 
-          devise || 'FCFA', 
+          adresse || (ville ? `${ville}` : eduProfile.sampleCity), 
+          canonicalPays, 
+          resolvedDevise,
+          eduProfile.timezone,
+          eduProfile.defaultLanguage,
           plan, 
           expiryDate, 
           subscriptionKey
         );
 
         newSchoolId = Number(info.lastInsertRowid);
+
+        applyCountryEducationSystemToSchool(newSchoolId, canonicalPays, {
+          city: ville || adresse || eduProfile.sampleCity,
+          overrideCurrency: resolvedDevise,
+          overrideLanguage: eduProfile.defaultLanguage,
+          updateCurrency: true,
+          updateLanguage: true,
+          seedCardSettings: true,
+          seedAcademicYear: true,
+        });
 
         // Create the school's primary admin user
         db.prepare(`
@@ -38315,7 +38754,9 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       } = req.body || {};
 
       const cleanSchoolName = String(nom_ecole || '').trim();
-      const cleanPays = String(pays || 'Bénin').trim() || 'Bénin';
+      const rawPays = String(pays || 'Bénin').trim() || 'Bénin';
+      const requestEduProfile = resolveEducationSystem(rawPays);
+      const cleanPays = requestEduProfile.code === 'INTL' ? rawPays : requestEduProfile.country;
       const cleanDemandeurNom = String(demandeur_nom || '').trim();
       const cleanDemandeurEmail = String(demandeur_email || '').trim().toLowerCase();
       const cleanSchoolEmail = String(email_ecole || '').trim().toLowerCase();
@@ -38650,6 +39091,7 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
         reference: cleanRef,
         requestId,
         request: newRequest,
+        educationSystem: requestEduProfile,
         emailStatus: submitEmailStatus,
         message: "Demande enregistrée avec succès. Vous pouvez maintenant procéder au paiement Mobile Money."
       });
@@ -38852,29 +39294,46 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       const months = parseInt(duree_mois, 10) || 12;
       const expiryDate = new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
+      const requestCountry = String(request.pays || 'Bénin').trim() || 'Bénin';
+      const approveEduProfile = resolveEducationSystem(requestCountry);
+      const canonicalApprovePays = approveEduProfile.code === 'INTL' ? requestCountry : approveEduProfile.country;
+      const approveCity = String(request.ville || '').trim() || approveEduProfile.sampleCity;
+
       let newSchoolId = 0;
 
       const approveTx = db.transaction(() => {
         // 1. Create School Record (pending subscription key activation)
         const schoolResult = db.prepare(`
           INSERT INTO school_info (
-            nom, code_ecole, email, telephone, adresse, pays, devise,
+            nom, code_ecole, email, telephone, adresse, pays, devise, timezone, langue,
             plan_abonnement, statut_abonnement, date_fin_abonnement, subscription_key
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'en_attente_activation', ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'en_attente_activation', ?, ?)
         `).run(
           request.nom_ecole.trim(),
           finalCode,
           request.email_ecole || cleanEmail,
           request.telephone_ecole || request.demandeur_telephone,
-          request.adresse || request.ville || 'Cotonou',
-          request.pays || 'Bénin',
-          'FCFA',
+          request.adresse || approveCity,
+          canonicalApprovePays,
+          approveEduProfile.currency,
+          approveEduProfile.timezone,
+          approveEduProfile.defaultLanguage,
           plan,
           expiryDate,
           subscriptionKey
         );
 
         newSchoolId = Number(schoolResult.lastInsertRowid);
+
+        applyCountryEducationSystemToSchool(newSchoolId, canonicalApprovePays, {
+          city: approveCity,
+          overrideCurrency: approveEduProfile.currency,
+          overrideLanguage: approveEduProfile.defaultLanguage,
+          updateCurrency: true,
+          updateLanguage: true,
+          seedCardSettings: true,
+          seedAcademicYear: true,
+        });
 
         // 2. Create Principal Administrator User
         db.prepare(`

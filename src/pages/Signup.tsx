@@ -11,7 +11,8 @@ import {
   Crown,
   Info,
   Sparkles,
-  CheckCircle2
+  CheckCircle2,
+  Globe
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -19,6 +20,7 @@ import SchoolCreationRequestModal from '../components/SchoolCreationRequestModal
 import BackButton from '../components/BackButton';
 import { formatStudentLimit } from '../constants/productFeatures';
 import { apiFetch } from '../utils/api';
+import { EDUCATION_SYSTEMS, resolveEducationSystem } from '../utils/educationSystems';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -32,6 +34,8 @@ export default function Signup() {
   const [nom, setNom] = useState('');
   const [schoolName, setSchoolName] = useState('');
   const [email, setEmail] = useState('');
+  const [pays, setPays] = useState('Bénin');
+  const selectedSystem = resolveEducationSystem(pays);
 
   // Subscription Plans loaded from Super Admin config
   const [configuredPlans, setConfiguredPlans] = useState<any[]>([]);
@@ -140,7 +144,7 @@ export default function Signup() {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Nom du Fondateur / Admin</label>
                 <div className="relative">
@@ -181,6 +185,44 @@ export default function Signup() {
                     placeholder="promoteur@gmail.com"
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-400">Pays de l'Établissement</label>
+                <div className="relative">
+                  <Globe className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-500 pointer-events-none" />
+                  <select
+                    value={pays}
+                    onChange={(e) => setPays(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-800/80 border border-slate-700 rounded-xl text-white text-xs font-semibold focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  >
+                    {EDUCATION_SYSTEMS.map((sys) => (
+                      <option key={sys.code} value={sys.country}>
+                        {sys.flagEmoji} {sys.country}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Education System Preview */}
+            <div className="rounded-2xl bg-slate-800/50 border border-slate-700/80 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="text-3xl leading-none shrink-0">{selectedSystem.flagEmoji}</div>
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-black text-white">{selectedSystem.systemName}</span>
+                  <span className="text-[11px] font-bold text-amber-400">• {selectedSystem.ministry}</span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Adaptation automatique : <strong className="text-white">{selectedSystem.periodCount} {selectedSystem.periodType === 'term' ? 'Terms' : selectedSystem.periodType === 'semestre' ? 'Semestres' : selectedSystem.periodType === 'etape' ? 'Étapes' : 'Trimestres'}</strong>
+                  {' · '}Notation <strong className="text-white">/{selectedSystem.gradingScale}</strong> (seuil {selectedSystem.passingScore}/{selectedSystem.gradingScale})
+                  {' · '}Devise <strong className="text-white">{selectedSystem.currency}</strong>
+                  {' · '}Examens : <strong className="text-white">{selectedSystem.exams.join(', ')}</strong>
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  Niveaux : {selectedSystem.cycles.primaire.slice(0, 3).join(', ')}… → {selectedSystem.cycles.college.join(', ')} → {selectedSystem.cycles.lycee.join(', ')}
+                </p>
               </div>
             </div>
 
@@ -269,6 +311,7 @@ export default function Signup() {
         defaultNom={nom}
         defaultSchoolName={schoolName}
         defaultPlan={selectedPlan}
+        defaultCountry={pays}
       />
     </div>
   );

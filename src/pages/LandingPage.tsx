@@ -1224,10 +1224,6 @@ export default function LandingPage() {
               <Link to="/signup" className="text-white hover:text-primary-300 font-bold flex items-center gap-1">
                 {t("Créer un compte")}
               </Link>
-              <Link to="/super-admin" className="ml-4 px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white rounded-lg border border-slate-700 transition-all flex items-center gap-1.5 font-bold">
-                <ShieldCheck size={14} />
-                {t("SaaS Admin")}
-              </Link>
             </div>
           </div>
 

@@ -34,6 +34,18 @@ import { GoogleDocsView } from '../components/workspace/GoogleDocsView';
 import { GoogleSheetsView } from '../components/workspace/GoogleSheetsView';
 import GmailInboxView from '../components/GmailInboxView';
 import { toast } from 'react-hot-toast';
+import { useAuth } from '../contexts/AuthContext';
+
+const formatActivationDate = (iso?: string | null): string => {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  } catch {
+    return '';
+  }
+};
 
 export const WorkspacePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -50,7 +62,19 @@ export const WorkspacePage: React.FC = () => {
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [domainCopied, setDomainCopied] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [schoolBinding, setSchoolBinding] = useState<SchoolWorkspaceBinding | null>(null);
+  const { user: authUser } = useAuth();
+  const [schoolBinding, setSchoolBinding] = useState<SchoolWorkspaceBinding | null>(() => {
+    const wb = authUser?.workspace_binding;
+    if (!wb) return null;
+    return {
+      schoolEmail: wb.schoolEmail || '',
+      boundWorkspaceEmail: wb.boundWorkspaceEmail || '',
+      connectedAt: wb.connectedAt || null,
+      defaultLoginEmail: wb.defaultLoginEmail || '',
+      isBound: Boolean(wb.isBound),
+      emailChanged: Boolean(wb.emailChanged),
+    };
+  });
 
   const refreshSchoolBinding = React.useCallback(async () => {
     const binding = await fetchSchoolWorkspaceBinding();
@@ -65,8 +89,22 @@ export const WorkspacePage: React.FC = () => {
     const onSchoolChanged = () => {
       refreshSchoolBinding();
     };
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshSchoolBinding();
+    };
     window.addEventListener('schoolInfoChanged', onSchoolChanged);
-    return () => window.removeEventListener('schoolInfoChanged', onSchoolChanged);
+    window.addEventListener('workspaceBindingChanged', onSchoolChanged);
+    window.addEventListener('app:data-updated', onSchoolChanged);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('schoolInfoChanged', onSchoolChanged);
+      window.removeEventListener('workspaceBindingChanged', onSchoolChanged);
+      window.removeEventListener('app:data-updated', onSchoolChanged);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
   }, [refreshSchoolBinding]);
 
   // Sync active tab when navigating between Workspace sidebar links
@@ -96,6 +134,7 @@ export const WorkspacePage: React.FC = () => {
               defaultLoginEmail: updated.defaultLoginEmail || prev?.defaultLoginEmail || user.email || '',
               emailChanged: false,
             }));
+            window.dispatchEvent(new Event('workspaceBindingChanged'));
           }
         }
       },
@@ -131,7 +170,9 @@ export const WorkspacePage: React.FC = () => {
     setUnauthorizedDomain(null);
     setAuthNotice(null);
     try {
-      const hintEmail = forceSelectAccount ? undefined : (defaultSchoolEmail || undefined);
+      const hintEmail = forceSelectAccount
+        ? undefined
+        : (schoolBinding?.boundWorkspaceEmail || defaultSchoolEmail || undefined);
       const res = await connectWorkspace(useRedirect, {
         loginHint: hintEmail,
         forceSelectAccount,
@@ -149,6 +190,7 @@ export const WorkspacePage: React.FC = () => {
               defaultLoginEmail: updated.defaultLoginEmail || prev?.defaultLoginEmail || res.user.email || '',
               emailChanged: false,
             }));
+            window.dispatchEvent(new Event('workspaceBindingChanged'));
           }
         }
         toast.success(
@@ -184,6 +226,7 @@ export const WorkspacePage: React.FC = () => {
     if (clearBinding) {
       await clearSchoolWorkspaceBinding();
       await refreshSchoolBinding();
+      window.dispatchEvent(new Event('workspaceBindingChanged'));
       toast.success('Liaison Google Workspace retirée.');
     } else {
       toast.success('Session temporaire fermée. L’adresse de l’école reste liée.');
@@ -216,16 +259,18 @@ export const WorkspacePage: React.FC = () => {
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               Gérez votre établissement avec les outils officiels de Google : Agenda partagé, Tâches pédagogiques, Rapports Docs, Tableurs Sheets et Gmail.
             </p>
-            {defaultSchoolEmail && (
+            {(schoolBinding?.boundWorkspaceEmail || defaultSchoolEmail) && (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-indigo-200/95 pt-1">
-                <span className="text-slate-300">Adresse par défaut du compte école :</span>
+                <span className="text-slate-300">
+                  {schoolBinding?.isBound ? 'Compte Google Workspace activé :' : 'Adresse par défaut du compte école :'}
+                </span>
                 <span className="font-mono font-semibold text-white bg-white/10 px-2 py-0.5 rounded-lg break-all">
-                  {defaultSchoolEmail}
+                  {schoolBinding?.boundWorkspaceEmail || defaultSchoolEmail}
                 </span>
                 {schoolBinding?.isBound && (
                   <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
                     <ShieldCheck size={12} className="shrink-0" />
-                    Liaison permanente
+                    Actif sur tous vos appareils{schoolBinding.connectedAt ? ` · depuis le ${formatActivationDate(schoolBinding.connectedAt)}` : ''}
                   </span>
                 )}
               </div>
@@ -283,7 +328,13 @@ export const WorkspacePage: React.FC = () => {
                     <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                   </svg>
                   <span className="truncate">
-                    {isConnecting ? 'Connexion en cours...' : defaultSchoolEmail ? 'Activer le compte école' : 'Connecter Google Workspace'}
+                    {isConnecting
+                      ? 'Connexion en cours...'
+                      : schoolBinding?.isBound
+                        ? 'Ouvrir la session sur cet appareil'
+                        : defaultSchoolEmail
+                          ? 'Activer le compte école'
+                          : 'Connecter Google Workspace'}
                   </span>
                 </button>
 
@@ -380,24 +431,24 @@ export const WorkspacePage: React.FC = () => {
         </div>
       ) : !hasToken ? (
         <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 p-5 sm:p-10 text-center max-w-xl mx-auto shadow-sm space-y-4 sm:space-y-5">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto shadow-inner">
-            <Layers size={28} />
+          <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mx-auto shadow-inner ${schoolBinding?.isBound ? 'bg-emerald-50 text-emerald-600' : 'bg-indigo-50 text-indigo-600'}`}>
+            {schoolBinding?.isBound ? <ShieldCheck size={28} /> : <Layers size={28} />}
           </div>
           <div className="space-y-2">
             <h3 className="text-base sm:text-lg font-bold text-slate-800">
               {schoolBinding?.isBound
-                ? 'Réactiver l’accès Google Workspace de l’école'
+                ? 'Google Workspace est activé pour ce compte'
                 : 'Connexion Google requise'}
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
               {schoolBinding?.isBound
-                ? "L'adresse de l'établissement reste liée de façon permanente tant qu'elle n'est pas modifiée dans Info École. Par sécurité Google, le jeton d'accès temporaire se renouvelle en un clic à chaque session."
+                ? `L'activation de ce compte Google Workspace est synchronisée sur tous vos appareils (PC et téléphone)${schoolBinding.connectedAt ? ` depuis le ${formatActivationDate(schoolBinding.connectedAt)}` : ''}. Sur ce navigateur, appuyez une fois ci-dessous pour ouvrir l'accès temporaire sécurisé.`
                 : "Pour accéder à l'agenda, aux tâches, aux documents Docs, aux tableurs Sheets et à Gmail, connectez le compte Google associé à votre établissement."}
             </p>
-            {defaultSchoolEmail && (
-              <div className="inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 max-w-full">
-                <Mail size={13} className="text-indigo-600 shrink-0" />
-                <span className="font-mono font-semibold break-all">{defaultSchoolEmail}</span>
+            {(schoolBinding?.boundWorkspaceEmail || defaultSchoolEmail) && (
+              <div className={`inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 border rounded-xl text-xs max-w-full ${schoolBinding?.isBound ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-indigo-50 border-indigo-200 text-indigo-900'}`}>
+                <Mail size={13} className={schoolBinding?.isBound ? 'text-emerald-600 shrink-0' : 'text-indigo-600 shrink-0'} />
+                <span className="font-mono font-semibold break-all">{schoolBinding?.boundWorkspaceEmail || defaultSchoolEmail}</span>
               </div>
             )}
           </div>
@@ -465,9 +516,11 @@ export const WorkspacePage: React.FC = () => {
               <span>
                 {isConnecting
                   ? 'Autorisation...'
-                  : defaultSchoolEmail
-                    ? 'Continuer avec le compte école'
-                    : 'Se connecter avec Google'}
+                  : schoolBinding?.isBound
+                    ? 'Ouvrir la session sur cet appareil'
+                    : defaultSchoolEmail
+                      ? 'Continuer avec le compte école'
+                      : 'Se connecter avec Google'}
               </span>
             </button>
 

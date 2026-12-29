@@ -237,8 +237,13 @@ function noteUnreachableSupabaseRest(context: string, detail: string): void {
     } catch {
       // keep raw label
     }
+    const cleanDetail = detail
+      .replace(/\s+at\s+[^\n]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
     console.warn(
-      `[Supabase REST] Endpoint ${host} temporarily unreachable (${context}: ${detail}). Pausing Supabase REST sync for 60s before retrying.`
+      `[Supabase REST] Endpoint ${host} temporarily unreachable (${context}: ${cleanDetail}). Pausing Supabase REST sync for 60s before retrying.`
     );
   }
 }
@@ -291,7 +296,9 @@ async function withTransientSupabaseRetry<T>(
       return await operation();
     } catch (err) {
       lastError = err;
-      if (attempt >= maxAttempts || !isTransientSupabaseError(err)) {
+      const errMsg = formatSupabaseError(err).toLowerCase();
+      const hardProxyFailure = /connect tunnel failed|proxy response \(5\d\d\)|request was cancelled/.test(errMsg);
+      if (attempt >= maxAttempts || hardProxyFailure || !isTransientSupabaseError(err)) {
         throw err;
       }
       const delay = baseDelayMs * Math.pow(2, attempt - 1);

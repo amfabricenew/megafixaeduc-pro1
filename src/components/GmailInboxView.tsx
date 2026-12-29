@@ -37,7 +37,9 @@ import {
   getWorkspaceFirebaseSettingsUrl,
   fetchSchoolWorkspaceBinding,
   saveSchoolWorkspaceBinding,
+  type SchoolWorkspaceBinding,
 } from '../lib/google-workspace';
+import { useAuth } from '../contexts/AuthContext';
 
 const escapeHtml = (value: string): string =>
   value
@@ -72,6 +74,42 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
   // Destructive/Mutating Confirmation State (MANDATORY per Workspace Skill)
   const [confirmModalOpen, setConfirmModalOpen] = useState<boolean>(false);
 
+  const { user: authUser } = useAuth();
+  const [schoolBinding, setSchoolBinding] = useState<SchoolWorkspaceBinding | null>(() => {
+    const wb = authUser?.workspace_binding;
+    if (!wb) return null;
+    return {
+      schoolEmail: wb.schoolEmail || '',
+      boundWorkspaceEmail: wb.boundWorkspaceEmail || '',
+      connectedAt: wb.connectedAt || null,
+      defaultLoginEmail: wb.defaultLoginEmail || '',
+      isBound: Boolean(wb.isBound),
+      emailChanged: Boolean(wb.emailChanged),
+    };
+  });
+
+  useEffect(() => {
+    const loadBinding = async () => {
+      const binding = await fetchSchoolWorkspaceBinding();
+      if (binding) setSchoolBinding(binding);
+    };
+    void loadBinding();
+    const onRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadBinding();
+    };
+    window.addEventListener('workspaceBindingChanged', onRefresh);
+    window.addEventListener('schoolInfoChanged', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    document.addEventListener('visibilitychange', onRefresh);
+    return () => {
+      window.removeEventListener('workspaceBindingChanged', onRefresh);
+      window.removeEventListener('schoolInfoChanged', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onRefresh);
+    };
+  }, []);
+
   useEffect(() => {
     const unsubExpired = onWorkspaceAuthExpired(() => {
       setToken(null);
@@ -95,12 +133,23 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
     setUnauthorizedDomain(null);
     try {
       const binding = await fetchSchoolWorkspaceBinding();
+      const targetHint = binding?.boundWorkspaceEmail || binding?.defaultLoginEmail || schoolBinding?.boundWorkspaceEmail || schoolBinding?.defaultLoginEmail || undefined;
       const res = await connectGmail({
-        loginHint: binding?.defaultLoginEmail || undefined,
+        loginHint: targetHint,
       });
       setToken(res.accessToken);
       if (res.user?.email) {
-        await saveSchoolWorkspaceBinding(res.user.email);
+        const updated = await saveSchoolWorkspaceBinding(res.user.email);
+        if (updated) {
+          setSchoolBinding((prev) => ({
+            ...prev,
+            ...updated,
+            schoolEmail: updated.schoolEmail || prev?.schoolEmail || '',
+            defaultLoginEmail: updated.defaultLoginEmail || prev?.defaultLoginEmail || res.user.email || '',
+            emailChanged: false,
+          }));
+          window.dispatchEvent(new Event('workspaceBindingChanged'));
+        }
       }
       onTokenChange?.(res.accessToken);
       toast.success("Compte Gmail connecté avec succès !");
@@ -213,17 +262,27 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
 
   // 1. Unauthenticated state: official GSI material button
   if (!token) {
+    const activeEmail = schoolBinding?.boundWorkspaceEmail || schoolBinding?.defaultLoginEmail || '';
     return (
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 border border-slate-200 dark:border-slate-800 shadow-sm text-center max-w-xl mx-auto my-8">
-        <div className="w-16 h-16 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center mx-auto mb-4 border border-rose-100 dark:border-rose-900">
-          <Mail size={32} />
+      <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl p-5 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-sm text-center max-w-xl mx-auto my-4 sm:my-8">
+        <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 border ${schoolBinding?.isBound ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 border-emerald-100 dark:border-emerald-900' : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 border-rose-100 dark:border-rose-900'}`}>
+          <Mail size={28} />
         </div>
-        <h2 className="text-xl font-black text-slate-900 dark:text-white mb-2">
-          Intégration Google Gmail
+        <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mb-2">
+          {schoolBinding?.isBound ? 'Gmail est activé pour ce compte' : 'Intégration Google Gmail'}
         </h2>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-          Connectez votre compte Google Workspace ou Gmail pour consulter vos emails scolaires, envoyer des convocations et communiquer avec les parents directement depuis l'application.
+        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mb-4 leading-relaxed">
+          {schoolBinding?.isBound
+            ? "L'activation Google Workspace est synchronisée sur tous vos appareils (PC et téléphone). Appuyez ci-dessous pour ouvrir l'accès temporaire à la boîte Gmail sur cet appareil."
+            : "Connectez votre compte Google Workspace ou Gmail pour consulter vos emails scolaires, envoyer des convocations et communiquer avec les parents directement depuis l'application."}
         </p>
+
+        {activeEmail && (
+          <div className={`mb-5 inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 border rounded-xl text-xs max-w-full ${schoolBinding?.isBound ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-indigo-50 border-indigo-200 text-indigo-900'}`}>
+            <Mail size={13} className={schoolBinding?.isBound ? 'text-emerald-600 shrink-0' : 'text-indigo-600 shrink-0'} />
+            <span className="font-mono font-semibold break-all">{activeEmail}</span>
+          </div>
+        )}
 
         {unauthorizedDomain ? (
           <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left space-y-3 text-xs text-amber-950">
@@ -280,7 +339,13 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
             <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
             <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
           </svg>
-          <span>{loading ? "Connexion en cours..." : "Se connecter avec Google (Gmail)"}</span>
+          <span>
+            {loading
+              ? "Connexion en cours..."
+              : schoolBinding?.isBound
+                ? "Ouvrir Gmail sur cet appareil"
+                : "Se connecter avec Google (Gmail)"}
+          </span>
         </button>
 
         <p className="text-xs text-slate-400 mt-4">

@@ -12,6 +12,12 @@ import {
 } from '../utils/api';
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { SchoolPlanDetails } from '../utils/subscriptions';
+import type { CountryEducationProfile } from '../utils/educationSystems';
+import {
+  fetchAccountPreferences,
+  saveAccountPreferences,
+  clearCachedAccountPreferences,
+} from '../utils/accountPreferences';
 
 const INACTIVITY_WARNING_MS = 14 * 60 * 1000;
 const LOGOUT_REASON_SESSION_KEY = 'megafixa_logout_reason';
@@ -35,6 +41,15 @@ interface User {
   is_test_account?: boolean | number;
   is_first_login?: boolean | number;
   must_change_password?: boolean | number;
+  education_system?: CountryEducationProfile;
+  workspace_binding?: {
+    isBound: boolean;
+    boundWorkspaceEmail: string;
+    connectedAt: string | null;
+    defaultLoginEmail: string;
+    schoolEmail: string;
+    emailChanged: boolean;
+  };
 }
 
 interface AuthContextType {
@@ -220,13 +235,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const fetchYears = async () => {
     try {
-      const res = await apiFetch('/api/annees');
+      const [res, prefs] = await Promise.all([
+        apiFetch('/api/annees'),
+        fetchAccountPreferences(false).catch(() => null),
+      ]);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           setYears(data);
+
+          // 1. Prefer server-synced selectedYearId so PC & phone always share the same year context
+          if (prefs?.selectedYearId && data.some((y: any) => y.id === prefs.selectedYearId)) {
+            setSelectedYearIdState(prefs.selectedYearId);
+            safeSet('selected_year_id', prefs.selectedYearId.toString());
+            return;
+          }
           
-          // Auto-select year logic
+          // 2. Fallback: localStorage cache (for immediate offline continuity)
           const storedYearId = safeGet('selected_year_id');
           if (storedYearId) {
             const id = parseInt(storedYearId);
@@ -236,7 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
           
-          // Fallback: active year
+          // 3. Fallback: active year
           const active = data.find((y: any) => y.est_active === 1);
           let newId = null;
           if (active) {
@@ -265,11 +290,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Trigger a window event so other components can react if needed
     window.dispatchEvent(new CustomEvent('academic_year_changed', { detail: { yearId: id } }));
     
-    // Force a reload to ensure all data across the app is fresh from the new year context
-    // We use a small timeout to allow any immediate state updates or feedback (like closing a dropdown)
-    setTimeout(() => {
+    // Persist on the server before reloading so all devices stay on the same academic year
+    void saveAccountPreferences({ selectedYearId: id }).finally(() => {
       window.location.reload();
-    }, 100);
+    });
   };
 
   const userJsonRef = React.useRef<string>(initialCache.serialized);
@@ -456,6 +480,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
 
+    clearCachedAccountPreferences();
     safeSet('logged_out', 'true');
     safeRemove('token');
     safeRemove('user');
@@ -494,18 +519,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     markUserActivity(true, true);
     lastServerPingAtRef.current = Date.now();
     setInactivityWarningSeconds(null);
+    clearCachedAccountPreferences();
     safeSet('token', token);
     const serialized = JSON.stringify(userData);
     userJsonRef.current = serialized;
     safeSet('user', serialized);
-    safeSet('activeSpace', 'all');
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('activeSpaceChanged'));
-    }
     setUser(userData);
     if (userData?.role !== 'super_admin') {
       refreshPlan();
       fetchYears();
+      fetchAccountPreferences(true).then((prefs) => {
+        if (prefs?.activeSpace) {
+          safeSet('activeSpace', prefs.activeSpace);
+        } else {
+          safeSet('activeSpace', 'all');
+        }
+        if (prefs?.language) {
+          safeSet('app_language', prefs.language);
+          window.dispatchEvent(new CustomEvent('appLanguageSynced', { detail: { language: prefs.language } }));
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('activeSpaceChanged'));
+        }
+      }).catch(() => {
+        safeSet('activeSpace', 'all');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('activeSpaceChanged'));
+        }
+      });
+    } else {
+      safeSet('activeSpace', 'all');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('activeSpaceChanged'));
+      }
     }
   };
 
@@ -784,18 +830,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!userId) return;
 
-    const handlePermissionSync = () => {
+    const handlePermissionSync = (force = false) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isRateLimited()) return;
       const now = Date.now();
-      if (now - lastSyncRef.current < 30000) return;
+      const minGap = force ? 8000 : 15000;
+      if (now - lastSyncRef.current < minGap) return;
       lastSyncRef.current = now;
       refreshUser();
       if (userRole !== 'super_admin') {
         refreshPlan();
         fetchYears();
+        fetchAccountPreferences(true).then((prefs) => {
+          if (prefs?.activeSpace) {
+            safeSet('activeSpace', prefs.activeSpace);
+            window.dispatchEvent(new Event('activeSpaceChanged'));
+          }
+          if (prefs?.language) {
+            safeSet('app_language', prefs.language);
+            window.dispatchEvent(new CustomEvent('appLanguageSynced', { detail: { language: prefs.language } }));
+          }
+        }).catch(() => {});
       }
     };
+
+    const handleResumeSync = () => handlePermissionSync(false);
+    const handleWorkspaceSync = () => handlePermissionSync(true);
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -809,7 +869,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'school_permissions_version' || e.key === 'user') {
-        handlePermissionSync();
+        handlePermissionSync(false);
       }
     };
 
@@ -822,15 +882,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    window.addEventListener('school_permissions_updated', handlePermissionSync);
-    window.addEventListener('school_subscription_updated', handlePermissionSync);
+    window.addEventListener('school_permissions_updated', handleResumeSync);
+    window.addEventListener('school_subscription_updated', handleResumeSync);
+    window.addEventListener('workspaceBindingChanged', handleWorkspaceSync);
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
     window.addEventListener('storage', handleStorage);
     window.addEventListener('megafixa-session-refreshed', handleSessionRefreshed);
 
     return () => {
       clearInterval(interval);
-      window.removeEventListener('school_permissions_updated', handlePermissionSync);
-      window.removeEventListener('school_subscription_updated', handlePermissionSync);
+      window.removeEventListener('school_permissions_updated', handleResumeSync);
+      window.removeEventListener('school_subscription_updated', handleResumeSync);
+      window.removeEventListener('workspaceBindingChanged', handleWorkspaceSync);
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('megafixa-session-refreshed', handleSessionRefreshed);
     };
