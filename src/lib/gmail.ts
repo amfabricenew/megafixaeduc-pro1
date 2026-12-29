@@ -94,20 +94,34 @@ export const initGmailAuth = (
   };
 };
 
-export const connectGmail = async (): Promise<{ user: WorkspaceUser; accessToken: string }> => {
+export const connectGmail = async (options?: {
+  loginHint?: string;
+  forceSelectAccount?: boolean;
+}): Promise<{ user: WorkspaceUser; accessToken: string }> => {
   try {
     isSigningIn = true;
     const config = await loadWorkspaceAuthConfig(true);
+    const loginHint = options?.loginHint?.trim() || undefined;
 
     if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
       throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
     }
     if (config.activeProvider === 'supabase') {
-      await signInWithSupabaseGoogle(WORKSPACE_SCOPES);
+      await signInWithSupabaseGoogle(WORKSPACE_SCOPES, undefined, {
+        loginHint,
+        forceSelectAccount: options?.forceSelectAccount,
+      });
       return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});
     }
 
-    const result = await signInWithPopup(auth, provider);
+    const activeProvider = new GoogleAuthProvider();
+    const customParams: Record<string, string> = {};
+    if (loginHint) customParams.login_hint = loginHint;
+    if (!loginHint || options?.forceSelectAccount) customParams.prompt = 'select_account';
+    activeProvider.setCustomParameters(customParams);
+    GMAIL_SCOPES.forEach(scope => activeProvider.addScope(scope));
+
+    const result = await signInWithPopup(auth, activeProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error("Impossible d'obtenir le jeton d'accès Google Gmail.");

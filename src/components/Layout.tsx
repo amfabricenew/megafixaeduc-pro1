@@ -529,31 +529,33 @@ export default function Layout() {
         : '/accueil';
 
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-slate-50 flex flex-col md:flex-row font-school">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip md:h-screen md:overflow-hidden bg-slate-50 flex flex-col md:flex-row font-school">
       {/* Mobile Header */}
-      <header className="md:hidden bg-white border-b border-slate-200 px-2.5 sm:px-4 py-2.5 flex items-center justify-between gap-2 sticky top-0 z-40 shadow-sm safe-top">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
+      <header className="md:hidden w-full max-w-full bg-white border-b border-slate-200 px-2 sm:px-4 py-2 flex items-center justify-between gap-1.5 sm:gap-2 sticky top-0 z-40 shadow-sm safe-top">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
           <button
             type="button"
             onClick={() => setIsSidebarOpen(prev => !prev)}
-            className="w-11 h-11 min-w-[44px] min-h-[44px] -ml-1 flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition-colors shrink-0"
+            className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 active:bg-slate-200 transition-colors shrink-0"
             aria-label={isSidebarOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
             aria-expanded={isSidebarOpen}
           >
-            {isSidebarOpen ? <X size={24} /> : <Menu size={24} />}
+            {isSidebarOpen ? <X size={22} /> : <Menu size={22} />}
           </button>
           {schoolInfo?.logo ? (
-            <img src={schoolInfo.logo} alt="Logo" className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0" referrerPolicy="no-referrer" />
+            <img src={schoolInfo.logo} alt="Logo" className="w-7 h-7 sm:w-9 sm:h-9 object-contain shrink-0" referrerPolicy="no-referrer" />
           ) : (
-            <img src={logo} alt="Logo" className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0" referrerPolicy="no-referrer" />
+            <img src={logo} alt="Logo" className="w-7 h-7 sm:w-9 sm:h-9 object-contain shrink-0" referrerPolicy="no-referrer" />
           )}
           <div className="flex flex-col min-w-0 flex-1">
             <span className="font-bold text-slate-800 truncate text-xs sm:text-sm leading-tight">{schoolInfo?.nom || import.meta.env.VITE_SCHOOL_NAME || 'MégafixaEduc'}</span>
             {activeYear && <span className="text-[10px] text-primary font-bold uppercase tracking-wider truncate">{activeYear.libelle}</span>}
           </div>
         </div>
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <LanguageSelector variant="dropdown" className="scale-90 sm:scale-95" />
+        <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+          <div className="hidden xs:block sm:block">
+            <LanguageSelector variant="dropdown" className="scale-90 sm:scale-95 origin-right" />
+          </div>
           <PWAInstallButton />
           <NotificationBell />
         </div>
@@ -905,7 +907,7 @@ export default function Layout() {
           </div>
         </div>
 
-        <div className="p-3 sm:p-4 md:px-8 md:pb-8 flex-1 w-full max-w-7xl mx-auto">
+        <div className="p-2.5 sm:p-4 md:px-8 md:pb-8 flex-1 w-full max-w-7xl mx-auto min-w-0 overflow-x-clip">
           {!isHomeRoute && (
             <div className="md:hidden mb-3">
               <BackButton fallbackTo={backFallback} label={t('Retour')} />
@@ -913,47 +915,47 @@ export default function Layout() {
           )}
           {/* First Login Password Change Reminder Banner */}
           {(localUser?.role === 'enseignant' || localUser?.role === 'admin') && (localUser?.is_first_login === 1 || localUser?.is_first_login === true || localUser?.is_first_login === '1') && location.pathname !== '/mon-compte' && (
-            <div className="mb-6 p-4 sm:p-5 bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 rounded-2xl text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-amber-400/40 animate-in fade-in slide-in-from-top-2">
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 border border-white/30">
-                  <KeyRound size={22} className="text-white" />
+            <div className="mb-4 sm:mb-6 p-3.5 sm:p-5 bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 rounded-2xl text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 border border-amber-400/40 animate-in fade-in slide-in-from-top-2">
+              <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 border border-white/30">
+                  <KeyRound size={20} className="text-white" />
                 </div>
-                <div>
-                  <h4 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-bold text-sm sm:text-base text-white leading-snug">
                     Sécurisez votre compte : Modification du mot de passe requise
                   </h4>
-                  <p className="text-xs sm:text-sm text-amber-100 mt-0.5 max-w-2xl">
+                  <p className="text-xs sm:text-sm text-amber-100 mt-0.5 max-w-2xl leading-relaxed">
                     Pour garantir la sécurité de vos données, nous vous demandons de personnaliser votre mot de passe initial dans la page <strong>Mon Compte</strong>.
                   </p>
                 </div>
               </div>
               <Link
                 to="/mon-compte"
-                className="px-5 py-2.5 bg-white hover:bg-amber-50 text-amber-900 font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all shrink-0 flex items-center gap-2 whitespace-nowrap self-end sm:self-auto"
+                className="w-full sm:w-auto justify-center px-4 sm:px-5 py-2.5 bg-white hover:bg-amber-50 text-amber-900 font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all shrink-0 flex items-center gap-2 whitespace-normal sm:whitespace-nowrap text-center"
               >
-                <KeyRound size={16} />
-                Accéder à Mon Compte
+                <KeyRound size={16} className="shrink-0" />
+                <span>Accéder à Mon Compte</span>
               </Link>
             </div>
           )}
 
           {/* Global Features Lock Banner */}
           {!isSuperAdmin && (schoolInfo?.features_locked === 1 || localUser?.features_locked === 1) && (
-            <div className="mb-6 p-4 sm:p-5 bg-gradient-to-r from-rose-600 via-rose-700 to-rose-800 rounded-2xl text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-rose-500/40 animate-pulse">
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 border border-white/30">
-                  <Lock size={22} className="text-white" />
+            <div className="mb-4 sm:mb-6 p-3.5 sm:p-5 bg-gradient-to-r from-rose-600 via-rose-700 to-rose-800 rounded-2xl text-white shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 border border-rose-500/40 animate-pulse">
+              <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 border border-white/30">
+                  <Lock size={20} className="text-white" />
                 </div>
-                <div>
-                  <h4 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-bold text-sm sm:text-base text-white leading-snug">
                     Fonctionnalités Verrouillées
                   </h4>
-                  <p className="text-xs sm:text-sm text-rose-100 mt-0.5 max-w-2xl">
+                  <p className="text-xs sm:text-sm text-rose-100 mt-0.5 max-w-2xl leading-relaxed break-words">
                     {schoolInfo?.features_locked_motif || localUser?.features_locked_motif || "Toutes les fonctionnalités de modification ont été suspendues pour votre établissement par le Super Administrateur."}
                   </p>
                 </div>
               </div>
-              <div className="px-5 py-2.5 bg-white/10 rounded-xl border border-white/20 text-white font-bold text-xs sm:text-sm whitespace-nowrap">
+              <div className="w-full sm:w-auto text-center px-4 py-2 bg-white/10 rounded-xl border border-white/20 text-white font-bold text-xs sm:text-sm whitespace-normal sm:whitespace-nowrap">
                 Accès en lecture seule
               </div>
             </div>
@@ -980,24 +982,24 @@ export default function Layout() {
         </div>
         
         {/* Global Footer */}
-        <footer className="mt-8 px-4 md:px-8 pt-8 pb-8 border-t border-slate-200 text-slate-500">
+        <footer className="mt-8 px-4 md:px-8 pt-6 sm:pt-8 pb-6 sm:pb-8 border-t border-slate-200 text-slate-500 w-full max-w-full overflow-hidden">
           <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="flex flex-col md:flex-row items-center gap-4 md:gap-8 text-center md:text-left">
+            <div className="flex flex-col md:flex-row items-center gap-3 md:gap-8 text-center md:text-left min-w-0">
               <p className="text-xs font-medium italic opacity-70">
                 MEGAFIXA Tech, La technologie et le numérique au service de l'excellence.
               </p>
-              <div className="flex items-center gap-4 flex-wrap">
+              <div className="flex items-center justify-center md:justify-start gap-x-4 gap-y-2 flex-wrap">
                 <div className="flex items-center gap-1.5 text-xs">
                   <Phone size={14} className="text-primary shrink-0" />
-                  <span>+229 0161107918 / +229 0141264238 (WhatsApp)</span>
+                  <span className="break-words">+229 0161107918 / +229 0141264238 (WhatsApp)</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs">
                   <Mail size={14} className="text-primary shrink-0" />
-                  <a href="mailto:megafixatecheduc@gmail.com" className="hover:underline">megafixatecheduc@gmail.com</a>
+                  <a href="mailto:megafixatecheduc@gmail.com" className="hover:underline break-all sm:break-normal">megafixatecheduc@gmail.com</a>
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <img src={logo} alt="Mégafixa Tech" className="w-8 h-8 object-contain opacity-80" referrerPolicy="no-referrer" />
             </div>
           </div>
@@ -1006,8 +1008,8 @@ export default function Layout() {
 
       {/* Modal d'Alerte d'Espace Verrouillé */}
       {lockedModalInfo && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-rose-200 overflow-hidden text-left p-6 space-y-4">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl sm:rounded-3xl w-full max-w-md max-h-[92dvh] overflow-y-auto shadow-2xl border border-rose-200 text-left p-5 sm:p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0 shadow-xs">
                 <Lock size={22} />

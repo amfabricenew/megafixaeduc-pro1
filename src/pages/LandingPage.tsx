@@ -938,10 +938,10 @@ export default function LandingPage() {
 
           <div className="max-w-4xl mx-auto bg-slate-50 border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
             {/* Tabs Header */}
-            <div className="flex border-b border-slate-200 bg-white overflow-x-auto">
+            <div className="flex border-b border-slate-200 bg-white overflow-x-auto scrollbar-hide">
               <button
                 onClick={() => setActiveTab('general')}
-                className={`flex-1 min-w-[140px] py-4 px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center ${
+                className={`flex-1 min-w-[120px] sm:min-w-[140px] py-3 sm:py-4 px-3 sm:px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center whitespace-nowrap ${
                   activeTab === 'general'
                     ? 'border-primary-600 text-primary-600 bg-primary-50/50'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -951,7 +951,7 @@ export default function LandingPage() {
               </button>
               <button
                 onClick={() => setActiveTab('privacy')}
-                className={`flex-1 min-w-[140px] py-4 px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center ${
+                className={`flex-1 min-w-[120px] sm:min-w-[140px] py-3 sm:py-4 px-3 sm:px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center whitespace-nowrap ${
                   activeTab === 'privacy'
                     ? 'border-primary-600 text-primary-600 bg-primary-50/50'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -961,7 +961,7 @@ export default function LandingPage() {
               </button>
               <button
                 onClick={() => setActiveTab('security')}
-                className={`flex-1 min-w-[140px] py-4 px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center ${
+                className={`flex-1 min-w-[120px] sm:min-w-[140px] py-3 sm:py-4 px-3 sm:px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center whitespace-nowrap ${
                   activeTab === 'security'
                     ? 'border-primary-600 text-primary-600 bg-primary-50/50'
                     : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -971,7 +971,7 @@ export default function LandingPage() {
               </button>
               <button
                 onClick={() => setActiveTab('accounts')}
-                className={`flex-1 min-w-[140px] py-4 px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center ${
+                className={`flex-1 min-w-[120px] sm:min-w-[140px] py-3 sm:py-4 px-3 sm:px-6 text-xs sm:text-sm font-bold border-b-2 transition-all text-center whitespace-nowrap ${
                   activeTab === 'accounts'
                     ? 'border-primary-600 text-primary-600 bg-primary-50/50'
                     : 'border-transparent text-slate-500 hover:text-slate-800'

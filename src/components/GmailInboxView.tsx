@@ -35,6 +35,8 @@ import {
   onWorkspaceAuthExpired,
   isUnauthorizedDomainError,
   getWorkspaceFirebaseSettingsUrl,
+  fetchSchoolWorkspaceBinding,
+  saveSchoolWorkspaceBinding,
 } from '../lib/google-workspace';
 
 const escapeHtml = (value: string): string =>
@@ -92,8 +94,14 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
     setError(null);
     setUnauthorizedDomain(null);
     try {
-      const res = await connectGmail();
+      const binding = await fetchSchoolWorkspaceBinding();
+      const res = await connectGmail({
+        loginHint: binding?.defaultLoginEmail || undefined,
+      });
       setToken(res.accessToken);
+      if (res.user?.email) {
+        await saveSchoolWorkspaceBinding(res.user.email);
+      }
       onTokenChange?.(res.accessToken);
       toast.success("Compte Gmail connecté avec succès !");
     } catch (err: any) {
@@ -475,7 +483,7 @@ export default function GmailInboxView({ onTokenChange }: GmailInboxViewProps = 
       {/* Compose Email Modal */}
       {showCompose && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 bg-gradient-to-r from-primary-600 to-indigo-600 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Mail size={20} />

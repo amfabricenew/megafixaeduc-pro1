@@ -198,20 +198,20 @@ export default function PrivacyPolicy() {
     <div className="min-h-screen bg-white text-slate-900 font-sans antialiased print:bg-white print:text-black">
       {/* Top Bar — 3 balanced zones */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200 print:hidden">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <Link
             to="/"
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-slate-900 hover:opacity-85 transition-opacity"
+            className="flex items-center gap-2 min-w-0 shrink text-slate-900 hover:opacity-85 transition-opacity"
           >
             <img
               src="/LOGO_MEGFIXAEDEUC_PRO.png"
               alt="MégafixaEduc Pro"
-              className="h-8 w-auto object-contain"
+              className="h-7 sm:h-8 w-auto object-contain shrink-0"
               onError={(e) => {
                 (e.target as HTMLImageElement).style.display = 'none';
               }}
             />
-            <span className="text-base font-bold tracking-tight text-slate-900">
+            <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 truncate">
               Mégafixa<span className="text-[#013efb]">Educ</span> Pro
             </span>
           </Link>
@@ -243,7 +243,7 @@ export default function PrivacyPolicy() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => window.print()}
@@ -255,7 +255,7 @@ export default function PrivacyPolicy() {
             </button>
             <Link
               to="/login"
-              className="inline-flex items-center px-4 py-2 text-sm font-semibold text-white bg-[#013efb] hover:bg-[#0031cc] rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#013efb] hover:bg-[#0031cc] rounded-lg transition-colors whitespace-nowrap"
             >
               Connexion
             </Link>

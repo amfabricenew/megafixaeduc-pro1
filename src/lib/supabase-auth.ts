@@ -252,7 +252,8 @@ export async function consumeSupabaseOAuthCallback(
 
 export async function signInWithSupabaseGoogle(
   scopes: string[],
-  redirectTo?: string
+  redirectTo?: string,
+  options?: { loginHint?: string; forceSelectAccount?: boolean }
 ): Promise<void> {
   const config = await loadWorkspaceAuthConfig();
   if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
@@ -271,15 +272,23 @@ export async function signInWithSupabaseGoogle(
       ? `${window.location.origin}${window.location.pathname}${window.location.search}`
       : undefined);
 
+  const loginHint = options?.loginHint?.trim();
+  const queryParams: Record<string, string> = {
+    access_type: 'offline',
+  };
+  if (loginHint) {
+    queryParams.login_hint = loginHint;
+  }
+  if (!loginHint || options?.forceSelectAccount) {
+    queryParams.prompt = 'select_account';
+  }
+
   const { data, error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: {
       scopes: scopes.join(' '),
       redirectTo: targetRedirect,
-      queryParams: {
-        prompt: 'select_account',
-        access_type: 'offline',
-      },
+      queryParams,
       skipBrowserRedirect: true,
     },
   });

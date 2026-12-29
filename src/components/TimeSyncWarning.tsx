@@ -77,12 +77,12 @@ export default function TimeSyncWarning() {
     <div
       className="bg-gradient-to-r from-rose-600 via-rose-700 to-red-800 text-white overflow-hidden shadow-lg border-b border-rose-900 z-50 transition-all duration-200"
     >
-      <div className="max-w-7xl mx-auto px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="w-9 h-9 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 shadow-inner">
-            <AlertTriangle size={20} className="text-amber-300 animate-bounce" />
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl sm:rounded-2xl bg-white/20 flex items-center justify-center shrink-0 shadow-inner">
+            <AlertTriangle size={18} className="text-amber-300 animate-bounce" />
           </div>
-          <div className="text-xs font-semibold leading-snug">
+          <div className="text-xs font-semibold leading-snug min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-extrabold uppercase tracking-wide text-amber-200">
                 ⚠️ Date / Heure appareil incorrecte
@@ -91,7 +91,7 @@ export default function TimeSyncWarning() {
                 Écart : ~{driftMinutes} min
               </span>
             </div>
-            <p className="mt-0.5 text-white/90">
+            <p className="mt-0.5 text-white/90 break-words">
               Heure officielle de l'école ({schoolInfo.pays} - {schoolInfo.timezone}) :{' '}
               <strong className="text-white underline">{schoolInfo.dayFr} {schoolInfo.date} à {schoolInfo.time}</strong>
               {' • '}
@@ -105,7 +105,7 @@ export default function TimeSyncWarning() {
         <button 
           onClick={checkSync}
           disabled={checking}
-          className="self-end sm:self-center flex items-center gap-2 px-3.5 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition-all whitespace-nowrap shadow-sm disabled:opacity-50"
+          className="w-full sm:w-auto justify-center sm:self-center flex items-center gap-2 px-3.5 py-2 sm:py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition-all whitespace-nowrap shadow-sm disabled:opacity-50 shrink-0"
         >
           <RefreshCw size={13} className={checking ? 'animate-spin' : ''} />
           Re-vérifier

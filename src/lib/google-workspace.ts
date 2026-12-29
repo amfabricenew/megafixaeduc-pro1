@@ -16,6 +16,88 @@ import {
   SUPABASE_SECRET_KEY_ERROR_MESSAGE,
   type WorkspaceUser,
 } from './supabase-auth';
+import { apiFetch } from '../utils/api';
+
+export interface SchoolWorkspaceBinding {
+  schoolId?: number;
+  schoolName?: string;
+  schoolEmail: string;
+  aiEmail?: string;
+  boundWorkspaceEmail: string;
+  connectedAt: string | null;
+  defaultLoginEmail: string;
+  isBound: boolean;
+  emailChanged?: boolean;
+}
+
+export const fetchSchoolWorkspaceBinding = async (): Promise<SchoolWorkspaceBinding | null> => {
+  try {
+    const res = await apiFetch('/api/workspace/school-binding', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return {
+      schoolId: data?.schoolId,
+      schoolName: data?.schoolName || '',
+      schoolEmail: String(data?.schoolEmail || '').trim(),
+      aiEmail: String(data?.aiEmail || '').trim(),
+      boundWorkspaceEmail: String(data?.boundWorkspaceEmail || '').trim(),
+      connectedAt: data?.connectedAt || null,
+      defaultLoginEmail: String(data?.defaultLoginEmail || '').trim(),
+      isBound: Boolean(data?.isBound),
+      emailChanged: Boolean(data?.emailChanged),
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const saveSchoolWorkspaceBinding = async (email: string): Promise<SchoolWorkspaceBinding | null> => {
+  try {
+    const res = await apiFetch('/api/workspace/school-binding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'bind', email: email.trim() }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return {
+      schoolEmail: String(data?.schoolEmail || '').trim(),
+      boundWorkspaceEmail: String(data?.boundWorkspaceEmail || email).trim(),
+      connectedAt: data?.connectedAt || null,
+      defaultLoginEmail: String(data?.schoolEmail || data?.boundWorkspaceEmail || email).trim(),
+      isBound: Boolean(data?.isBound),
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const clearSchoolWorkspaceBinding = async (): Promise<void> => {
+  try {
+    await apiFetch('/api/workspace/school-binding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'disconnect' }),
+    });
+  } catch {
+    // non-fatal
+  }
+};
+
+export const buildWorkspaceGoogleProvider = (loginHint?: string, forceSelectAccount = false): GoogleAuthProvider => {
+  const p = new GoogleAuthProvider();
+  const params: Record<string, string> = {};
+  const trimmedHint = loginHint?.trim();
+  if (trimmedHint) {
+    params.login_hint = trimmedHint;
+  }
+  if (!trimmedHint || forceSelectAccount) {
+    params.prompt = 'select_account';
+  }
+  p.setCustomParameters(params);
+  WORKSPACE_SCOPES.forEach(scope => p.addScope(scope));
+  return p;
+};
 
 export type { WorkspaceUser };
 
@@ -216,25 +298,34 @@ export const initWorkspaceAuth = (
   };
 };
 
-export const connectWorkspace = async (preferRedirect = false): Promise<{ user: WorkspaceUser; accessToken: string }> => {
+export const connectWorkspace = async (
+  preferRedirect = false,
+  options?: { loginHint?: string; forceSelectAccount?: boolean }
+): Promise<{ user: WorkspaceUser; accessToken: string }> => {
   try {
     isSigningIn = true;
     const config = await loadWorkspaceAuthConfig(true);
+    const resolvedHint = options?.loginHint?.trim() || undefined;
 
     if (config.supabaseMisconfiguredReason === 'secret_key_in_anon_env') {
       throw new Error(SUPABASE_SECRET_KEY_ERROR_MESSAGE);
     }
     if (config.activeProvider === 'supabase') {
-      await signInWithSupabaseGoogle(WORKSPACE_SCOPES);
+      await signInWithSupabaseGoogle(WORKSPACE_SCOPES, undefined, {
+        loginHint: resolvedHint,
+        forceSelectAccount: options?.forceSelectAccount,
+      });
       return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});
     }
+
+    const activeProvider = buildWorkspaceGoogleProvider(resolvedHint, options?.forceSelectAccount);
 
     if (preferRedirect === true) {
-      await signInWithRedirect(auth, provider);
+      await signInWithRedirect(auth, activeProvider);
       return new Promise<{ user: WorkspaceUser; accessToken: string }>(() => {});
     }
 
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(auth, activeProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error("Impossible d'obtenir le jeton d'accès Google Workspace.");

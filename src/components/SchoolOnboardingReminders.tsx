@@ -455,7 +455,7 @@ export const SchoolOnboardingReminders: React.FC = () => {
         <div
           role="region"
           aria-label="Rappels de configuration de l'établissement"
-          className="w-full h-9 bg-slate-900 dark:bg-slate-950 text-slate-100 border-b border-slate-800 flex items-center px-3 sm:px-5 gap-3 shrink-0 z-20"
+          className="w-full max-w-full overflow-hidden h-9 bg-slate-900 dark:bg-slate-950 text-slate-100 border-b border-slate-800 flex items-center px-2.5 sm:px-5 gap-2 sm:gap-3 shrink-0 z-20"
         >
           <div className="flex items-center gap-2 shrink-0 text-amber-400">
             <Megaphone size={14} className="shrink-0" />
@@ -525,7 +525,7 @@ export const SchoolOnboardingReminders: React.FC = () => {
           role="dialog"
           aria-live="polite"
           aria-label={activePoster.title}
-          className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-[410px] z-40 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden text-left animate-in fade-in slide-in-from-bottom-4 duration-200"
+          className="fixed bottom-3 right-3 left-3 sm:bottom-4 sm:right-4 sm:left-auto sm:w-[410px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-5.5rem)] overflow-y-auto z-40 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl text-left animate-in fade-in slide-in-from-bottom-4 duration-200"
         >
           {/* Bande supérieure de l'affiche */}
           <div className={`h-1.5 w-full ${accentStyle.bar}`} />
@@ -596,7 +596,7 @@ export const SchoolOnboardingReminders: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openStepRoute(activePoster)}
-                className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${accentStyle.ctaBg}`}
+                className={`flex-1 py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-normal text-center leading-tight cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${accentStyle.ctaBg}`}
               >
                 <span>{activePoster.ctaLabel}</span>
                 <ArrowRight size={14} />

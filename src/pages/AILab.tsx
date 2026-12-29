@@ -291,20 +291,20 @@ export default function AILab() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6 min-w-0 max-w-full">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-            <Sparkles className="text-amber-500" />
-            Laboratoire d'Intelligence Artificielle
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 min-w-0">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2 leading-tight">
+            <Sparkles className="text-amber-500 shrink-0" />
+            <span className="min-w-0">Laboratoire d'Intelligence Artificielle</span>
           </h1>
-          <p className="text-slate-500 text-sm">
+          <p className="text-slate-500 text-xs sm:text-sm mt-1">
             Assistant pédagogique propulsé par <strong>Google Gemini</strong> pour vos échanges, questions et préparations de cours.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full md:w-auto">
           {isAdmin && (
             <button
               onClick={() => setShowConfig(!showConfig)}
@@ -315,10 +315,10 @@ export default function AILab() {
             </button>
           )}
           {/* Quick Model Indicator */}
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-xl text-xs font-bold text-slate-700">
-            <span className={`w-2 h-2 rounded-full ${providerConfig && !providerConfig.hasGemini ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'}`}></span>
+          <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-xl text-xs font-bold text-slate-700 max-w-full">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${providerConfig && !providerConfig.hasGemini ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'}`}></span>
             <span>Moteur actif :</span>
-            <span className="px-2 py-0.5 rounded-md text-[11px] font-black bg-indigo-600 text-white">
+            <span className="px-2 py-0.5 rounded-md text-[11px] font-black bg-indigo-600 text-white truncate max-w-full">
               Gemini ({geminiModel})
             </span>
           </div>
@@ -372,7 +372,7 @@ export default function AILab() {
             <button
               onClick={saveSchoolConfig}
               disabled={isSavingConfig}
-              className="px-6 py-2.5 bg-primary text-white font-black text-sm rounded-xl shadow-md hover:bg-primary/90 transition-all flex items-center justify-center gap-2 whitespace-nowrap min-w-[140px]"
+              className="w-full md:w-auto px-6 py-2.5 bg-primary text-white font-black text-sm rounded-xl shadow-md hover:bg-primary/90 transition-all flex items-center justify-center gap-2 whitespace-nowrap md:min-w-[140px]"
             >
               {isSavingConfig ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
               <span>Sauvegarder</span>
@@ -382,11 +382,11 @@ export default function AILab() {
       )}
 
       {/* AI Engine & Model Selector Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-5 rounded-3xl text-white shadow-lg border border-slate-700">
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-          <div className="space-y-1">
+      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 p-4 sm:p-5 rounded-2xl sm:rounded-3xl text-white shadow-lg border border-slate-700 overflow-hidden">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 min-w-0">
+          <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2">
-              <Zap className="text-amber-400" size={18} />
+              <Zap className="text-amber-400 shrink-0" size={18} />
               <span className="text-xs font-black uppercase tracking-widest text-slate-300">Moteur Google Gemini</span>
             </div>
             <p className="text-xs text-slate-400">
@@ -394,29 +394,29 @@ export default function AILab() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full lg:w-auto min-w-0">
             {providerConfig?.isSchoolAccount && providerConfig?.schoolName && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-bold">
-                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                <span className="truncate max-w-[200px]" title={providerConfig.schoolName}>
+              <div className="flex items-center gap-2 px-3 py-2 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-bold max-w-full">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+                <span className="truncate max-w-[220px]" title={providerConfig.schoolName}>
                   Contexte : {providerConfig.schoolName}
                 </span>
               </div>
             )}
 
-            <div className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white text-xs font-black shadow-md shadow-indigo-500/30">
-              <Sparkles size={16} className="text-amber-300" />
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white text-xs font-black shadow-md shadow-indigo-500/30 shrink-0">
+              <Sparkles size={15} className="text-amber-300 shrink-0" />
               <span>Google Gemini</span>
-              <CheckCircle2 size={14} className="text-white" />
+              <CheckCircle2 size={14} className="text-white shrink-0" />
             </div>
 
             {/* Model Sub-Select */}
-            <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-2xl border border-white/10 w-full sm:w-auto">
-              <span className="text-[11px] font-bold text-slate-400">Variante :</span>
+            <div className="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-2xl border border-white/10 w-full sm:w-auto min-w-0">
+              <span className="text-[11px] font-bold text-slate-400 shrink-0">Variante :</span>
               <select
                 value={geminiModel}
                 onChange={(e) => setGeminiModel(e.target.value)}
-                className="bg-transparent text-xs font-bold text-indigo-300 outline-none cursor-pointer py-1"
+                className="bg-transparent text-xs font-bold text-indigo-300 outline-none cursor-pointer py-1 flex-1 min-w-0 max-w-full truncate"
               >
                 <option value="gemini-3.5-flash-lite" className="bg-slate-900 text-white">Gemini 3.5 Flash Lite (Rapide & Recommandé)</option>
                 <option value="gemini-helium" className="bg-slate-900 text-white">Gemini Helium (Équilibré, bascule auto si lent)</option>
@@ -427,10 +427,10 @@ export default function AILab() {
       </div>
 
       {/* Tabs Navigation */}
-      <div className="flex flex-wrap gap-2 p-1 bg-slate-100 rounded-2xl w-fit">
+      <div className="flex items-center gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-2xl w-full max-w-full overflow-x-auto scrollbar-hide sm:flex-wrap sm:w-fit">
         <button
           onClick={() => { setActiveTab('voice'); setErrorMessage(null); }}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'voice' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${activeTab === 'voice' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <Mic size={18} />
           <span>Conversation Live & Texte</span>
@@ -441,7 +441,7 @@ export default function AILab() {
 
         <button
           onClick={() => { setActiveTab('image'); setResult(null); setErrorMessage(null); }}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'image' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${activeTab === 'image' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <ImageIcon size={18} />
           <span>Prompts d'Images</span>
@@ -452,7 +452,7 @@ export default function AILab() {
 
         <button
           onClick={() => { setActiveTab('video'); setResult(null); setErrorMessage(null); }}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'video' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${activeTab === 'video' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <Video size={18} />
           <span>Scripts Vidéo</span>
@@ -463,7 +463,7 @@ export default function AILab() {
 
         <button
           onClick={() => { setActiveTab('maps'); setErrorMessage(null); }}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === 'maps' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+          className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${activeTab === 'maps' ? 'bg-white text-primary shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
         >
           <MapPin size={18} />
           <span>Localisation & Trajets</span>

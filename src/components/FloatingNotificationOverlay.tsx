@@ -96,7 +96,7 @@ export default function FloatingNotificationOverlay() {
       {visibleNotifs.length > 0 && (
         <aside 
           aria-label="Notifications actives en attente d'ouverture"
-          className="fixed top-5 right-4 sm:right-6 md:right-8 z-[9990] flex flex-col gap-3.5 w-[calc(100vw-2rem)] sm:w-96 max-w-md pointer-events-none transition-all duration-300 animate-in fade-in slide-in-from-top-4"
+          className="fixed top-16 sm:top-5 left-3 right-3 sm:left-auto sm:right-6 md:right-8 z-[9990] flex flex-col gap-3 w-auto sm:w-96 max-w-md pointer-events-none transition-all duration-300 animate-in fade-in slide-in-from-top-4"
         >
           {visibleNotifs.map((notif: AppNotification) => {
             const typeConfig = getTypeDetails(notif.type);
@@ -113,18 +113,18 @@ export default function FloatingNotificationOverlay() {
               >
                 {/* Header info */}
                 <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="relative flex h-2.5 w-2.5">
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap min-w-0 flex-1">
+                    <span className="relative flex h-2.5 w-2.5 shrink-0">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary-400 opacity-75"></span>
                       <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary-600"></span>
                     </span>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${typeConfig.badgeBg}`}>
-                      <TypeIcon size={12} />
+                      <TypeIcon size={12} className="shrink-0" />
                       {typeConfig.label}
                     </span>
-                    <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md flex items-center gap-1">
-                      <PageIcon size={12} className="text-slate-500" />
-                      {pageInfo.label}
+                    <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md flex items-center gap-1 max-w-full truncate">
+                      <PageIcon size={12} className="text-slate-500 shrink-0" />
+                      <span className="truncate">{pageInfo.label}</span>
                     </span>
                   </div>
 
@@ -201,7 +201,7 @@ export default function FloatingNotificationOverlay() {
           onClick={closeDetailModal}
         >
           <div 
-            className="bg-white rounded-3xl shadow-2xl border border-slate-100 max-w-lg w-full p-6 space-y-4 overflow-hidden relative animate-in zoom-in-95"
+            className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-100 max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 space-y-4 relative animate-in zoom-in-95"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">

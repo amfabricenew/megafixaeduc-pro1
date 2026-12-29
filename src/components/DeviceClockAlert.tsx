@@ -66,22 +66,22 @@ export default function DeviceClockAlert() {
   };
 
   return (
-    <div className="bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 text-white p-4 rounded-3xl shadow-xl shadow-rose-900/10 border border-rose-400/40 animate-in fade-in slide-in-from-top-2">
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5">
-          <div className="p-2.5 bg-white/20 rounded-2xl shrink-0 backdrop-blur-sm shadow-inner mt-0.5 sm:mt-0">
+    <div className="bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 text-white p-3.5 sm:p-4 rounded-2xl sm:rounded-3xl shadow-xl shadow-rose-900/10 border border-rose-400/40 animate-in fade-in slide-in-from-top-2">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div className="p-2 bg-white/20 rounded-xl sm:rounded-2xl shrink-0 backdrop-blur-sm shadow-inner mt-0.5 sm:mt-0">
             <AlertTriangle className="w-5 h-5 text-amber-200 animate-pulse" />
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-black uppercase tracking-wider px-2 py-0.5 bg-white/25 rounded-md">
+              <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider px-2 py-0.5 bg-white/25 rounded-md">
                 Horloge de l'appareil incorrecte
               </span>
               <span className="text-xs font-bold text-amber-200">
                 Décalage détecté : ~{diffMinutes} min
               </span>
             </div>
-            <p className="text-xs text-white/95 leading-relaxed">
+            <p className="text-xs text-white/95 leading-relaxed break-words">
               L'heure de votre appareil ne correspond pas au fuseau horaire de l'école (<strong>{clockInfo.pays}</strong> - {clockInfo.timezone}). 
               Heure officielle établissement : <strong>{clockInfo.dayFr} {clockInfo.timeStr}</strong> ({clockInfo.dateStr}).
             </p>
@@ -91,11 +91,11 @@ export default function DeviceClockAlert() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+        <div className="flex items-center justify-end gap-2 shrink-0 w-full sm:w-auto">
           <button
             onClick={handleRefresh}
             disabled={refreshing}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition-all backdrop-blur-sm"
+            className="flex-1 sm:flex-none justify-center flex items-center gap-1.5 px-3 py-2 sm:py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-xl text-xs font-bold transition-all backdrop-blur-sm"
             title="Revérifier l'horloge"
           >
             <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
@@ -103,7 +103,7 @@ export default function DeviceClockAlert() {
           </button>
           <button
             onClick={() => setDismissed(true)}
-            className="p-1.5 hover:bg-white/20 rounded-xl transition-all text-white/80 hover:text-white"
+            className="p-2 sm:p-1.5 hover:bg-white/20 rounded-xl transition-all text-white/80 hover:text-white shrink-0"
             title="Ignorer pour le moment"
           >
             <X size={16} />

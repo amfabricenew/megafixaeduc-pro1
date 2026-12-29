@@ -237,7 +237,7 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   doc.setFontSize(8.5);
   doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
   doc.text("Manuel exhaustif : Règles de calcul, formulaires, barèmes, flux comptables et sécurité.", marginX + 8, currentY + 18);
-  doc.text(`Édition Système 2026.1 Enterprise  •  Date d'édition : ${new Date().toLocaleDateString('fr-FR')}  •  Support 7j/7`, marginX + 8, currentY + 24);
+  doc.text(`Édition Système 2026.2 Enterprise  •  Date d'édition : ${new Date().toLocaleDateString('fr-FR')}  •  Support 7j/7`, marginX + 8, currentY + 24);
 
   currentY += 36;
 
@@ -245,20 +245,22 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-  doc.text('SOMMAIRE GÉNÉRAL DES 10 MODULES DU SYSTÈME', marginX + 4, currentY);
+  doc.text('SOMMAIRE GÉNÉRAL DES 12 MODULES DU SYSTÈME', marginX + 4, currentY);
   currentY += 3;
 
   const sommaireData = [
-    ['Mod. 1', 'Démarrage, Identité de l\'École & Années Scolaires', 'Logo officiel, coordonnées, trimestres/semestres, clôture'],
+    ['Mod. 1', 'Démarrage, Identité de l\'École & Années Scolaires', 'Logo officiel, email école, trimestres/semestres, clôture'],
     ['Mod. 2', 'Gestion des Utilisateurs & Droits d\'Accès (RBAC)', 'Admin, Censeur, Surveillant, Secrétariat, Comptable, Profs, Parents'],
     ['Mod. 3', 'Cycle Maternelle & Primaire (Titulaire Unique)', 'Barème double Note /20 + Perfectionnement (0 à 2, max 20), bulletins'],
     ['Mod. 4', 'Cycle Secondaire Général & Technique (Collège/Lycée)', 'Professeurs spécialistes, coefficients, DS1/DS2, moyennes, rangs'],
-    ['Mod. 5', 'Élèves, Inscriptions & Cartes Scolaires avec QR Code', 'Fiches complètes, import Excel, badges plastifiables avec QR Code'],
+    ['Mod. 5', 'Élèves, Inscriptions & Cartes Scolaires avec QR Code', 'Fiches complètes, import Excel, badges plastifiables (/cartes-et-badges)'],
     ['Mod. 6', 'Enseignants, Personnel Administratif & Paie', 'Affectations des cours, suivi horaire, salaire fixe vs taux horaire'],
-    ['Mod. 7', 'Emplois du Temps, Fusion Continue Multi-Heures & Salles', 'Grille 7h-19h, fusion verticale consécutive, détection de conflits'],
-    ['Mod. 8', 'Finances, Frais de Scolarité & Paiement en ligne FedaPay', 'Échéanciers, encaissement au guichet, Mobile Money, reçus certifiés QR'],
+    ['Mod. 7', 'Emplois du Temps, Fusion Continue Multi-Heures & Salles', 'Grille 7h-19h, fusion verticale, conflits (/batiments-salles)'],
+    ['Mod. 8', 'Finances, Frais de Scolarité & Paiement en ligne FedaPay', 'Échéanciers, trésorerie (/finances), Mobile Money, reçus QR'],
     ['Mod. 9', 'Secrétariat, Documents Officiels & Banque d\'Épreuves', 'Certificats de scolarité, attestations, fiches radiation, épreuves & corrigés'],
-    ['Mod. 10', 'Assiduité, Notifications SMS & Sauvegardes Système', 'Pointage retards/absences, SMS expéditeur MEGAFIXA, backup SQL 1 clic']
+    ['Mod. 10', 'Assiduité, Notifications SMS & Sauvegardes Système', 'Pointage retards/absences, SMS certifiés MEGAFIXA, backup SQL 1 clic'],
+    ['Mod. 11', 'Laboratoire IA (Google Gemini) & Suite Google Workspace', 'IA contextualisée, Prompts Image/Vidéo, Calendar/Tasks/Docs/Sheets/Gmail'],
+    ['Mod. 12', 'Mobile (PWA), Confidentialité & Conditions d\'Utilisation', 'Affichage adaptatif, installation PWA, /confidentialite et /conditions']
   ];
 
   autoTable(doc, {
@@ -444,7 +446,7 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   drawBullet('Dossier Administratif', 'État civil, date et lieu de naissance, photo d\'identité, régime (externe, demi-pensionnaire, interne), coordonnées d\'urgence des tuteurs légaux.');
   drawBullet('Importation Massive Excel', 'Intégrez en 1 clic vos listes d\'élèves via le gabarit Excel (.xlsx) téléchargeable.');
 
-  drawSubSection('5.2 Cartes d\'Élèves & Badges Sécurisés avec QR Code (/cartes-scolaires)');
+  drawSubSection('5.2 Cartes d\'Élèves & Badges Sécurisés avec QR Code (/cartes-et-badges)');
   drawParagraph("Édition instantanée de badges scolaires conformes aux normes d'authentification modernes :");
   drawBullet('Format Plastifiable', 'Format carte de crédit international (85.6 × 54 mm) optimisé pour planche A4 prête au massicotage.');
   drawBullet('QR Code Anti-Fraude', 'Chaque badge intègre un QR Code scannable par tout smartphone ou agent de contrôle. Il renvoie vers la page de vérification sécurisée en ligne attestant de la validité de l\'inscription de l\'élève pour l\'année en cours.');
@@ -458,7 +460,7 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   drawBullet('Affectation des Enseignements', 'Attribution des disciplines et des promotions avec décompte automatique de la charge horaire hebdomadaire.');
   drawBullet('Portail Mon Compte Enseignant', 'Espace réservé à chaque professeur pour consulter son emploi du temps personnel, ses classes et ses états de rémunération.');
 
-  drawSubSection('6.2 Modes de Rémunération & Fiches de Paie Certifiées (/salaires)');
+  drawSubSection('6.2 Modes de Rémunération & Fiches de Paie Certifiées (/salaires-enseignants)');
 
   const paieTableData = [
     ['Salaire Fixe Mensuel', 'Personnel permanent & direction', 'Montant contractuel fixe versé en fin de mois après déductions.'],
@@ -500,7 +502,7 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
 
   drawSectionHeader('MODULE 8 : FINANCES, FRAIS & PAIEMENT EN LIGNE FEDAPAY', 'Recouvrement des scolarités, tranches d\'échéances, Mobile Money et reçus QR.', 'COMPTABILITÉ SCOLAIRE');
 
-  drawSubSection('8.1 Grille Tarifaire & Échéanciers par Promotion (/frais-scolarite)');
+  drawSubSection('8.1 Grille Tarifaire & Échéanciers par Promotion (/finances)');
   drawParagraph("La politique financière s'adapte aux réalités de l'établissement :");
 
   const financeTableData = [
@@ -554,7 +556,7 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
 
   drawSectionHeader('MODULE 10 : ASSIDUITÉ, NOTIFICATIONS SMS & SÉCURITÉ SYSTÈME', 'Contrôle des présences, alertes SMS certifiées et pérennité des données.', 'SÉCURITÉ & CONTINUITÉ');
 
-  drawSubSection('10.1 Pointage des Retards, Absences & Discipline (/absences)');
+  drawSubSection('10.1 Pointage des Retards, Absences & Alertes (/alertes)');
   drawParagraph("Suivi rigoureux de l'assiduité par demi-journée ou par cours. En cas d'absence injustifiée, une alerte est transmise automatiquement aux parents.");
 
   drawSubSection('10.2 Passerelle SMS & Expéditeur Certifié MEGAFIXA');
@@ -564,7 +566,38 @@ export const generateUserGuidePDF = async (autoPrint: boolean = false): Promise<
   drawBullet('Sauvegarde SQL Complète', 'Téléchargez à tout moment une copie autonome de votre base de données pour archivage externe.');
   drawBullet('Journal d\'Audit', 'Enregistrement inaltérable de chaque action sensible (notes, encaissements, créations) avec date, heure et utilisateur.');
 
+  // ==========================================
+  // PAGE 7: MODULE 11 & MODULE 12 + SUPPORT
+  // ==========================================
+  doc.addPage();
+  currentY = 20;
+
+  drawSectionHeader('MODULE 11 : LABORATOIRE IA (GEMINI) & GOOGLE WORKSPACE', 'Assistant intelligent contextualisé à l\'école et suite collaborative Google.', 'IA & WORKSPACE');
+
+  drawSubSection('11.1 Laboratoire IA Google Gemini (/lab-ia)');
+  drawParagraph("Le Laboratoire IA fonctionne exclusivement avec Google Gemini (clé GEMINI_API_KEY configurée côté serveur). L'assistant adapte automatiquement ses réponses au compte connecté :");
+  drawBullet('Contexte Établissement Isolé', 'Pour toute question liée à votre école (classes, effectifs, frais, direction), Gemini utilise exclusivement les données réelles de votre compte établissement.');
+  drawBullet('Support Logiciel MégafixaEduc Pro', 'Pour les questions relatives au fonctionnement de l\'application, l\'assistant fournit le guide d\'usage et les contacts officiels MEGAFIXA Tech.');
+  drawBullet('Outils Créatifs & Localisation Gratuits', 'Inclut la rédaction structurée de Prompts d\'Images, de Scripts Vidéo pédagogiques et d\'itinéraires / repères de localisation sans frais de clé payante.');
+
+  drawSubSection('11.2 Suite Google Workspace & Gmail (/workspace)');
+  drawBullet('Outils Connectés', 'Google Calendar (Agenda), Google Tasks (Tâches), Google Docs (Rapports), Google Sheets (Tableurs) et Gmail intégré.');
+  drawBullet('Liaison par Défaut à l\'Email de l\'École', 'L\'adresse email enregistrée dans Info École (/ecole) est présélectionnée par défaut et reste liée durablement tant qu\'elle n\'est pas modifiée. Si vous changez cette adresse, l\'ancienne liaison est automatiquement réinitialisée.');
+  drawBullet('Sécurité des Jetons OAuth', 'Aucun jeton d\'accès Google n\'est enregistré dans le navigateur ou la base de données : ils restent strictement en mémoire et se renouvellent en 1 clic à chaque nouvelle session.');
+
   currentY += 2;
+
+  drawSectionHeader('MODULE 12 : EXPÉRIENCE MOBILE (PWA), CONFIDENTIALITÉ & CGU', 'Accès fluide sur téléphone, installation hors-ligne et conformité légale.', 'MOBILE & LÉGAL');
+
+  drawSubSection('12.1 Interface Adaptative & Application PWA');
+  drawBullet('Affichage Mobile Professionnel', 'Les bandeaux, boutons, fenêtres modales, onglets et tableaux s\'adaptent automatiquement aux smartphones, tablettes et écrans d\'ordinateur sans débordement horizontal.');
+  drawBullet('Installation PWA', 'Utilisez le bouton d\'installation affiché dans l\'en-tête pour ajouter MégafixaEduc Pro à l\'écran d\'accueil de votre téléphone ou ordinateur.');
+
+  drawSubSection('12.2 Transparence & Documents Légaux Publics');
+  drawBullet('Politique de Confidentialité (/confidentialite)', 'Détaille le traitement des données scolaires, les droits des utilisateurs et l\'usage strictement limité des API Google Workspace.');
+  drawBullet('Conditions d\'Utilisation (/conditions)', 'Précise les règles d\'accès, responsabilités des établissements, abonnements et support technique.');
+
+  currentY += 3;
 
   // Final Official Support Card
   doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);

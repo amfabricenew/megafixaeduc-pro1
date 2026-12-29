@@ -22,6 +22,10 @@ import {
   setWorkspaceAccessToken,
   isUnauthorizedDomainError,
   getWorkspaceFirebaseSettingsUrl,
+  fetchSchoolWorkspaceBinding,
+  saveSchoolWorkspaceBinding,
+  clearSchoolWorkspaceBinding,
+  type SchoolWorkspaceBinding,
   type WorkspaceUser
 } from '../lib/google-workspace';
 import { GoogleCalendarView } from '../components/workspace/GoogleCalendarView';
@@ -46,6 +50,24 @@ export const WorkspacePage: React.FC = () => {
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [domainCopied, setDomainCopied] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [schoolBinding, setSchoolBinding] = useState<SchoolWorkspaceBinding | null>(null);
+
+  const refreshSchoolBinding = React.useCallback(async () => {
+    const binding = await fetchSchoolWorkspaceBinding();
+    if (binding) {
+      setSchoolBinding(binding);
+    }
+    return binding;
+  }, []);
+
+  useEffect(() => {
+    refreshSchoolBinding();
+    const onSchoolChanged = () => {
+      refreshSchoolBinding();
+    };
+    window.addEventListener('schoolInfoChanged', onSchoolChanged);
+    return () => window.removeEventListener('schoolInfoChanged', onSchoolChanged);
+  }, [refreshSchoolBinding]);
 
   // Sync active tab when navigating between Workspace sidebar links
   useEffect(() => {
@@ -57,13 +79,25 @@ export const WorkspacePage: React.FC = () => {
 
   useEffect(() => {
     const unsub = initWorkspaceAuth(
-      (user, token) => {
+      async (user, token) => {
         setCurrentUser(user);
         setHasToken(!!token);
         setPopupBlocked(false);
         setUnauthorizedDomain(null);
         setAuthNotice(null);
         setIsCheckingAuth(false);
+        if (user?.email) {
+          const updated = await saveSchoolWorkspaceBinding(user.email);
+          if (updated) {
+            setSchoolBinding((prev) => ({
+              ...prev,
+              ...updated,
+              schoolEmail: updated.schoolEmail || prev?.schoolEmail || '',
+              defaultLoginEmail: updated.defaultLoginEmail || prev?.defaultLoginEmail || user.email || '',
+              emailChanged: false,
+            }));
+          }
+        }
       },
       (notice?: string) => {
         setCurrentUser(null);
@@ -75,8 +109,8 @@ export const WorkspacePage: React.FC = () => {
     const unsubExpired = onWorkspaceAuthExpired(() => {
       setHasToken(false);
       setCurrentUser(null);
-      setAuthNotice('Votre session Google Workspace a expiré. Veuillez vous reconnecter.');
-      toast.error('Session Google expirée. Veuillez vous reconnecter.');
+      setAuthNotice('Votre session temporaire Google a expiré. L’adresse de l’école reste liée : cliquez pour réactiver la connexion.');
+      toast.error('Jeton Google expiré. Reconnectez l’adresse liée.');
     });
     return () => {
       unsub();
@@ -84,17 +118,44 @@ export const WorkspacePage: React.FC = () => {
     };
   }, []);
 
-  const handleConnect = async (useRedirect = false) => {
+  const defaultSchoolEmail = schoolBinding?.defaultLoginEmail || '';
+  const connectedEmailNorm = (currentUser?.email || '').trim().toLowerCase();
+  const schoolEmailNorm = (schoolBinding?.schoolEmail || '').trim().toLowerCase();
+  const isAccountMismatch = Boolean(
+    hasToken && connectedEmailNorm && schoolEmailNorm && connectedEmailNorm !== schoolEmailNorm
+  );
+
+  const handleConnect = async (useRedirect = false, forceSelectAccount = false) => {
     setIsConnecting(true);
     setPopupBlocked(false);
     setUnauthorizedDomain(null);
     setAuthNotice(null);
     try {
-      const res = await connectWorkspace(useRedirect);
+      const hintEmail = forceSelectAccount ? undefined : (defaultSchoolEmail || undefined);
+      const res = await connectWorkspace(useRedirect, {
+        loginHint: hintEmail,
+        forceSelectAccount,
+      });
       if (res?.user) {
         setCurrentUser(res.user);
         setHasToken(true);
-        toast.success('Connecté à Google Workspace avec succès !');
+        if (res.user.email) {
+          const updated = await saveSchoolWorkspaceBinding(res.user.email);
+          if (updated) {
+            setSchoolBinding((prev) => ({
+              ...prev,
+              ...updated,
+              schoolEmail: updated.schoolEmail || prev?.schoolEmail || '',
+              defaultLoginEmail: updated.defaultLoginEmail || prev?.defaultLoginEmail || res.user.email || '',
+              emailChanged: false,
+            }));
+          }
+        }
+        toast.success(
+          res.user.email
+            ? `Google Workspace lié et connecté (${res.user.email})`
+            : 'Connecté à Google Workspace avec succès !'
+        );
       }
     } catch (err: any) {
       if (err?.code === 'auth/popup-closed-by-user' || err?.message?.includes('popup-closed-by-user')) {
@@ -118,12 +179,18 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
-  const handleDisconnect = async () => {
+  const handleDisconnect = async (clearBinding = false) => {
     await disconnectWorkspace();
+    if (clearBinding) {
+      await clearSchoolWorkspaceBinding();
+      await refreshSchoolBinding();
+      toast.success('Liaison Google Workspace retirée.');
+    } else {
+      toast.success('Session temporaire fermée. L’adresse de l’école reste liée.');
+    }
     setHasToken(false);
     setCurrentUser(null);
     setAuthNotice(null);
-    toast.success('Session Google Workspace déconnectée.');
   };
 
   const handleTabChange = (tab: typeof activeTab) => {
@@ -132,46 +199,60 @@ export const WorkspacePage: React.FC = () => {
   };
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 animate-fade-in">
+    <div className="p-2 sm:p-4 lg:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 animate-fade-in min-w-0">
       {/* Top Banner & Workspace Identity */}
-      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden border border-slate-800">
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl sm:rounded-3xl p-4 sm:p-6 lg:p-8 text-white shadow-xl relative overflow-hidden border border-slate-800">
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-radial-gradient from-indigo-500/10 to-transparent pointer-events-none" />
 
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-xs font-semibold backdrop-blur-md text-indigo-300 border border-white/10">
-              <Sparkles size={13} className="text-amber-400" />
-              <span>Google Workspace Professionnel Éducatif</span>
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 sm:gap-6 relative z-10 min-w-0">
+          <div className="space-y-2 min-w-0 w-full">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[11px] sm:text-xs font-semibold backdrop-blur-md text-indigo-300 border border-white/10 max-w-full">
+              <Sparkles size={13} className="text-amber-400 shrink-0" />
+              <span className="truncate">Google Workspace Professionnel Éducatif</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight leading-tight">
               Suite Google Workspace Scolaire
             </h1>
-            <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               Gérez votre établissement avec les outils officiels de Google : Agenda partagé, Tâches pédagogiques, Rapports Docs, Tableurs Sheets et Gmail.
             </p>
+            {defaultSchoolEmail && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-indigo-200/95 pt-1">
+                <span className="text-slate-300">Adresse par défaut du compte école :</span>
+                <span className="font-mono font-semibold text-white bg-white/10 px-2 py-0.5 rounded-lg break-all">
+                  {defaultSchoolEmail}
+                </span>
+                {schoolBinding?.isBound && (
+                  <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                    <ShieldCheck size={12} className="shrink-0" />
+                    Liaison permanente
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 w-full lg:w-auto shrink-0">
             {hasToken ? (
-              <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md p-2 pl-3 rounded-2xl border border-white/15">
-                <div className="flex items-center gap-2.5">
+              <div className="flex items-center justify-between gap-2.5 bg-white/10 backdrop-blur-md p-2 pl-3 rounded-2xl border border-white/15 w-full lg:w-auto min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   {currentUser?.photoURL ? (
                     <img 
                       src={currentUser.photoURL} 
                       alt="Profile" 
-                      className="w-9 h-9 rounded-xl object-cover ring-2 ring-white/20" 
+                      className="w-9 h-9 rounded-xl object-cover ring-2 ring-white/20 shrink-0" 
                     />
                   ) : (
-                    <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-white text-sm">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-white text-sm shrink-0">
                       {currentUser?.email?.slice(0, 2).toUpperCase() || 'GW'}
                     </div>
                   )}
-                  <div className="hidden sm:block text-left text-xs">
-                    <div className="font-bold text-white flex items-center gap-1">
-                      <span>{currentUser?.displayName || 'Compte Google'}</span>
-                      <ShieldCheck size={13} className="text-emerald-400" />
+                  <div className="text-left text-xs min-w-0">
+                    <div className="font-bold text-white flex items-center gap-1 min-w-0">
+                      <span className="truncate">{currentUser?.displayName || 'Compte Google'}</span>
+                      <ShieldCheck size={13} className="text-emerald-400 shrink-0" />
                     </div>
-                    <div className="text-slate-300 text-[11px] truncate max-w-[150px]">
+                    <div className="text-slate-300 text-[11px] truncate max-w-[190px] sm:max-w-[220px]">
                       {currentUser?.email}
                     </div>
                   </div>
@@ -179,29 +260,31 @@ export const WorkspacePage: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={handleDisconnect}
-                  className="p-2 text-slate-300 hover:text-rose-400 hover:bg-white/10 rounded-xl transition-colors"
-                  title="Déconnecter Google Workspace"
+                  onClick={() => handleDisconnect(false)}
+                  className="p-2 text-slate-300 hover:text-rose-400 hover:bg-white/10 rounded-xl transition-colors shrink-0"
+                  title="Fermer la session temporaire (l'adresse reste liée)"
                 >
                   <LogOut size={16} />
                 </button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                 <button
                   type="button"
                   onClick={() => handleConnect(false)}
                   disabled={isConnecting}
-                  className="px-5 py-3 rounded-2xl bg-white text-slate-800 text-xs font-bold hover:bg-slate-100 shadow-xl transition-all flex items-center gap-2.5 disabled:opacity-50"
+                  className="w-full sm:w-auto justify-center px-4 sm:px-5 py-2.5 sm:py-3 rounded-2xl bg-white text-slate-800 text-xs font-bold hover:bg-slate-100 shadow-xl transition-all flex items-center gap-2.5 disabled:opacity-50"
                 >
                   {/* Official Google G Logo SVG */}
-                  <svg className="w-4 h-4" viewBox="0 0 48 48">
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48">
                     <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
                     <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
                     <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                     <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                   </svg>
-                  <span>{isConnecting ? 'Connexion en cours...' : 'Connecter Google Workspace'}</span>
+                  <span className="truncate">
+                    {isConnecting ? 'Connexion en cours...' : defaultSchoolEmail ? 'Activer le compte école' : 'Connecter Google Workspace'}
+                  </span>
                 </button>
 
                 {popupBlocked && (
@@ -209,7 +292,7 @@ export const WorkspacePage: React.FC = () => {
                     type="button"
                     onClick={() => handleConnect(true)}
                     disabled={isConnecting}
-                    className="px-4 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xl transition-all flex items-center gap-2"
+                    className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xl transition-all flex items-center gap-2"
                   >
                     <span>Continuer par redirection</span>
                   </button>
@@ -219,18 +302,41 @@ export const WorkspacePage: React.FC = () => {
           </div>
         </div>
 
+        {schoolBinding?.emailChanged && !hasToken && (
+          <div className="mt-4 p-3 sm:p-3.5 bg-amber-500/20 border border-amber-400/40 rounded-2xl text-amber-100 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <span className="leading-relaxed">
+              L’adresse email de l’établissement a été modifiée. Veuillez reconnecter Google Workspace avec la nouvelle adresse <strong>{schoolBinding.schoolEmail}</strong>.
+            </span>
+          </div>
+        )}
+
+        {isAccountMismatch && (
+          <div className="mt-4 p-3 sm:p-3.5 bg-amber-500/20 border border-amber-400/40 rounded-2xl text-amber-100 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <span className="leading-relaxed break-words">
+              Vous êtes connecté avec <strong>{currentUser?.email}</strong>, qui diffère de l’adresse officielle de l’école (<strong>{schoolBinding?.schoolEmail}</strong>).
+            </span>
+            <button
+              type="button"
+              onClick={() => handleConnect(false, false)}
+              className="w-full sm:w-auto px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-xl text-xs hover:bg-amber-300 shrink-0"
+            >
+              Basculer sur l’adresse école
+            </button>
+          </div>
+        )}
+
         {popupBlocked && (
           <div className="mt-4 p-3.5 bg-amber-500/20 border border-amber-400/40 rounded-2xl text-amber-100 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="text-base">⚠️</span>
-              <span>
+            <div className="flex items-start gap-2.5">
+              <span className="text-base shrink-0">⚠️</span>
+              <span className="leading-relaxed">
                 La fenêtre pop-up de connexion a été bloquée par votre navigateur. Autorisez les fenêtres pop-up pour ce site ou utilisez le bouton <strong>« Continuer par redirection »</strong>.
               </span>
             </div>
             <button
               type="button"
               onClick={() => handleConnect(true)}
-              className="px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-xl text-xs hover:bg-amber-300 shrink-0"
+              className="w-full sm:w-auto px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-xl text-xs hover:bg-amber-300 shrink-0"
             >
               Lancer la redirection
             </button>
@@ -239,7 +345,7 @@ export const WorkspacePage: React.FC = () => {
       </div>
 
       {/* Tabs navigation */}
-      <div className="flex items-center gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200/80 overflow-x-auto scrollbar-none">
+      <div className="flex items-center gap-1.5 sm:gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200/80 overflow-x-auto scrollbar-hide max-w-full">
         {[
           { id: 'calendar' as const, label: 'Google Calendar', icon: Calendar, color: 'text-blue-600' },
           { id: 'tasks' as const, label: 'Google Tasks', icon: CheckSquare, color: 'text-teal-600' },
@@ -253,7 +359,7 @@ export const WorkspacePage: React.FC = () => {
             <button
               key={tab.id}
               onClick={() => handleTabChange(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-white text-slate-800 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -268,34 +374,44 @@ export const WorkspacePage: React.FC = () => {
 
       {/* Main Content Area */}
       {isCheckingAuth ? (
-        <div className="bg-white rounded-3xl border border-slate-200/80 p-12 text-center max-w-xl mx-auto shadow-sm space-y-3">
+        <div className="bg-white rounded-3xl border border-slate-200/80 p-8 sm:p-12 text-center max-w-xl mx-auto shadow-sm space-y-3">
           <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-xs font-medium text-slate-500">Vérification de votre session Google Workspace...</p>
         </div>
       ) : !hasToken ? (
-        <div className="bg-white rounded-3xl border border-slate-200/80 p-8 sm:p-14 text-center max-w-xl mx-auto shadow-sm space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto shadow-inner">
-            <Layers size={32} />
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 p-5 sm:p-10 text-center max-w-xl mx-auto shadow-sm space-y-4 sm:space-y-5">
+          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto shadow-inner">
+            <Layers size={28} />
           </div>
           <div className="space-y-2">
-            <h3 className="text-lg font-bold text-slate-800">
-              Connexion Google requise
+            <h3 className="text-base sm:text-lg font-bold text-slate-800">
+              {schoolBinding?.isBound
+                ? 'Réactiver l’accès Google Workspace de l’école'
+                : 'Connexion Google requise'}
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Pour accéder aux événements de l'agenda, à vos listes de tâches, rédiger des documents, synchroniser des tableurs et consulter vos e-mails Gmail, connectez votre compte Google en toute sécurité.
+              {schoolBinding?.isBound
+                ? "L'adresse de l'établissement reste liée de façon permanente tant qu'elle n'est pas modifiée dans Info École. Par sécurité Google, le jeton d'accès temporaire se renouvelle en un clic à chaque session."
+                : "Pour accéder à l'agenda, aux tâches, aux documents Docs, aux tableurs Sheets et à Gmail, connectez le compte Google associé à votre établissement."}
             </p>
+            {defaultSchoolEmail && (
+              <div className="inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 max-w-full">
+                <Mail size={13} className="text-indigo-600 shrink-0" />
+                <span className="font-mono font-semibold break-all">{defaultSchoolEmail}</span>
+              </div>
+            )}
           </div>
 
           {unauthorizedDomain ? (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left space-y-3 text-xs text-amber-950">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left space-y-3 text-xs text-amber-950">
               <p className="font-bold text-amber-900">
                 Domaine non autorisé pour la connexion Google
               </p>
               <p className="text-amber-800 leading-relaxed">
                 L'authentification Google passe actuellement par Firebase car Supabase Auth (<code>SUPABASE_URL</code> et <code>SUPABASE_ANON_KEY</code>) n'est pas configuré sur cet environnement. Ajoutez ce domaine dans les <strong>Domaines autorisés</strong> de votre projet Firebase :
               </p>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl font-mono text-[11px] text-slate-800 truncate">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <code className="flex-1 min-w-0 px-3 py-2 bg-white border border-amber-300 rounded-xl font-mono text-[11px] text-slate-800 break-all">
                   {unauthorizedDomain}
                 </code>
                 <button
@@ -306,7 +422,7 @@ export const WorkspacePage: React.FC = () => {
                     toast.success('Domaine copié !');
                     setTimeout(() => setDomainCopied(false), 2500);
                   }}
-                  className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   {domainCopied ? <Check size={13} /> : <Copy size={13} />}
                   <span>{domainCopied ? 'Copié' : 'Copier'}</span>
@@ -328,40 +444,71 @@ export const WorkspacePage: React.FC = () => {
               </p>
             </div>
           ) : authNotice && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs break-words">
               {authNotice}
             </div>
           )}
 
-          <div className="pt-2">
+          <div className="pt-1 flex flex-col sm:flex-row items-center justify-center gap-2.5">
             <button
               type="button"
-              onClick={() => handleConnect(false)}
+              onClick={() => handleConnect(false, false)}
               disabled={isConnecting}
-              className="px-6 py-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold shadow-sm hover:shadow-md transition-all inline-flex items-center gap-2.5 disabled:opacity-50"
+              className="w-full sm:w-auto justify-center px-5 py-3 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold shadow-sm hover:shadow-md transition-all inline-flex items-center gap-2.5 disabled:opacity-50"
             >
-              <svg className="w-4 h-4" viewBox="0 0 48 48">
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
                 <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
                 <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
               </svg>
-              <span>{isConnecting ? 'Autorisation...' : 'Se connecter avec Google'}</span>
+              <span>
+                {isConnecting
+                  ? 'Autorisation...'
+                  : defaultSchoolEmail
+                    ? 'Continuer avec le compte école'
+                    : 'Se connecter avec Google'}
+              </span>
             </button>
+
+            {defaultSchoolEmail && (
+              <button
+                type="button"
+                onClick={() => handleConnect(false, true)}
+                disabled={isConnecting}
+                className="w-full sm:w-auto px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                Choisir un autre compte
+              </button>
+            )}
           </div>
 
-          <div className="text-[11px] text-slate-400 flex flex-col items-center justify-center gap-1.5">
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck size={13} className="text-emerald-500" />
-              <span>Jeton sécurisé strictement en mémoire, aucune persistance locale.</span>
+          <div className="text-[11px] text-slate-400 flex flex-col items-center justify-center gap-1.5 pt-1">
+            <span className="inline-flex items-start sm:items-center gap-1.5 text-center leading-relaxed">
+              <ShieldCheck size={13} className="text-emerald-500 shrink-0 mt-0.5 sm:mt-0" />
+              <span>Adresse école liée durablement • Jeton d'accès Google conservé uniquement en mémoire.</span>
             </span>
-            <Link to="/confidentialite#google-api" className="text-indigo-600 hover:underline font-medium">
-              Politique de confidentialité &amp; usage des données Google
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+              <Link to="/ecole" className="text-slate-600 hover:underline font-medium">
+                Modifier l’email dans Info École
+              </Link>
+              <Link to="/confidentialite#google-api" className="text-indigo-600 hover:underline font-medium">
+                Confidentialité Google
+              </Link>
+              {schoolBinding?.isBound && (
+                <button
+                  type="button"
+                  onClick={() => handleDisconnect(true)}
+                  className="text-rose-600 hover:underline font-medium"
+                >
+                  Délier cette adresse
+                </button>
+              )}
+            </div>
           </div>
         </div>
       ) : (
-        <div>
+        <div className="min-w-0">
           {activeTab === 'calendar' && <GoogleCalendarView />}
           {activeTab === 'tasks' && <GoogleTasksView />}
           {activeTab === 'docs' && <GoogleDocsView />}

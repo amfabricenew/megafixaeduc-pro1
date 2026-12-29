@@ -27,7 +27,9 @@ import {
   HelpCircle,
   Smartphone,
   CalendarDays,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Mail,
+  Globe
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { generateUserGuidePDF } from '../utils/userGuidePdfGenerator';
@@ -36,10 +38,10 @@ import toast from 'react-hot-toast';
 interface GettingStartedModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialCycle?: 'primaire' | 'secondaire' | 'finances' | 'edt' | 'documents' | 'all';
+  initialCycle?: 'primaire' | 'secondaire' | 'finances' | 'edt' | 'documents' | 'outils_ia' | 'all';
 }
 
-type TabType = 'demarrage' | 'primaire' | 'secondaire' | 'finances' | 'edt' | 'secretariat';
+type TabType = 'demarrage' | 'primaire' | 'secondaire' | 'finances' | 'edt' | 'secretariat' | 'outils_ia';
 
 export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'all' }: GettingStartedModalProps) {
   const getInitialTab = (): TabType => {
@@ -48,6 +50,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
     if (initialCycle === 'finances') return 'finances';
     if (initialCycle === 'edt') return 'edt';
     if (initialCycle === 'documents') return 'secretariat';
+    if (initialCycle === 'outils_ia') return 'outils_ia';
     return 'demarrage';
   };
 
@@ -78,34 +81,34 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
       <div 
-        className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-100 dark:border-slate-800 animate-in zoom-in-95 duration-200"
+        className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden border border-slate-100 dark:border-slate-800 animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="p-5 sm:p-6 bg-gradient-to-r from-primary-700 via-indigo-600 to-purple-700 text-white flex items-center justify-between relative shadow-md">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center text-amber-300 font-bold border border-white/20 shadow-inner shrink-0">
-              <Sparkles size={24} />
+        <div className="p-4 sm:p-6 bg-gradient-to-r from-primary-700 via-indigo-600 to-purple-700 text-white flex items-start sm:items-center justify-between gap-3 relative shadow-md shrink-0">
+          <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center text-amber-300 font-bold border border-white/20 shadow-inner shrink-0">
+              <Sparkles size={22} />
             </div>
-            <div>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[11px] font-bold uppercase tracking-wider mb-1">
-                Guide Opérationnel Certifié
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
+                Guide Opérationnel · Édition 2026
               </div>
-              <h2 className="text-xl sm:text-2xl font-black text-white">
+              <h2 className="text-lg sm:text-2xl font-black text-white leading-tight">
                 Manuel & Guide de Démarrage
               </h2>
-              <p className="text-xs sm:text-sm text-primary-100 mt-0.5">
-                Documentation complète, règles de calcul, flux de gestion et raccourcis d'action MégafixaEduc Pro.
+              <p className="text-[11px] sm:text-sm text-primary-100 mt-0.5 leading-snug">
+                Documentation complète : cycles, finances, IA Gemini, Google Workspace, PWA mobile et confidentialité.
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => handleDownloadPdf(false)}
               disabled={isDownloadingPdf}
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 bg-white/20 hover:bg-white/30 text-white font-bold text-xs rounded-xl transition-all border border-white/20 shadow-sm"
+              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 bg-white/20 hover:bg-white/30 text-white font-bold text-xs rounded-xl transition-all border border-white/20 shadow-sm whitespace-nowrap"
               title="Télécharger le manuel complet en PDF"
             >
               {isDownloadingPdf ? (
@@ -117,7 +120,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
             </button>
             <button
               onClick={onClose}
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
               title="Fermer"
             >
               <X size={20} />
@@ -126,7 +129,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-4 pt-3 overflow-x-auto no-scrollbar gap-1.5 text-xs sm:text-sm font-bold">
+        <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 sm:px-4 pt-2.5 sm:pt-3 overflow-x-auto scrollbar-hide gap-1 sm:gap-1.5 text-xs sm:text-sm font-bold shrink-0">
           <button
             onClick={() => setActiveTab('demarrage')}
             className={`pb-3 px-3.5 rounded-t-xl transition-all flex items-center gap-2 border-b-2 whitespace-nowrap ${
@@ -189,7 +192,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
 
           <button
             onClick={() => setActiveTab('secretariat')}
-            className={`pb-3 px-3.5 rounded-t-xl transition-all flex items-center gap-2 border-b-2 whitespace-nowrap ${
+            className={`pb-3 px-3.5 rounded-t-xl transition-all flex items-center gap-2 border-b-2 whitespace-nowrap shrink-0 ${
               activeTab === 'secretariat'
                 ? 'border-purple-600 text-purple-700 dark:text-purple-400 bg-white dark:bg-slate-900 shadow-2xs font-extrabold'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -198,10 +201,22 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
             <FileText size={16} />
             <span>6. Cartes QR & Documents</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('outils_ia')}
+            className={`pb-3 px-3.5 rounded-t-xl transition-all flex items-center gap-2 border-b-2 whitespace-nowrap shrink-0 ${
+              activeTab === 'outils_ia'
+                ? 'border-sky-600 text-sky-700 dark:text-sky-400 bg-white dark:bg-slate-900 shadow-2xs font-extrabold'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Sparkles size={16} />
+            <span>7. IA Gemini, Workspace & Mobile</span>
+          </button>
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-5 sm:space-y-6">
           {/* TAB 1: DÉMARRAGE & STRUCTURE */}
           {activeTab === 'demarrage' && (
             <div className="space-y-6 animate-in fade-in duration-150">
@@ -249,11 +264,11 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     <div className="w-8 h-8 rounded-full bg-primary-600 text-white font-black text-xs flex items-center justify-center">2</div>
                     <h4 className="font-bold text-slate-900 dark:text-white text-sm mt-2">Année Scolaire & Périodes</h4>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                      Activez l'année scolaire en cours (ex: 2025-2026) et découpez en Trimestres (T1, T2, T3) ou Semestres selon le règlement pédagogique de votre établissement.
+                      Activez l'année scolaire en cours (ex: 2026-2027) et découpez en Trimestres (T1, T2, T3) ou Semestres selon le règlement pédagogique de votre établissement.
                     </p>
                   </div>
                   <button 
-                    onClick={() => handleAction('/annees-scolaires')} 
+                    onClick={() => handleAction('/parametres')} 
                     className="w-full py-2 px-3 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Gérer les années <ArrowRight size={14} />
@@ -269,7 +284,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     </p>
                   </div>
                   <button 
-                    onClick={() => handleAction('/utilisateurs')} 
+                    onClick={() => handleAction('/parametres')} 
                     className="w-full py-2 px-3 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Gérer les comptes <ArrowRight size={14} />
@@ -430,7 +445,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Générez les bulletins d'évaluation avec calcul automatique du rang, de la moyenne de classe, des mentions d'excellence et signatures pré-imprimées.
                   </p>
                   <button 
-                    onClick={() => handleAction('/bulletins-primaire')} 
+                    onClick={() => handleAction('/notes-primaire')} 
                     className="w-full py-2 px-3 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Éditer les bulletins primaires <ArrowRight size={14} />
@@ -541,7 +556,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Calcul automatique de la moyenne pondérée, total points, rang, mentions, plus forte/faible moyenne, et QR Code de certification publique.
                   </p>
                   <button 
-                    onClick={() => handleAction('/bulletins-secondaire')} 
+                    onClick={() => handleAction('/notes-secondaire')} 
                     className="w-full py-2 px-3 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Imprimer les bulletins officiels <ArrowRight size={14} />
@@ -584,10 +599,10 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                 </div>
                 <div className="flex gap-2 shrink-0">
                   <button
-                    onClick={() => handleAction('/frais-scolarite')}
+                    onClick={() => handleAction('/finances')}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
                   >
-                    <span>Frais de Scolarité</span>
+                    <span>Trésorerie & Finances</span>
                     <ArrowRight size={14} />
                   </button>
                 </div>
@@ -602,7 +617,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Définissez les montants par classe : Inscription, Réinscription, Scolarité, Cantine, Bus, Uniformes. Fixez les dates limites des tranches (T1, T2, T3).
                   </p>
                   <button 
-                    onClick={() => handleAction('/frais-scolarite')} 
+                    onClick={() => handleAction('/finances')} 
                     className="w-full py-2 px-3 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Configurer la grille <ArrowRight size={14} />
@@ -630,7 +645,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Les parents règlent directement depuis leur smartphone via MTN MoMo, Moov Money, Celtiis Cash ou Carte bancaire. Mise à jour instantanée du solde.
                   </p>
                   <button 
-                    onClick={() => handleAction('/espace-parents')} 
+                    onClick={() => handleAction('/mon-enfant')} 
                     className="w-full py-2 px-3 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Voir l'espace parent <ArrowRight size={14} />
@@ -712,7 +727,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Inventoriez les salles de classe, laboratoires et capacités. Le système empêche automatiquement la double-réservation d'une salle ou d'un professeur.
                   </p>
                   <button 
-                    onClick={() => handleAction('/salles')} 
+                    onClick={() => handleAction('/batiments-salles')} 
                     className="w-full py-2 px-3 bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 text-amber-800 dark:text-amber-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Gérer les salles <ArrowRight size={14} />
@@ -751,7 +766,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                 </div>
                 <div className="flex gap-2 shrink-0">
                   <button
-                    onClick={() => handleAction('/cartes-scolaires')}
+                    onClick={() => handleAction('/cartes-et-badges')}
                     className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
                   >
                     <span>Cartes Scolaires</span>
@@ -769,7 +784,7 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
                     Format badge officiel (85.6 × 54 mm) avec logo, photo de l'élève et QR Code infalsifiable permettant de vérifier l'inscription en ligne instantanément.
                   </p>
                   <button 
-                    onClick={() => handleAction('/cartes-scolaires')} 
+                    onClick={() => handleAction('/cartes-et-badges')} 
                     className="w-full py-2 px-3 bg-purple-50 dark:bg-purple-900/30 hover:bg-purple-100 text-purple-800 dark:text-purple-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
                   >
                     Imprimer les cartes <ArrowRight size={14} />
@@ -806,30 +821,133 @@ export default function GettingStartedModal({ isOpen, onClose, initialCycle = 'a
               </div>
             </div>
           )}
+          {/* TAB 7: IA GEMINI, GOOGLE WORKSPACE & MOBILE */}
+          {activeTab === 'outils_ia' && (
+            <div className="space-y-6 animate-in fade-in duration-150">
+              <div className="bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900/50 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-extrabold text-sky-900 dark:text-sky-200 flex items-center gap-2">
+                    <Sparkles className="text-sky-600 shrink-0" size={20} />
+                    <span>Assistant IA Google Gemini, Suite Workspace & Mobile (PWA)</span>
+                  </h3>
+                  <p className="text-xs sm:text-sm text-sky-700 dark:text-sky-300 mt-1 leading-relaxed">
+                    Nouveautés 2026 : Laboratoire IA propulsé exclusivement par Google Gemini, Suite Google Workspace liée à l'adresse email de votre école, expérience mobile optimisée et transparence légale.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 shrink-0 w-full sm:w-auto">
+                  <button
+                    onClick={() => handleAction('/lab-ia')}
+                    className="flex-1 sm:flex-none justify-center px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-xl transition-colors shadow-xs flex items-center gap-1.5"
+                  >
+                    <span>Ouvrir le Lab IA</span>
+                    <ArrowRight size={14} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xs space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-2">
+                    <div className="w-8 h-8 rounded-full bg-indigo-600 text-white font-black text-xs flex items-center justify-center">1</div>
+                    <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
+                      <Sparkles size={15} className="text-indigo-500 shrink-0" />
+                      <span>Laboratoire IA (Google Gemini)</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Dans un compte école, Gemini répond en tenant compte uniquement des données réelles de votre établissement (classes, frais, effectifs, direction). Pour les questions sur l'application, il renvoie vers le support MégafixaEduc Pro. Inclut aussi la rédaction gratuite de Prompts d'Images, Scripts Vidéo et conseils de Localisation & Trajets.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleAction('/lab-ia')}
+                    className="w-full py-2 px-3 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
+                  >
+                    Accéder au Laboratoire IA <ArrowRight size={14} />
+                  </button>
+                </div>
+
+                <div className="p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xs space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-2">
+                    <div className="w-8 h-8 rounded-full bg-emerald-600 text-white font-black text-xs flex items-center justify-center">2</div>
+                    <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
+                      <Mail size={15} className="text-emerald-600 shrink-0" />
+                      <span>Google Workspace & Gmail</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Accédez à Google Calendar, Tasks, Docs, Sheets et Gmail. L'adresse email renseignée dans <strong>Info École</strong> est présélectionnée par défaut et reste liée durablement tant qu'elle n'est pas modifiée. Par sécurité Google, les jetons d'accès temporaires restent strictement en mémoire.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleAction('/workspace')}
+                    className="w-full py-2 px-3 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
+                  >
+                    Ouvrir Workspace <ArrowRight size={14} />
+                  </button>
+                </div>
+
+                <div className="p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xs space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-2">
+                    <div className="w-8 h-8 rounded-full bg-slate-700 text-white font-black text-xs flex items-center justify-center">3</div>
+                    <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5">
+                      <Smartphone size={15} className="text-slate-600 dark:text-slate-300 shrink-0" />
+                      <span>Mobile (PWA) & Confidentialité</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Interface optimisée pour smartphones, tablettes et ordinateurs sans débordement. Installez l'application sur l'écran d'accueil via le bouton d'installation PWA. Consultez librement nos engagements de sécurité et d'usage des API Google.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      onClick={() => handleAction('/confidentialite')}
+                      className="flex-1 py-2 px-3 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
+                    >
+                      <Globe size={13} />
+                      <span>Confidentialité</span>
+                    </button>
+                    <button
+                      onClick={() => handleAction('/conditions')}
+                      className="flex-1 py-2 px-3 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-slate-200 font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition-colors"
+                    >
+                      <span>CGU</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded-2xl text-xs space-y-1.5 text-sky-950 dark:text-sky-200">
+                <div className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck size={15} className="text-sky-600 shrink-0" />
+                  <span>Note sur la connexion Google Workspace permanente :</span>
+                </div>
+                <p className="text-sky-800 dark:text-sky-300 leading-relaxed">
+                  L'établissement reste associé à son adresse email officielle par défaut sans avoir à la reconfigurer. Si l'adresse est modifiée dans <strong>Info École</strong>, l'ancienne liaison est automatiquement réinitialisée. Pour la protection de vos comptes, Google limite la durée de vie de chaque jeton d'accès temporaire (~1h) : une simple confirmation en 1 clic le réactive sur votre adresse déjà liée.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-            <Award size={16} className="text-emerald-500 shrink-0" />
-            <span>Assistance MEGAFIXA Tech : Tél / WhatsApp +229 0161107918 / +229 0141264238</span>
+        <div className="p-3.5 sm:p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+          <div className="flex items-start sm:items-center gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400">
+            <Award size={16} className="text-emerald-500 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="leading-snug">Assistance MEGAFIXA Tech : +229 0161107918 / +229 0141264238</span>
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto justify-end">
             <button
               onClick={() => handleDownloadPdf(false)}
               disabled={isDownloadingPdf}
-              className="px-4 py-2.5 bg-primary-50 hover:bg-primary-100 text-primary-700 font-bold text-xs rounded-xl transition-all border border-primary-200 shadow-xs flex items-center gap-1.5"
+              className="w-full sm:w-auto justify-center px-4 py-2.5 bg-primary-50 hover:bg-primary-100 text-primary-700 font-bold text-xs rounded-xl transition-all border border-primary-200 shadow-xs flex items-center gap-1.5"
             >
               {isDownloadingPdf ? (
-                <Loader2 size={15} className="animate-spin" />
+                <Loader2 size={15} className="animate-spin shrink-0" />
               ) : (
-                <FileDown size={15} />
+                <FileDown size={15} className="shrink-0" />
               )}
-              <span>Télécharger le Manuel PDF Complet</span>
+              <span>Télécharger le Manuel PDF</span>
             </button>
             <button
               onClick={onClose}
-              className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all shadow-xs"
+              className="w-full sm:w-auto justify-center px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all shadow-xs"
             >
               Fermer le guide
             </button>

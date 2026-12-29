@@ -5785,6 +5785,8 @@ ensureColumn('school_info', 'features_locked', 'INTEGER DEFAULT 0');
 ensureColumn('school_info', 'features_locked_motif', 'TEXT');
 ensureColumn('school_info', 'ai_provider', "TEXT DEFAULT 'gemini'");
 ensureColumn('school_info', 'ai_email', 'TEXT');
+ensureColumn('school_info', 'google_workspace_email', 'TEXT');
+ensureColumn('school_info', 'google_workspace_connected_at', 'DATETIME');
 ensureColumn('school_info', 'frais_adhesion_bibliotheque', 'REAL DEFAULT 1000');
 ensureColumn('utilisateurs', 'must_change_password', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed', 'INTEGER DEFAULT 0');
@@ -9437,6 +9439,92 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     });
   });
 
+  // Persistent non-secret Google Workspace binding tied to the school's email address.
+  // NOTE: Raw OAuth access tokens are NEVER stored on the server or in browser storage.
+  app.get("/api/workspace/school-binding", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || req.user?.school_id;
+      if (!schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      const row = db.prepare(
+        "SELECT id, nom, email, ai_email, google_workspace_email, google_workspace_connected_at FROM school_info WHERE id = ?"
+      ).get(schoolId) as any;
+      if (!row) {
+        return res.status(404).json({ error: "Établissement introuvable" });
+      }
+      const schoolEmail = String(row.email || "").trim();
+      const aiEmail = String(row.ai_email || "").trim();
+      const boundWorkspaceEmail = String(row.google_workspace_email || "").trim();
+      const defaultLoginEmail = schoolEmail || aiEmail || boundWorkspaceEmail || "";
+      const emailMismatch = Boolean(
+        boundWorkspaceEmail && schoolEmail && boundWorkspaceEmail.toLowerCase() !== schoolEmail.toLowerCase()
+      );
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        schoolId: row.id,
+        schoolName: row.nom || "",
+        schoolEmail,
+        aiEmail,
+        boundWorkspaceEmail: emailMismatch ? "" : boundWorkspaceEmail,
+        connectedAt: emailMismatch ? null : (row.google_workspace_connected_at || null),
+        defaultLoginEmail,
+        isBound: Boolean(!emailMismatch && boundWorkspaceEmail),
+        emailChanged: emailMismatch,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur lecture liaison Google Workspace" });
+    }
+  });
+
+  app.post("/api/workspace/school-binding", authenticateToken, async (req: any, res) => {
+    try {
+      const schoolId = req.schoolId || req.user?.school_id;
+      if (!schoolId) {
+        return res.status(400).json({ error: "ID de l'école manquant dans la session" });
+      }
+      const action = String(req.body?.action || "bind").toLowerCase();
+      if (action === "disconnect" || action === "clear") {
+        db.prepare(
+          "UPDATE school_info SET google_workspace_email = NULL, google_workspace_connected_at = NULL WHERE id = ?"
+        ).run(schoolId);
+        logActivity(req.userId, "UNBIND_GOOGLE_WORKSPACE", "SCHOOL_INFO", schoolId, {}, schoolId);
+        await persistAccountChangeImmediately(req, "workspace_unbind");
+        return res.json({ success: true, isBound: false, boundWorkspaceEmail: "", connectedAt: null });
+      }
+
+      const rawEmail = String(req.body?.email || "").trim().toLowerCase();
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        return res.status(400).json({ error: "Adresse email Google invalide." });
+      }
+
+      const row = db.prepare("SELECT email FROM school_info WHERE id = ?").get(schoolId) as any;
+      if (!row) {
+        return res.status(404).json({ error: "Établissement introuvable" });
+      }
+      const schoolEmail = String(row.email || "").trim();
+      const connectedAt = new Date().toISOString();
+
+      db.prepare(
+        "UPDATE school_info SET google_workspace_email = ?, google_workspace_connected_at = ? WHERE id = ?"
+      ).run(rawEmail, connectedAt, schoolId);
+
+      logActivity(req.userId, "BIND_GOOGLE_WORKSPACE", "SCHOOL_INFO", schoolId, { email: rawEmail }, schoolId);
+      await persistAccountChangeImmediately(req, "workspace_bind");
+
+      res.json({
+        success: true,
+        isBound: true,
+        schoolEmail,
+        boundWorkspaceEmail: rawEmail,
+        connectedAt,
+        matchesSchoolEmail: !schoolEmail || schoolEmail.toLowerCase() === rawEmail,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Erreur sauvegarde liaison Google Workspace" });
+    }
+  });
+
   app.get("/api/app-version", (req, res) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
@@ -12281,18 +12369,27 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(400).json({ success: false, error: "ID de l'école manquant dans la session" });
       }
 
+      const previousSchool = db.prepare("SELECT email FROM school_info WHERE id = ?").get(req.schoolId) as any;
+      const prevEmailNorm = String(previousSchool?.email || "").trim().toLowerCase();
+      const nextEmailNorm = String(email || "").trim().toLowerCase();
+      const schoolEmailChanged = prevEmailNorm !== nextEmailNorm;
+
       const result = db.prepare(`
         UPDATE school_info 
         SET nom = ?, slogan = ?, adresse = ?, telephone = ?, email = ?, site_web = ?, 
             numero_enregistrement = ?, pays = ?, devise = ?, logo = ?, langue = ?, 
             couleur_primaire = ?, police = ?, taille_police = ?, periode_active = ?,
-            latitude = ?, longitude = ?, geofence_radius = ?
+            latitude = ?, longitude = ?, geofence_radius = ?,
+            google_workspace_email = CASE WHEN ? = 1 THEN NULL ELSE google_workspace_email END,
+            google_workspace_connected_at = CASE WHEN ? = 1 THEN NULL ELSE google_workspace_connected_at END
         WHERE id = ?
       `).run(
         nom, slogan, adresse, telephone, email, site_web, 
         numero_enregistrement, pays, devise, logo, langue, 
         couleur_primaire, police, taille_police, periode_active || 1, 
         latitude, longitude, geofence_radius,
+        schoolEmailChanged ? 1 : 0,
+        schoolEmailChanged ? 1 : 0,
         req.schoolId
       );
       
@@ -12300,9 +12397,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return res.status(404).json({ success: false, error: "École non trouvée" });
       }
 
-      logActivity(req.userId, 'UPDATE', 'SCHOOL_INFO', req.schoolId, { nom }, req.schoolId);
+      logActivity(req.userId, 'UPDATE', 'SCHOOL_INFO', req.schoolId, { nom, workspaceResetOnEmailChange: schoolEmailChanged }, req.schoolId);
       await persistAccountChangeImmediately(req, 'school_info_update');
-      res.json({ success: true });
+      res.json({ success: true, workspaceReset: schoolEmailChanged });
     } catch (error: any) {
       console.error("Error updating school info:", error);
       res.status(500).json({ success: false, error: error.message });
@@ -37516,6 +37613,9 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       const primActif = espace_primaire_actif !== undefined ? (espace_primaire_actif === 0 || espace_primaire_actif === false ? 0 : 1) : undefined;
       const secActif = espace_secondaire_actif !== undefined ? (espace_secondaire_actif === 0 || espace_secondaire_actif === false ? 0 : 1) : undefined;
 
+      const prevSchool = db.prepare("SELECT email FROM school_info WHERE id = ?").get(schoolId) as any;
+      const emailChanged = String(prevSchool?.email || "").trim().toLowerCase() !== String(email || "").trim().toLowerCase();
+
       db.prepare(`
         UPDATE school_info SET
           nom = ?,
@@ -37533,7 +37633,9 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
           espace_primaire_motif_verrouillage = COALESCE(?, espace_primaire_motif_verrouillage),
           espace_secondaire_motif_verrouillage = COALESCE(?, espace_secondaire_motif_verrouillage),
           features_locked = COALESCE(?, features_locked),
-          features_locked_motif = COALESCE(?, features_locked_motif)
+          features_locked_motif = COALESCE(?, features_locked_motif),
+          google_workspace_email = CASE WHEN ? = 1 THEN NULL ELSE google_workspace_email END,
+          google_workspace_connected_at = CASE WHEN ? = 1 THEN NULL ELSE google_workspace_connected_at END
         WHERE id = ?
       `).run(
         nom.trim(),
@@ -37552,6 +37654,8 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
         espace_secondaire_motif_verrouillage !== undefined ? (espace_secondaire_motif_verrouillage ? String(espace_secondaire_motif_verrouillage).trim() : null) : null,
         features_locked !== undefined ? (features_locked === 1 || features_locked === true ? 1 : 0) : null,
         features_locked_motif !== undefined ? (features_locked_motif ? String(features_locked_motif).trim() : null) : null,
+        emailChanged ? 1 : 0,
+        emailChanged ? 1 : 0,
         schoolId
       );
 
