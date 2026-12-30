@@ -41,6 +41,7 @@ export default function HomeParent() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [selectedChildIndex, setSelectedChildIndex] = useState(0);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
 
@@ -78,19 +79,29 @@ export default function HomeParent() {
 
   const fetchDashboardData = async (isManual = false) => {
     if (isManual) setRefreshing(true);
+    setFetchError(null);
+    let ok = false;
     try {
       const res = await apiFetch('/api/parent/dashboard-data');
-      if (res.ok) {
-        const json = await res.json();
+      const json = await res.json().catch(() => null);
+      if (res.ok && json) {
         setData(json);
+        ok = true;
+      } else {
+        const msg = json?.error || `Impossible de charger le dossier parent (erreur ${res.status}).`;
+        setFetchError(msg);
+        if (isManual) toast.error(msg);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error fetching parent dashboard data:', err);
+      const msg = err?.message || 'Erreur réseau lors du chargement du dossier parent.';
+      setFetchError(msg);
+      if (isManual) toast.error(msg);
     } finally {
       setLoading(false);
       if (isManual) {
         setRefreshing(false);
-        toast.success('Données actualisées avec succès !');
+        if (ok) toast.success('Données actualisées avec succès !');
       }
     }
   };
@@ -534,6 +545,23 @@ export default function HomeParent() {
         <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center max-w-lg mx-auto shadow-xs">
           <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin mx-auto mb-3" />
           <p className="text-sm font-bold text-slate-700">Chargement du dossier de votre enfant...</p>
+        </div>
+      ) : fetchError ? (
+        <div className="bg-white rounded-3xl border border-rose-200 p-8 text-center max-w-lg mx-auto shadow-xs">
+          <AlertTriangle className="w-12 h-12 text-rose-500 mx-auto mb-3" />
+          <h3 className="text-base font-bold text-slate-900">Erreur de chargement</h3>
+          <p className="text-xs text-slate-600 mt-1">{fetchError}</p>
+          <div className="mt-4 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => fetchDashboardData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>Réessayer</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center max-w-lg mx-auto shadow-xs">

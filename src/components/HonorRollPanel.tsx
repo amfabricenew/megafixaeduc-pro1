@@ -41,6 +41,7 @@ import {
   generateHonorRollCertificatesPdf,
   generateHonorRollPreviewBlobUrl,
   generatePalmaresSummaryPdf,
+  generateStudentSubjectPerformancePdf,
 } from '../utils/honorRollPdf';
 
 interface HonorRollPanelProps {
@@ -506,15 +507,20 @@ export default function HonorRollPanel({
       scope === 'classe' ? 'Palmarès par Classe' : scope === 'promotion' ? 'Palmarès par Promotion' : 'Palmarès par Cycle',
       scope
     );
-    generatePalmaresSummaryPdf(
-      sections,
-      {
-        ...baseOpts,
-        reportTitle: `PALMARÈS — ${awardTypeLabel.toUpperCase()}`,
-        awardLabel: awardTypeLabel,
-      },
-      mode
-    );
+    try {
+      generatePalmaresSummaryPdf(
+        sections,
+        {
+          ...baseOpts,
+          reportTitle: `PALMARÈS — ${awardTypeLabel.toUpperCase()}`,
+          awardLabel: awardTypeLabel,
+        },
+        mode
+      );
+      if (mode === 'download') toast.success('Palmarès téléchargé en PDF.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors de la génération du PDF.');
+    }
   };
 
   const handleExportAllCertificates = (mode: 'download' | 'print') => {
@@ -528,14 +534,19 @@ export default function HonorRollPanel({
       toast.error('Aucun élève honoré à générer.');
       return;
     }
-    generateHonorRollCertificatesPdf(
-      allEntries,
-      buildBaseCertOptions(
-        activeGroups.length === 1 ? activeGroups[0].scopeTitle : `Palmarès ${cycle === 'all' ? 'Établissement' : cycle}`,
-        scope
-      ),
-      mode
-    );
+    try {
+      generateHonorRollCertificatesPdf(
+        allEntries,
+        buildBaseCertOptions(
+          activeGroups.length === 1 ? activeGroups[0].scopeTitle : `Palmarès ${cycle === 'all' ? 'Établissement' : cycle}`,
+          scope
+        ),
+        mode
+      );
+      if (mode === 'download') toast.success('Diplômes téléchargés en PDF.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors de la génération des diplômes.');
+    }
   };
 
   const handleExportSubjectsSummary = (mode: 'download' | 'print') => {
@@ -553,16 +564,61 @@ export default function HonorRollPanel({
       toast.error('Aucune performance par matière disponible.');
       return;
     }
-    generatePalmaresSummaryPdf(
-      sections,
-      {
-        ...buildBaseCertOptions('Meilleurs élèves par Matière', 'matiere'),
-        reportTitle: `PALMARÈS DES MEILLEURS ÉLÈVES PAR MATIÈRE (TOP ${topN})`,
-        awardLabel: 'Excellence Matière',
-        filename: `palmares_matieres_top${topN}_${(data?.selectedAnneeLibelle || 'annee').replace(/[^0-9-]/g, '')}.pdf`,
-      },
-      mode
-    );
+    try {
+      generatePalmaresSummaryPdf(
+        sections,
+        {
+          ...buildBaseCertOptions('Meilleurs élèves par Matière', 'matiere'),
+          reportTitle: `PALMARÈS DES MEILLEURS ÉLÈVES PAR MATIÈRE (TOP ${topN})`,
+          awardLabel: 'Excellence Matière',
+          filename: `palmares_matieres_top${topN}_${(data?.selectedAnneeLibelle || 'annee').replace(/[^0-9-]/g, '')}.pdf`,
+        },
+        mode
+      );
+      if (mode === 'download') toast.success('Palmarès par matière téléchargé en PDF.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors de la génération du PDF par matière.');
+    }
+  };
+
+  const handleExportStudentSubjectPerfs = (mode: 'download' | 'print') => {
+    if (filteredStudentPerfs.length === 0) {
+      toast.error('Aucune performance élève disponible.');
+      return;
+    }
+    try {
+      const mapped = filteredStudentPerfs.map((st: any) => ({
+        eleve_id: st.id,
+        nom: st.nom,
+        prenom: st.prenom,
+        matricule: st.matricule,
+        classe_nom: st.classe_nom,
+        sexe: st.sexe,
+        moyenneGenerale: st.moyenneGlobale ?? null,
+        rangClasse: st.rangGlobal ?? null,
+        subjects: (st.subjects || []).map((su: any) => ({
+          matiere_id: su.matiere_id,
+          matiere_nom: su.matiere_nom,
+          moy: Number(su.moy || 0),
+          rangMatiere: su.rangMatiere ?? null,
+        })),
+      }));
+      generateStudentSubjectPerformancePdf(
+        mapped,
+        {
+          ...buildBaseCertOptions(
+            selectedClasseId && activeGroups.length === 1 ? activeGroups[0].scopeTitle : `Cycle ${cycle === 'all' ? 'Établissement' : cycle}`,
+            scope
+          ),
+          reportTitle: 'PERFORMANCES PAR MATIÈRE — PAR ÉLÈVE',
+          filename: `performances_matieres_eleves_${(data?.selectedAnneeLibelle || 'annee').replace(/[^0-9-]/g, '')}.pdf`,
+        },
+        mode
+      );
+      if (mode === 'download') toast.success('Performances par matière téléchargées en PDF.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors du téléchargement du PDF.');
+    }
   };
 
   const rankBadgeStyle = (rank: number) => {
@@ -936,6 +992,26 @@ export default function HonorRollPanel({
                   <button
                     type="button"
                     onClick={() => handleExportSubjectsSummary('print')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors"
+                  >
+                    <Printer size={14} />
+                    <span>Imprimer</span>
+                  </button>
+                </>
+              )}
+              {innerTab === 'eleves' && filteredStudentPerfs.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleExportStudentSubjectPerfs('download')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-bold transition-colors"
+                  >
+                    <Download size={14} />
+                    <span>Performances PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportStudentSubjectPerfs('print')}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors"
                   >
                     <Printer size={14} />

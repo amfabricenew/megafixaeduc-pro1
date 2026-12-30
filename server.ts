@@ -19902,7 +19902,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation FROM school_info WHERE id = ?"
       ).get(schoolId) as any;
       const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
-      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      const isParent = String(freshUser?.role || req.user?.role || '').toLowerCase() === 'parent';
 
       const enrichedChildren = children.map(child => {
         const studentId = child.id;
@@ -19936,16 +19936,32 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const moyT3 = metrics.t3HasData && (metrics.isPrimary || isTrimVisible(3)) ? parseFloat(metrics.t3.toFixed(2)) : null;
         const moyenneActuelle = moyT3 ?? moyT2 ?? moyT1 ?? null;
 
-        const absences = db.prepare(`
-          SELECT * FROM absences
-          WHERE eleve_id = ? ${yearId ? 'AND annee_id = ?' : ''}
-          ORDER BY date_absence DESC
-          LIMIT 5
-        `).all(...(yearId ? [studentId, yearId] : [studentId])) as any[];
-        const totalAbsencesRow = db.prepare(`
-          SELECT COUNT(*) as cnt FROM absences
-          WHERE eleve_id = ? ${yearId ? 'AND annee_id = ?' : ''}
-        `).get(...(yearId ? [studentId, yearId] : [studentId])) as any;
+        let absences: any[] = [];
+        let totalAbsences = 0;
+        let totalRetards = 0;
+        try {
+          absences = db.prepare(`
+            SELECT id, eleve_id, classe_id, date_suivi, date_suivi as date_absence, statut, justifie, motif, remarque
+            FROM suivi_eleves
+            WHERE eleve_id = ? AND school_id = ? AND statut IN ('absent', 'retard')
+              ${effectiveChildYearId ? 'AND (annee_id = ? OR annee_id IS NULL)' : ''}
+            ORDER BY date_suivi DESC
+            LIMIT 5
+          `).all(...(effectiveChildYearId ? [studentId, schoolId, effectiveChildYearId] : [studentId, schoolId])) as any[];
+
+          const statsRow = db.prepare(`
+            SELECT
+              SUM(CASE WHEN statut = 'absent' THEN 1 ELSE 0 END) as abs_cnt,
+              SUM(CASE WHEN statut = 'retard' THEN 1 ELSE 0 END) as ret_cnt
+            FROM suivi_eleves
+            WHERE eleve_id = ? AND school_id = ?
+              ${effectiveChildYearId ? 'AND (annee_id = ? OR annee_id IS NULL)' : ''}
+          `).get(...(effectiveChildYearId ? [studentId, schoolId, effectiveChildYearId] : [studentId, schoolId])) as any;
+          totalAbsences = Number(statsRow?.abs_cnt || 0);
+          totalRetards = Number(statsRow?.ret_cnt || 0);
+        } catch (attErr) {
+          console.warn("Parent suivi_eleves read warning:", attErr);
+        }
 
         return {
           ...child,
@@ -19968,7 +19984,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           allNotes: notes,
           payments: paySummary.payments,
           absences,
-          totalAbsences: Number(totalAbsencesRow?.cnt || absences.length)
+          totalAbsences,
+          totalRetards
         };
       });
 

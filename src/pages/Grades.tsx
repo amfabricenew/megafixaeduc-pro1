@@ -21,6 +21,7 @@ import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQ
 import { findCatalogMatch, getCanonicalSubjectBase } from '../utils/subjectCatalog';
 import { useEducationSystem } from '../hooks/useEducationSystem';
 import { getPeriodLabel } from '../utils/educationSystems';
+import { downloadJsPdfDocument } from '../utils/honorRollPdf';
 
 interface GradesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -3197,140 +3198,313 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   };
 
   const generateStatsPDF = () => {
-    if (!classeDetails || !selectedClasse) return;
-    
-    const doc = new jsPDF();
-    const className = classes.find((c: any) => (c as any).id === parseInt(selectedClasse))?.nom || '';
-    const trimestre = selectedTrimestre;
-    
-    // Header
-    doc.setFontSize(18);
-    doc.setTextColor(getPrimaryColor());
-    doc.text(`Statistiques de Performance - ${className}`, 105, 20, { align: 'center' });
-    
-    doc.setFontSize(12);
-    doc.setTextColor(100);
-    doc.text(`Trimestre ${trimestre} | Année Scolaire: ${schoolInfo?.annee_active || '2025-2026'}`, 105, 30, { align: 'center' });
-    
-    // Calculate Stats
-    const elevesListStats = Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : [];
-    const allGrades = elevesListStats.map((e: any) => ({
-      ...e,
-      ...calculateStudentGrades(e.id, classeDetails?.notes || [], classeDetails?.matieres || [], selectedTrimestre || 1)
-    }));
+    if (!classeDetails || !selectedClasse) {
+      toast.error("Veuillez d'abord sélectionner une classe.");
+      return;
+    }
 
-    const isT3 = selectedTrimestre === 3;
+    try {
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const pageW = 210;
+      const cx = pageW / 2;
+      const primaryRgb = hexToRgb(getPrimaryColor());
+      const className = classes.find((c: any) => Number(c.id) === Number(selectedClasse))?.nom || classeDetails?.nom || 'Classe';
+      const trimestre = selectedTrimestre || 1;
+      const scale = Number(schoolInfo?.echelle_notation || schoolInfo?.bareme_notation || 20);
+      const passThreshold = Number(schoolInfo?.seuil_reussite || scale / 2);
 
-    const validMoys = allGrades.map(s => s.globalMoy).filter(m => m > 0);
-    const passCount = allGrades.filter(s => s.globalMoy >= 10).length;
-    const passRate = allGrades.length > 0 ? (passCount / allGrades.length) * 100 : 0;
-    const avgMoy = validMoys.length > 0 ? validMoys.reduce((a, b) => a + b, 0) / validMoys.length : 0;
+      // Header
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      if (schoolInfo?.nom) {
+        doc.text(String(schoolInfo.nom).toUpperCase(), cx, 13, { align: 'center', maxWidth: 180 });
+      }
 
-    // Summary Table
-    autoTable(doc, {
-      startY: 40,
-      head: [['Indicateur', `Valeur (T${trimestre})`, ...(isT3 ? ['Valeur (Annuelle)'] : [])]],
-      body: [
-        ['Nombre d\'élèves', allGrades.length.toString(), ...(isT3 ? [allGrades.length.toString()] : [])],
-        ['Taux de réussite', `${passRate.toFixed(2)}%`, ...(isT3 ? [`${(allGrades.filter(s => s.annualMoy >= 10).length / allGrades.length * 100).toFixed(2)}%`] : [])],
-        ['Moyenne générale de classe', avgMoy.toFixed(2), ...(isT3 ? [(allGrades.map(s => s.annualMoy).reduce((a, b) => a + b, 0) / allGrades.length).toFixed(2)] : [])],
-        ['Plus forte moyenne', validMoys.length > 0 ? Math.max(...validMoys).toFixed(2) : '-', ...(isT3 ? [Math.max(...allGrades.map(s => s.annualMoy)).toFixed(2)] : [])],
-        ['Plus faible moyenne', validMoys.length > 0 ? Math.min(...validMoys).toFixed(2) : '-', ...(isT3 ? [Math.min(...allGrades.map(s => s.annualMoy)).toFixed(2)] : [])],
-      ],
-      theme: 'striped',
-      headStyles: { fillColor: hexToRgb(getPrimaryColor()) }
-    });
+      doc.setFontSize(16);
+      doc.setTextColor(primaryRgb[0], primaryRgb[1], primaryRgb[2]);
+      doc.text(`Statistiques de Performance - ${className}`, cx, 21, { align: 'center', maxWidth: 185 });
 
-    // Gender Stats Table
-    const maleStudents = allGrades.filter(s => s.sexe === 'M');
-    const femaleStudents = allGrades.filter(s => s.sexe === 'F');
-    const malePassCount = maleStudents.filter(s => s.globalMoy >= 10).length;
-    const femalePassCount = femaleStudents.filter(s => s.globalMoy >= 10).length;
-    
-    const maleAnnualPassCount = maleStudents.filter(s => s.annualMoy >= 10).length;
-    const femaleAnnualPassCount = femaleStudents.filter(s => s.annualMoy >= 10).length;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(
+        `Trimestre ${trimestre}  |  Année Scolaire : ${schoolInfo?.annee_active || ''}  |  Barème : /${scale} (Seuil : ${passThreshold})`,
+        cx,
+        28,
+        { align: 'center', maxWidth: 185 }
+      );
 
-    autoTable(doc, {
-      startY: (doc as any).lastAutoTable.finalY + 15,
-      head: [['Sexe', 'Effectif', `Admis (T${trimestre})`, `Taux (T${trimestre})`, ...(isT3 ? ['Admis (Annuel)', 'Taux (Annuel)'] : [])]],
-      body: [
-        [
-          'Garçons', 
-          maleStudents.length.toString(), 
-          malePassCount.toString(), 
-          `${maleStudents.length > 0 ? ((malePassCount / maleStudents.length) * 100).toFixed(2) : 0}%`,
-          ...(isT3 ? [maleAnnualPassCount.toString(), `${maleStudents.length > 0 ? ((maleAnnualPassCount / maleStudents.length) * 100).toFixed(2) : 0}%`] : [])
+      doc.setDrawColor(primaryRgb[0], primaryRgb[1], primaryRgb[2]);
+      doc.setLineWidth(0.6);
+      doc.line(14, 32, pageW - 14, 32);
+
+      // Calculate Stats safely
+      const elevesListStats = Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : [];
+      const allGrades = elevesListStats.map((e: any) => ({
+        ...e,
+        ...calculateStudentGrades(e.id, classeDetails?.notes || [], classeDetails?.matieres || [], trimestre)
+      }));
+
+      const isT3 = Number(trimestre) === 3;
+      const totalEleves = allGrades.length;
+      const validMoys = allGrades.map(s => Number(s.globalMoy)).filter(m => Number.isFinite(m) && m > 0);
+      const validAnnualMoys = allGrades.map(s => Number(s.annualMoy)).filter(m => Number.isFinite(m) && m > 0);
+      const passCount = allGrades.filter(s => Number(s.globalMoy) >= passThreshold).length;
+      const passRate = totalEleves > 0 ? (passCount / totalEleves) * 100 : 0;
+      const avgMoy = validMoys.length > 0 ? validMoys.reduce((a, b) => a + b, 0) / validMoys.length : 0;
+      const annualPassCount = allGrades.filter(s => Number(s.annualMoy) >= passThreshold).length;
+      const annualPassRate = totalEleves > 0 ? (annualPassCount / totalEleves) * 100 : 0;
+      const annualAvg = validAnnualMoys.length > 0 ? validAnnualMoys.reduce((a, b) => a + b, 0) / validAnnualMoys.length : 0;
+
+      // Summary Table
+      autoTable(doc, {
+        startY: 37,
+        head: [['Indicateur', `Valeur (T${trimestre})`, ...(isT3 ? ['Valeur (Annuelle)'] : [])]],
+        body: [
+          ['Effectif de la classe', String(totalEleves), ...(isT3 ? [String(totalEleves)] : [])],
+          ['Élèves évalués', String(validMoys.length), ...(isT3 ? [String(validAnnualMoys.length)] : [])],
+          ['Taux de réussite', `${passRate.toFixed(2)}% (${passCount}/${totalEleves})`, ...(isT3 ? [`${annualPassRate.toFixed(2)}% (${annualPassCount}/${totalEleves})`] : [])],
+          ['Moyenne générale de classe', `${avgMoy.toFixed(2)}/${scale}`, ...(isT3 ? [`${annualAvg.toFixed(2)}/${scale}`] : [])],
+          ['Plus forte moyenne', validMoys.length > 0 ? `${Math.max(...validMoys).toFixed(2)}/${scale}` : '-', ...(isT3 ? [validAnnualMoys.length > 0 ? `${Math.max(...validAnnualMoys).toFixed(2)}/${scale}` : '-'] : [])],
+          ['Plus faible moyenne', validMoys.length > 0 ? `${Math.min(...validMoys).toFixed(2)}/${scale}` : '-', ...(isT3 ? [validAnnualMoys.length > 0 ? `${Math.min(...validAnnualMoys).toFixed(2)}/${scale}` : '-'] : [])],
         ],
-        [
-          'Filles', 
-          femaleStudents.length.toString(), 
-          femalePassCount.toString(), 
-          `${femaleStudents.length > 0 ? ((femalePassCount / femaleStudents.length) * 100).toFixed(2) : 0}%`,
-          ...(isT3 ? [femaleAnnualPassCount.toString(), `${femaleStudents.length > 0 ? ((femaleAnnualPassCount / femaleStudents.length) * 100).toFixed(2) : 0}%`] : [])
+        theme: 'striped',
+        styles: { textColor: [0, 0, 0], fontSize: 9, cellPadding: 2.5 },
+        headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold' },
+      });
+
+      // Gender Stats Table
+      const maleStudents = allGrades.filter(s => String(s.sexe || '').toUpperCase().startsWith('M') || String(s.sexe || '').toUpperCase().startsWith('G'));
+      const femaleStudents = allGrades.filter(s => String(s.sexe || '').toUpperCase().startsWith('F'));
+      const malePassCount = maleStudents.filter(s => Number(s.globalMoy) >= passThreshold).length;
+      const femalePassCount = femaleStudents.filter(s => Number(s.globalMoy) >= passThreshold).length;
+      const maleAnnualPassCount = maleStudents.filter(s => Number(s.annualMoy) >= passThreshold).length;
+      const femaleAnnualPassCount = femaleStudents.filter(s => Number(s.annualMoy) >= passThreshold).length;
+
+      let nextY = ((doc as any).lastAutoTable?.finalY || 90) + 10;
+      if (nextY > 245) { doc.addPage(); nextY = 18; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Réussite par Sexe', 14, nextY);
+
+      autoTable(doc, {
+        startY: nextY + 3,
+        head: [['Sexe', 'Effectif', `Admis (T${trimestre})`, `Taux (T${trimestre})`, ...(isT3 ? ['Admis (Annuel)', 'Taux (Annuel)'] : [])]],
+        body: [
+          [
+            'Garçons',
+            String(maleStudents.length),
+            String(malePassCount),
+            `${maleStudents.length > 0 ? ((malePassCount / maleStudents.length) * 100).toFixed(2) : '0.00'}%`,
+            ...(isT3 ? [String(maleAnnualPassCount), `${maleStudents.length > 0 ? ((maleAnnualPassCount / maleStudents.length) * 100).toFixed(2) : '0.00'}%`] : [])
+          ],
+          [
+            'Filles',
+            String(femaleStudents.length),
+            String(femalePassCount),
+            `${femaleStudents.length > 0 ? ((femalePassCount / femaleStudents.length) * 100).toFixed(2) : '0.00'}%`,
+            ...(isT3 ? [String(femaleAnnualPassCount), `${femaleStudents.length > 0 ? ((femaleAnnualPassCount / femaleStudents.length) * 100).toFixed(2) : '0.00'}%`] : [])
+          ],
         ],
-      ],
-      theme: 'grid',
-      headStyles: { fillColor: hexToRgb(getPrimaryColor()) }
-    });
+        theme: 'grid',
+        styles: { textColor: [0, 0, 0], fontSize: 9, cellPadding: 2.5 },
+        headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold' },
+      });
 
-    // Distribution Table
-    const distribution = [
-      { range: '0-5', count: allGrades.filter(s => s.globalMoy < 5 && s.globalMoy > 0).length, annualCount: allGrades.filter(s => s.annualMoy < 5 && s.annualMoy > 0).length },
-      { range: '5-10', count: allGrades.filter(s => s.globalMoy >= 5 && s.globalMoy < 10).length, annualCount: allGrades.filter(s => s.annualMoy >= 5 && s.annualMoy < 10).length },
-      { range: '10-12', count: allGrades.filter(s => s.globalMoy >= 10 && s.globalMoy < 12).length, annualCount: allGrades.filter(s => s.annualMoy >= 10 && s.annualMoy < 12).length },
-      { range: '12-14', count: allGrades.filter(s => s.globalMoy >= 12 && s.globalMoy < 14).length, annualCount: allGrades.filter(s => s.annualMoy >= 12 && s.annualMoy < 14).length },
-      { range: '14-16', count: allGrades.filter(s => s.globalMoy >= 14 && s.globalMoy < 16).length, annualCount: allGrades.filter(s => s.annualMoy >= 14 && s.annualMoy < 16).length },
-      { range: '16-20', count: allGrades.filter(s => s.globalMoy >= 16).length, annualCount: allGrades.filter(s => s.annualMoy >= 16).length },
-    ];
+      // Distribution Table
+      const distribution = [
+        { range: '0 - 5', count: allGrades.filter(s => s.globalMoy < 5 && s.globalMoy > 0).length, annualCount: allGrades.filter(s => s.annualMoy < 5 && s.annualMoy > 0).length },
+        { range: '5 - 10', count: allGrades.filter(s => s.globalMoy >= 5 && s.globalMoy < 10).length, annualCount: allGrades.filter(s => s.annualMoy >= 5 && s.annualMoy < 10).length },
+        { range: '10 - 12', count: allGrades.filter(s => s.globalMoy >= 10 && s.globalMoy < 12).length, annualCount: allGrades.filter(s => s.annualMoy >= 10 && s.annualMoy < 12).length },
+        { range: '12 - 14', count: allGrades.filter(s => s.globalMoy >= 12 && s.globalMoy < 14).length, annualCount: allGrades.filter(s => s.annualMoy >= 12 && s.annualMoy < 14).length },
+        { range: '14 - 16', count: allGrades.filter(s => s.globalMoy >= 14 && s.globalMoy < 16).length, annualCount: allGrades.filter(s => s.annualMoy >= 14 && s.annualMoy < 16).length },
+        { range: `16 - ${scale}`, count: allGrades.filter(s => s.globalMoy >= 16).length, annualCount: allGrades.filter(s => s.annualMoy >= 16).length },
+      ];
 
-    autoTable(doc, {
-      startY: (doc as any).lastAutoTable.finalY + 15,
-      head: [['Tranche de Moyenne', `Nombre (T${trimestre})`, ...(isT3 ? ['Nombre (Annuel)'] : [])]],
-      body: distribution.map(d => [d.range, d.count.toString(), ...(isT3 ? [d.annualCount.toString()] : [])]),
-      theme: 'grid',
-      headStyles: { fillColor: hexToRgb(getPrimaryColor()) }
-    });
+      nextY = ((doc as any).lastAutoTable?.finalY || nextY + 25) + 10;
+      if (nextY > 240) { doc.addPage(); nextY = 18; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Distribution des Moyennes', 14, nextY);
 
-    // Subject Performance Table
-    const isStatsPrimary = isPrimary(classeDetails);
-    const statsMatieresSource = isStatsPrimary
-      ? (classeDetails?.matieres || []).filter((m: any) => !isConduiteSubject(m))
-      : (classeDetails?.matieres || []);
-    const sortedMatieres: any[] = [];
-    const parents = statsMatieresSource.filter((m: any) => !m.parent_id);
-    const children = statsMatieresSource.filter((m: any) => m.parent_id);
-    parents.forEach((p: any) => {
-      const subMatieres = children.filter((c: any) => c.parent_id === p.matiere_id);
-      if (subMatieres.length > 0) subMatieres.forEach((s: any) => sortedMatieres.push(s));
-      else sortedMatieres.push(p);
-    });
-    children.forEach((c: any) => {
-      if (!parents.find((p: any) => p.matiere_id === c.parent_id)) sortedMatieres.push(c);
-    });
+      autoTable(doc, {
+        startY: nextY + 3,
+        head: [['Tranche de Moyenne', `Nombre (T${trimestre})`, ...(isT3 ? ['Nombre (Annuel)'] : [])]],
+        body: distribution.map(d => [d.range, String(d.count), ...(isT3 ? [String(d.annualCount)] : [])]),
+        theme: 'grid',
+        styles: { textColor: [0, 0, 0], fontSize: 9, cellPadding: 2.3 },
+        headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold' },
+      });
 
-    const subjectData = sortedMatieres.map(m => {
-      const subjectMoys = allGrades.map(s => {
-        const sm = s.subjectsGrades.find((sm: any) => sm.matiere_id === m.matiere_id);
-        return sm ? sm.moy : null;
-      }).filter(n => n !== null) as number[];
-      
-      const avg = subjectMoys.length > 0 ? subjectMoys.reduce((a, b) => a + b, 0) / subjectMoys.length : 0;
-      const pass = subjectMoys.filter(n => n >= 10).length;
-      const rate = subjectMoys.length > 0 ? (pass / subjectMoys.length) * 100 : 0;
-      
-      return [m.matiere_nom, avg.toFixed(2), `${rate.toFixed(2)}%`];
-    });
+      // Subject Performance Table (Enriched)
+      const isStatsPrimary = isPrimary(classeDetails);
+      const statsMatieresSource = isStatsPrimary
+        ? (classeDetails?.matieres || []).filter((m: any) => !isConduiteSubject(m))
+        : (classeDetails?.matieres || []);
+      const sortedMatieres: any[] = [];
+      const parents = statsMatieresSource.filter((m: any) => !m.parent_id);
+      const children = statsMatieresSource.filter((m: any) => m.parent_id);
+      parents.forEach((p: any) => {
+        const subMatieres = children.filter((c: any) => Number(c.parent_id) === Number(p.matiere_id));
+        if (subMatieres.length > 0) subMatieres.forEach((s: any) => sortedMatieres.push(s));
+        else sortedMatieres.push(p);
+      });
+      children.forEach((c: any) => {
+        if (!parents.find((p: any) => Number(p.matiere_id) === Number(c.parent_id))) sortedMatieres.push(c);
+      });
 
-    doc.text("Performance par Matière", 14, (doc as any).lastAutoTable.finalY + 15);
-    autoTable(doc, {
-      startY: (doc as any).lastAutoTable.finalY + 20,
-      head: [['Matière', 'Moyenne', 'Taux de Réussite']],
-      body: subjectData,
-      theme: 'grid',
-      headStyles: { fillColor: hexToRgb(getPrimaryColor()) }
-    });
+      const subjectDetails = sortedMatieres.map(m => {
+        const entries = allGrades
+          .map(s => {
+            const sm = (s.subjectsGrades || []).find((x: any) => Number(x.matiere_id) === Number(m.matiere_id));
+            return sm && sm.moy !== null && sm.moy !== undefined && Number.isFinite(Number(sm.moy))
+              ? { student: s, moy: Number(sm.moy) }
+              : null;
+          })
+          .filter(Boolean) as Array<{ student: any; moy: number }>;
 
-    doc.save(`Statistiques_${className}_Trimestre_${trimestre}.pdf`);
+        entries.sort((a, b) => b.moy - a.moy);
+        const vals = entries.map(e => e.moy);
+        const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        const pass = vals.filter(n => n >= passThreshold).length;
+        const fail = vals.length - pass;
+        const rate = vals.length > 0 ? (pass / vals.length) * 100 : 0;
+        const maxVal = vals.length > 0 ? Math.max(...vals) : null;
+        const minVal = vals.length > 0 ? Math.min(...vals) : null;
+
+        return {
+          matiere: m,
+          entries,
+          count: vals.length,
+          avg,
+          pass,
+          fail,
+          rate,
+          maxVal,
+          minVal,
+        };
+      });
+
+      nextY = ((doc as any).lastAutoTable?.finalY || nextY + 40) + 10;
+      if (nextY > 235) { doc.addPage(); nextY = 18; }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Performance par Matière', 14, nextY);
+
+      autoTable(doc, {
+        startY: nextY + 3,
+        head: [['Matière', 'Coef', 'Évalués', 'Moyenne', 'Plus forte', 'Plus faible', 'Admis', 'Échecs', 'Taux']],
+        body: subjectDetails.length > 0
+          ? subjectDetails.map(sd => [
+              sd.matiere.matiere_nom || sd.matiere.nom || '—',
+              String(sd.matiere.coefficient || 1),
+              String(sd.count),
+              sd.count > 0 ? sd.avg.toFixed(2) : '-',
+              sd.maxVal !== null ? sd.maxVal.toFixed(2) : '-',
+              sd.minVal !== null ? sd.minVal.toFixed(2) : '-',
+              String(sd.pass),
+              String(sd.fail),
+              sd.count > 0 ? `${sd.rate.toFixed(1)}%` : '-',
+            ])
+          : [['Aucune matière configurée', '-', '-', '-', '-', '-', '-', '-', '-']],
+        theme: 'grid',
+        styles: { textColor: [0, 0, 0], fontSize: 8, cellPadding: 2.2 },
+        headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+        columnStyles: {
+          1: { halign: 'center' },
+          2: { halign: 'center' },
+          3: { halign: 'center', fontStyle: 'bold' },
+          4: { halign: 'center' },
+          5: { halign: 'center' },
+          6: { halign: 'center' },
+          7: { halign: 'center' },
+          8: { halign: 'center', fontStyle: 'bold' },
+        },
+      });
+
+      // Top 3 Students per Subject
+      const subjectTopRows = subjectDetails
+        .filter(sd => sd.entries.length > 0)
+        .map(sd => {
+          const topList = sd.entries.slice(0, 3)
+            .map((e, idx) => `${idx === 0 ? '1er' : `${idx + 1}e`}: ${String(e.student.nom || '').toUpperCase()} ${e.student.prenom || ''} (${e.moy.toFixed(2)}/${scale})`)
+            .join('\n');
+          return [sd.matiere.matiere_nom || sd.matiere.nom || '—', topList];
+        });
+
+      if (subjectTopRows.length > 0) {
+        nextY = ((doc as any).lastAutoTable?.finalY || nextY + 40) + 10;
+        if (nextY > 235) { doc.addPage(); nextY = 18; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(0, 0, 0);
+        doc.text('Meilleurs Élèves par Matière (Top 3)', 14, nextY);
+
+        autoTable(doc, {
+          startY: nextY + 3,
+          head: [['Matière', 'Classement (Top 3)']],
+          body: subjectTopRows,
+          theme: 'grid',
+          styles: { textColor: [0, 0, 0], fontSize: 8, cellPadding: 2.2, valign: 'middle' },
+          headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5 },
+          columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold' }, 1: { cellWidth: 'auto' } },
+        });
+      }
+
+      // Per-student subject performance breakdown
+      const rankedStudents = [...allGrades].sort((a, b) => Number(b.globalMoy || 0) - Number(a.globalMoy || 0));
+      if (rankedStudents.length > 0 && sortedMatieres.length > 0) {
+        const studentPerfRows = rankedStudents.map((st, idx) => {
+          const perSubj = sortedMatieres
+            .map(m => {
+              const sm = (st.subjectsGrades || []).find((x: any) => Number(x.matiere_id) === Number(m.matiere_id));
+              if (!sm || sm.moy === null || sm.moy === undefined || !Number.isFinite(Number(sm.moy))) return null;
+              return `${m.matiere_nom || m.nom}: ${Number(sm.moy).toFixed(2)}`;
+            })
+            .filter(Boolean)
+            .join('  •  ');
+          return [
+            idx === 0 ? '1er' : `${idx + 1}e`,
+            `${String(st.nom || '').toUpperCase()} ${st.prenom || ''}`.trim(),
+            Number(st.globalMoy || 0) > 0 ? `${Number(st.globalMoy).toFixed(2)}/${scale}` : '-',
+            perSubj || 'Aucune note saisie',
+          ];
+        });
+
+        nextY = ((doc as any).lastAutoTable?.finalY || nextY + 40) + 10;
+        if (nextY > 235) { doc.addPage(); nextY = 18; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(0, 0, 0);
+        doc.text('Performance par Matière — Détail par Élève', 14, nextY);
+
+        autoTable(doc, {
+          startY: nextY + 3,
+          head: [['Rang', 'Élève', `Moy. (/${scale})`, 'Moyennes par matière']],
+          body: studentPerfRows,
+          theme: 'grid',
+          styles: { textColor: [0, 0, 0], fontSize: 7.5, cellPadding: 2, valign: 'middle' },
+          headStyles: { fillColor: primaryRgb, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
+          columnStyles: {
+            0: { halign: 'center', fontStyle: 'bold', cellWidth: 13 },
+            1: { cellWidth: 42, fontStyle: 'bold' },
+            2: { halign: 'center', fontStyle: 'bold', cellWidth: 20 },
+            3: { cellWidth: 'auto' },
+          },
+        });
+      }
+
+      const safeClass = String(className).replace(/[^a-zA-Z0-9_-]/g, '_');
+      downloadJsPdfDocument(doc, `Statistiques_${safeClass}_Trimestre_${trimestre}.pdf`);
+      toast.success('Statistiques téléchargées en PDF.');
+    } catch (err: any) {
+      console.error('Error generating statistics PDF:', err);
+      toast.error(err?.message || 'Erreur lors du téléchargement du PDF des statistiques.');
+    }
   };
 
   const populateRapidData = React.useCallback((elevesList: any[], notesList: any[], matId: string | number, trim: number, isPrim: boolean, evalType: string) => {

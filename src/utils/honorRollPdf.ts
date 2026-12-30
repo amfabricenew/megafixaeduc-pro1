@@ -1096,6 +1096,31 @@ const drawSingleCertificatePage = (
   }
 };
 
+export const downloadJsPdfDocument = (doc: jsPDF, filename = 'document.pdf') => {
+  const safeName = String(filename || 'document.pdf')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/\s+/g, '_');
+  const finalName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
+  try {
+    const blob = doc.output('blob');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = finalName;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { document.body.removeChild(a); } catch {}
+      try { URL.revokeObjectURL(url); } catch {}
+    }, 1500);
+  } catch (blobErr) {
+    console.warn('Blob PDF download failed, falling back to doc.save():', blobErr);
+    doc.save(finalName);
+  }
+};
+
 export const printJsPdfDocument = (doc: jsPDF, fallbackFilename = 'document.pdf') => {
   try {
     const blob = doc.output('blob');
@@ -1122,13 +1147,13 @@ export const printJsPdfDocument = (doc: jsPDF, fallbackFilename = 'document.pdf'
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
       } catch {
-        doc.save(fallbackFilename);
+        downloadJsPdfDocument(doc, fallbackFilename);
       } finally {
         cleanup();
       }
     };
   } catch {
-    doc.save(fallbackFilename);
+    downloadJsPdfDocument(doc, fallbackFilename);
   }
 };
 
@@ -1167,7 +1192,7 @@ export const generateHonorRollCertificatesPdf = (
   if (mode === 'print') {
     printJsPdfDocument(doc, filename);
   } else {
-    doc.save(filename);
+    downloadJsPdfDocument(doc, filename);
   }
 };
 
@@ -1343,6 +1368,137 @@ export const generatePalmaresSummaryPdf = (
   if (mode === 'print') {
     printJsPdfDocument(doc, filename);
   } else {
-    doc.save(filename);
+    downloadJsPdfDocument(doc, filename);
+  }
+};
+
+export interface StudentSubjectPerfRow {
+  eleve_id: number;
+  nom: string;
+  prenom: string;
+  matricule?: string;
+  classe_nom?: string;
+  sexe?: string;
+  moyenneGenerale?: number | null;
+  rangClasse?: number | null;
+  subjects: Array<{
+    matiere_id?: number;
+    matiere_nom: string;
+    moy: number;
+    rangMatiere?: number | null;
+  }>;
+}
+
+export const generateStudentSubjectPerformancePdf = (
+  students: StudentSubjectPerfRow[],
+  options: HonorCertificateOptions & { reportTitle?: string; filename?: string },
+  mode: 'download' | 'print' = 'download'
+) => {
+  if (!students || students.length === 0) return;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageW = 210;
+  const cx = pageW / 2;
+  const scale = options.gradingScale || 20;
+
+  // School header
+  if (options.logoDataUrl) {
+    tryAddImage(doc, options.logoDataUrl, 14, 10, 18, 18);
+  }
+  const flagEnabled = options.showFlag !== false;
+  const resolvedFlagCode = options.flagCode && options.flagCode !== 'auto'
+    ? options.flagCode
+    : detectCountryFlagCode(options.countryName, options.republique);
+  if (flagEnabled && (options.flagImageDataUrl || resolvedFlagCode)) {
+    drawCountryFlag(doc, pageW - 31, 13, 17, 11.3, resolvedFlagCode, options.flagImageDataUrl, true);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), cx, 16, { align: 'center', maxWidth: 140 });
+
+  const contact = [options.schoolAddress, options.schoolPhone ? `Tél : ${options.schoolPhone}` : '', options.schoolEmail].filter(Boolean).join(' • ');
+  if (contact) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(contact, cx, 21.5, { align: 'center', maxWidth: 145 });
+  }
+
+  doc.setDrawColor(20, 42, 96);
+  doc.setLineWidth(0.7);
+  doc.line(14, 29, pageW - 14, 29);
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(0, 0, 0);
+  doc.text((options.reportTitle || 'PERFORMANCE PAR MATIÈRE — PAR ÉLÈVE').toUpperCase(), cx, 36.5, { align: 'center', maxWidth: 185 });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(
+    `${options.scopeTitle}  •  ${options.periodeLabel}  •  Année scolaire ${options.anneeScolaire}  •  ${students.length} élève(s)`,
+    cx,
+    42.5,
+    { align: 'center', maxWidth: 185 }
+  );
+
+  const bodyRows = students.map((st, idx) => {
+    const subjSummary = (st.subjects || [])
+      .map(su => {
+        const score = formatScore(su.moy, scale);
+        const rLabel = su.rangMatiere ? ` (${su.rangMatiere === 1 ? '1er' : `${su.rangMatiere}e`})` : '';
+        return `${su.matiere_nom}: ${score}${rLabel}`;
+      })
+      .join('  •  ');
+    const moyStr = st.moyenneGenerale !== null && st.moyenneGenerale !== undefined
+      ? formatScore(Number(st.moyenneGenerale), scale)
+      : '—';
+    const rankStr = st.rangClasse ? formatRank(st.rangClasse, st.sexe) : String(idx + 1);
+    return [
+      rankStr,
+      `${(st.nom || '').toUpperCase()} ${st.prenom || ''}`.trim() + (st.matricule ? `\n(${st.matricule})` : ''),
+      st.classe_nom || '—',
+      moyStr,
+      subjSummary || 'Aucune note',
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 48,
+    head: [['Rang', 'Élève', 'Classe', `Moy. (/${scale})`, 'Détail des performances par matière']],
+    body: bodyRows,
+    theme: 'grid',
+    margin: { left: 12, right: 12 },
+    styles: {
+      fontSize: 7.5,
+      textColor: [0, 0, 0],
+      lineColor: [110, 110, 110],
+      lineWidth: 0.2,
+      cellPadding: 2.1,
+      valign: 'middle',
+    },
+    headStyles: {
+      fillColor: [20, 42, 96],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+    },
+    columnStyles: {
+      0: { halign: 'center', fontStyle: 'bold', cellWidth: 12 },
+      1: { cellWidth: 38, fontStyle: 'bold' },
+      2: { halign: 'center', cellWidth: 18 },
+      3: { halign: 'center', fontStyle: 'bold', cellWidth: 19 },
+      4: { cellWidth: 'auto' },
+    },
+  });
+
+  const filename = options.filename || `performances_matieres_eleves_${options.anneeScolaire.replace(/[^0-9-]/g, '') || 'annee'}.pdf`;
+  if (mode === 'print') {
+    printJsPdfDocument(doc, filename);
+  } else {
+    downloadJsPdfDocument(doc, filename);
   }
 };
