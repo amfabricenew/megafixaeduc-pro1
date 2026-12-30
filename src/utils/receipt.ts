@@ -4,6 +4,7 @@ import { generateQRCodeDataUrl } from './qrAuth';
 
 export interface ReceiptPDFOptions {
   stampImage?: string | null;
+  downloadCount?: number;
 }
 
 export const generateReceiptPDF = async (
@@ -48,13 +49,13 @@ export const generateReceiptPDF = async (
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
-    doc.setTextColor(15, 23, 42); // Slate-900
+    doc.setTextColor(0, 0, 0);
     const schoolName = (s?.nom || s?.nom_ecole || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase();
     doc.text(schoolName, textStartX, headerY + 4);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.5);
-    doc.setTextColor(71, 85, 105); // Slate-600
+    doc.setTextColor(0, 0, 0);
     if (s?.slogan) {
       doc.setFont('helvetica', 'italic');
       doc.text(s.slogan, textStartX, headerY + 7.5);
@@ -67,87 +68,97 @@ export const generateReceiptPDF = async (
     }
 
     // Ligne de séparation
-    doc.setDrawColor(226, 232, 240); // Slate-200
-    doc.setLineWidth(0.4);
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
     doc.line(11, 28, pageWidth - 11, 28);
 
-    // 3. Titre du Reçu & Métadonnées
-    doc.setFillColor(248, 250, 252); // Slate-50
-    doc.roundedRect(11, 31, pageWidth - 22, 13, 1.5, 1.5, 'F');
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(11, 31, pageWidth - 22, 13, 1.5, 1.5, 'S');
+    // 3. Titre du Reçu & Métadonnées (inclut le nombre de téléchargements)
+    const rawDlCount = Number(options?.downloadCount ?? p.receipt_download_count ?? p.nombre_telechargements ?? 0);
+    const downloadCount = Number.isFinite(rawDlCount) && rawDlCount > 0 ? Math.floor(rawDlCount) : 1;
+    const downloadMention = downloadCount === 1 ? 'Original' : 'Duplicata';
+
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(11, 31, pageWidth - 22, 16, 1.5, 1.5, 'F');
+    doc.setDrawColor(0, 0, 0);
+    doc.roundedRect(11, 31, pageWidth - 22, 16, 1.5, 1.5, 'S');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.setTextColor(16, 185, 129); // Emerald-600
-    doc.text('REÇU OFFICIEL DE PAIEMENT', 15, 39);
+    doc.setTextColor(6, 95, 70);
+    doc.text('REÇU OFFICIEL DE PAIEMENT', 15, 38);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Téléchargement n° ${downloadCount} (${downloadMention})`, 15, 43.2);
 
     const receiptNum = p.id ? `REÇU-N°${String(p.id).padStart(5, '0')}` : `REF-${Date.now().toString().slice(-6)}`;
     const dateFormatted = p.date_paiement || new Date().toISOString().split('T')[0];
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.setTextColor(30, 41, 59);
+    doc.setTextColor(0, 0, 0);
     doc.text(receiptNum, pageWidth - 15, 36.5, { align: 'right' });
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.5);
-    doc.setTextColor(100, 116, 139);
+    doc.setTextColor(0, 0, 0);
     doc.text(`Date : ${dateFormatted}`, pageWidth - 15, 41, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.text(`Édition : ${downloadCount}×`, pageWidth - 15, 44.6, { align: 'right' });
 
     // 4. Informations de l'Élève
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('BÉNÉFICIAIRE / ÉLÈVE', 11, 48);
+    doc.setTextColor(0, 0, 0);
+    doc.text('BÉNÉFICIAIRE / ÉLÈVE', 11, 51);
 
     doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(11, 50, pageWidth - 22, 19, 1.5, 1.5, 'S');
+    doc.setDrawColor(0, 0, 0);
+    doc.roundedRect(11, 53, pageWidth - 22, 19, 1.5, 1.5, 'S');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Nom & Prénoms :', 14, 55);
-    doc.text('Matricule :', 14, 60);
-    doc.text('Classe :', 14, 65);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Nom & Prénoms :', 14, 58);
+    doc.text('Matricule :', 14, 63);
+    doc.text('Classe :', 14, 68);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.setTextColor(15, 23, 42);
+    doc.setTextColor(0, 0, 0);
     const fullName = `${(p.eleve_nom || '').toUpperCase()} ${p.eleve_prenom || ''}`.trim() || 'NON DÉFINI';
-    doc.text(fullName.length > 25 ? fullName.substring(0, 24) + '...' : fullName, 37, 55);
+    doc.text(fullName.length > 25 ? fullName.substring(0, 24) + '...' : fullName, 37, 58);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
-    doc.text(p.eleve_matricule || 'N/A', 37, 60);
+    doc.text(p.eleve_matricule || 'N/A', 37, 63);
     doc.setFont('helvetica', 'bold');
-    doc.text(p.eleve_classe || 'N/A', 37, 65);
+    doc.text(p.eleve_classe || 'N/A', 37, 68);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Mode de règlement :', 78, 55);
-    doc.text('Année Scolaire :', 78, 60);
-    doc.text('Statut :', 78, 65);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Mode de règlement :', 78, 58);
+    doc.text('Année Scolaire :', 78, 63);
+    doc.text('Statut :', 78, 68);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
-    doc.setTextColor(15, 23, 42);
-    doc.text(p.methode || 'Espèces', 104, 55);
-    doc.text(s.annee_active || s.active_year || '2025-2026', 104, 60);
+    doc.setTextColor(0, 0, 0);
+    doc.text(p.methode || 'Espèces', 104, 58);
+    doc.text(s.annee_active || s.active_year || '2025-2026', 104, 63);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(16, 185, 129);
-    doc.text('Encaissé & Validé', 104, 65);
+    doc.setTextColor(6, 95, 70);
+    doc.text('Encaissé & Validé', 104, 68);
 
-    let currentY = 72;
+    let currentY = 75;
     if (p.numero_adherent) {
-      doc.setFillColor(238, 242, 255); // indigo-50
-      doc.roundedRect(11, 71, pageWidth - 22, 6, 1, 1, 'F');
+      doc.setFillColor(238, 242, 255);
+      doc.roundedRect(11, 74, pageWidth - 22, 6, 1, 1, 'F');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
-      doc.setTextColor(79, 70, 229); // indigo-600
-      doc.text(`CODE ADHÉRENT BIBLIOTHÈQUE : ${p.numero_adherent} (Adhésion active - Valable 1 an)`, 14, 75);
-      doc.setTextColor(15, 23, 42);
-      currentY = 79;
+      doc.setTextColor(0, 0, 0);
+      doc.text(`CODE ADHÉRENT BIBLIOTHÈQUE : ${p.numero_adherent} (Adhésion active - Valable 1 an)`, 14, 78);
+      currentY = 82;
     }
 
     // 5. Tableau des détails du paiement (largeur totale adaptée à A5 : 126 mm)
@@ -199,7 +210,7 @@ export const generateReceiptPDF = async (
       styles: {
         fontSize: 7.5,
         cellPadding: 2.5,
-        textColor: [30, 41, 59]
+        textColor: [0, 0, 0]
       }
     });
 
@@ -213,7 +224,7 @@ export const generateReceiptPDF = async (
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.5);
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
 
     const resteScol = p.reste_scolarite !== undefined ? `${formatAmount(Number(p.reste_scolarite))} FCFA` : '0 FCFA';
     const resteInsc = p.reste_inscription !== undefined ? `${formatAmount(Number(p.reste_inscription))} FCFA` : '0 FCFA';
@@ -221,60 +232,60 @@ export const generateReceiptPDF = async (
 
     doc.text('Reste à solder (Scolarité) :', 14, finalY + 8);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(p.reste_scolarite > 0 ? 225 : 16, p.reste_scolarite > 0 ? 29 : 185, p.reste_scolarite > 0 ? 72 : 129);
+    doc.setTextColor(p.reste_scolarite > 0 ? 185 : 6, p.reste_scolarite > 0 ? 28 : 95, p.reste_scolarite > 0 ? 28 : 70);
     doc.text(resteScol, 50, finalY + 8);
 
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Reste à solder (Inscription) :', 14, finalY + 13.5);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(p.reste_inscription > 0 ? 225 : 16, p.reste_inscription > 0 ? 29 : 185, p.reste_inscription > 0 ? 72 : 129);
+    doc.setTextColor(p.reste_inscription > 0 ? 185 : 6, p.reste_inscription > 0 ? 28 : 95, p.reste_inscription > 0 ? 28 : 70);
     doc.text(resteInsc, 50, finalY + 13.5);
 
     const arrieresVal = Number(p.reste_arrieres ?? p.arrieres_anterieurs ?? p.eleve_arrieres ?? 0);
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Arriérés années antérieures :', 14, finalY + 19);
     doc.setFont('helvetica', 'bold');
     if (arrieresVal > 0) {
-      doc.setTextColor(225, 29, 72); // rose-600
+      doc.setTextColor(185, 28, 28);
       doc.text(`${formatAmount(arrieresVal)} FCFA`, 50, finalY + 19);
     } else {
-      doc.setTextColor(16, 185, 129);
+      doc.setTextColor(6, 95, 70);
       doc.text('0 FCFA (AUCUN)', 50, finalY + 19);
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Frais d\'inscription :', 76, finalY + 8);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(p.inscription_payee ? 16 : 217, p.inscription_payee ? 185 : 119, p.inscription_payee ? 129 : 6);
+    doc.setTextColor(p.inscription_payee ? 6 : 180, p.inscription_payee ? 95 : 83, p.inscription_payee ? 70 : 9);
     doc.text(inscStatus, 104, finalY + 8);
 
     // Adhésion Bibliothèque status / dette
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Adhésion Bibliothèque :', 76, finalY + 13.5);
     doc.setFont('helvetica', 'bold');
     const resteBiblio = Number(p.reste_bibliotheque || 0);
     if (p.numero_adherent || p.est_adherent_bibliotheque || resteBiblio > 0 || p.type_paiement === 'Adhésion Bibliothèque') {
       if (resteBiblio > 0) {
-        doc.setTextColor(225, 29, 72); // rose-600
+        doc.setTextColor(185, 28, 28);
         doc.text(`DETTE: ${formatAmount(resteBiblio)} FCFA`, 104, finalY + 13.5);
       } else {
-        doc.setTextColor(16, 185, 129); // emerald-600
+        doc.setTextColor(6, 95, 70);
         doc.text('COTISATION SOLDÉE', 104, finalY + 13.5);
       }
     } else {
-      doc.setTextColor(148, 163, 184); // slate-400
+      doc.setTextColor(0, 0, 0);
       doc.text('Non inscrit', 104, finalY + 13.5);
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Observation :', 76, finalY + 19);
     doc.setFont('helvetica', 'italic');
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     const obsText = p.note ? (p.note.length > 20 ? p.note.substring(0, 19) + '...' : p.note) : 'Règlement validé';
     doc.text(obsText, 104, finalY + 19);
 
@@ -318,24 +329,25 @@ export const generateReceiptPDF = async (
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
-    doc.setTextColor(15, 23, 42);
+    doc.setTextColor(0, 0, 0);
     doc.text('AUTHENTIFICATION', 37, authBoxY + 6.5);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(5.5);
-    doc.setTextColor(100, 116, 139);
+    doc.setTextColor(0, 0, 0);
     doc.text('Scannez pour vérifier', 37, authBoxY + 10.5);
     doc.text('la validité du reçu.', 37, authBoxY + 14);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6);
-    doc.setTextColor(16, 185, 129);
+    doc.setTextColor(6, 95, 70);
     doc.text('Sceau Sécurisé', 37, authBoxY + 21);
 
     // Bloc Signature Caisse à droite
+    doc.setDrawColor(0, 0, 0);
     doc.roundedRect(71, authBoxY, pageWidth - 82, 26, 1.5, 1.5, 'S');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.setTextColor(30, 41, 59);
+    doc.setTextColor(0, 0, 0);
     doc.text('Pour l\'Établissement / La Caisse', pageWidth - 14, authBoxY + 6.5, { align: 'right' });
 
     const stampCandidate = options?.stampImage;
@@ -364,15 +376,21 @@ export const generateReceiptPDF = async (
     if (!stampRendered) {
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(6.5);
-      doc.setTextColor(148, 163, 184);
+      doc.setTextColor(0, 0, 0);
       doc.text('[Cachet & Signature]', pageWidth - 14, authBoxY + 21, { align: 'right' });
     }
 
     // 8. Pied de page
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6);
-    doc.setTextColor(148, 163, 184);
-    doc.text(`Document officiel infalsifiable • Réf : ${receiptNum} • Émis le ${dateFormatted}`, pageWidth / 2, pageHeight - 9, { align: 'center' });
+    const printedAt = new Date().toLocaleDateString('fr-FR');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.8);
+    doc.setTextColor(0, 0, 0);
+    doc.text(
+      `Réf : ${receiptNum} • Émis le ${dateFormatted} • Téléchargement(s) : ${downloadCount} (${printedAt})`,
+      pageWidth / 2,
+      pageHeight - 9,
+      { align: 'center' }
+    );
 
     return doc;
 };

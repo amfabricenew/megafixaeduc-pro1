@@ -5831,6 +5831,8 @@ ensureColumn('paiements', 'note', 'TEXT');
 ensureColumn('paiements', 'tranche_numero', 'INTEGER');
 ensureColumn('paiements', 'annee_concernee_id', 'INTEGER');
 ensureColumn('paiements', 'annee_concernee_libelle', 'TEXT');
+ensureColumn('paiements', 'receipt_download_count', 'INTEGER DEFAULT 0');
+ensureColumn('paiements', 'last_receipt_download_at', 'TEXT');
 ensureColumn('messages_internes', 'audio_url', 'TEXT');
 ensureColumn('emplois_du_temps', 'salle_id', 'INTEGER');
 ensureColumn('ressources_materielles', 'unite_mesure', "TEXT DEFAULT 'unite'");
@@ -10575,8 +10577,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const passingScore = (school && Number.isFinite(Number(school.seuil_reussite)) && Number(school.seuil_reussite) > 0)
         ? Number(school.seuil_reussite)
         : 10;
-      const gradingScale = (school && Number.isFinite(Number(school.echelle_notation)) && Number(school.echelle_notation) > 0)
-        ? Number(school.echelle_notation)
+      const gradingScale = (school && Number.isFinite(Number(school.bareme_notation)) && Number(school.bareme_notation) > 0)
+        ? Number(school.bareme_notation)
         : 20;
 
       const annees = db.prepare(`
@@ -10695,7 +10697,11 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
 
       // Load bulletin headers for default signatory info
       const bulletinHeaders = db.prepare(`
-        SELECT cycle, titre_directeur, nom_directeur, republique, ministere, devise_pays, signature_url
+        SELECT cycle, titre_directeur, nom_directeur,
+               nom_pays as republique,
+               ministere_tutelle as ministere,
+               devise_pays,
+               signature_tampon as signature_url
         FROM bulletin_headers
         WHERE school_id = ?
       `).all(schoolId) as any[];
@@ -19113,167 +19119,816 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-  // Specialized Parent Dashboard Data (Supports single or multiple children)
-  app.get("/api/parent/dashboard-data", authenticateToken, (req: any, res) => {
+  // =========================================================================
+  // Parent Portal Helpers: Linking, Exact Calculations, Dossier & Payments
+  // =========================================================================
+  const normalizePhoneForMatch = (phone: any): string => {
+    const digits = String(phone || '').replace(/\D+/g, '');
+    return digits.length >= 8 ? digits.slice(-8) : digits;
+  };
+
+  const normalizeNameForMatch = (str: any): string => {
+    return String(str || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  };
+
+  const isPlaceholderParentEmail = (email: string): boolean => {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e) return true;
+    return ['parent@ecole.com', 'none@ecole.com', 'test@ecole.com', 'email@ecole.com'].includes(e);
+  };
+
+  const getFreshUserRow = (req: any): any => {
+    const userId = Number(req.userId || req.user?.id || 0);
+    if (!userId) return req.user || {};
+    const existingCols = (db.prepare('PRAGMA table_info(utilisateurs)').all() as any[]).map(r => r.name);
+    const wanted = ['id', 'nom', 'email', 'telephone', 'role', 'school_id', 'eleve_id', 'identifiant'];
+    const parts = wanted.filter(c => existingCols.includes(c));
+    if (!parts.length) return req.user || {};
     try {
-      const isParent = req.user.role === 'parent';
-      const schoolId = req.schoolId || 1;
-      const yearId = getActiveYearId(schoolId);
+      return db.prepare(`SELECT ${parts.join(', ')} FROM utilisateurs WHERE id = ?`).get(userId) as any || req.user || {};
+    } catch {
+      return req.user || {};
+    }
+  };
 
-      let children: any[] = [];
+  const fetchStudentsWithActiveClass = (studentIds: number[], schoolId: number, yearId: number | null) => {
+    const uniqueIds = Array.from(new Set(studentIds.filter(id => Number.isFinite(id) && id > 0)));
+    if (!uniqueIds.length) return [] as any[];
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    return db.prepare(`
+      SELECT e.*,
+        COALESCE(ea.classe_id, e.classe_id) as classe_id,
+        c.nom as classe_nom,
+        c.niveau,
+        c.cycle as classe_cycle,
+        c.frais_scolarite,
+        c.frais_inscription,
+        c.tranche1_montant,
+        c.tranche1_date_limite,
+        c.tranche2_montant,
+        c.tranche2_date_limite,
+        c.tranche3_montant,
+        c.tranche3_date_limite,
+        c.devise as classe_devise,
+        c.enseignant_id as classe_enseignant_id,
+        c.professeur_principal_id as classe_pp_id,
+        ens.nom as titulaire_nom,
+        ens.prenom as titulaire_prenom,
+        pp.nom as pp_nom,
+        pp.prenom as pp_prenom,
+        si.nom as school_name,
+        si.logo as school_logo,
+        si.pays as school_pays,
+        si.adresse as school_adresse,
+        si.telephone as school_telephone,
+        si.email as school_email,
+        si.devise as school_devise,
+        si.cachet as school_cachet,
+        si.cachet_config as school_cachet_config,
+        si.seuil_reussite as school_seuil_reussite,
+        si.bareme_notation as school_bareme_notation
+      FROM eleves e
+      LEFT JOIN eleve_annees ea ON ea.eleve_id = e.id ${yearId ? 'AND ea.annee_id = ?' : 'AND 1=0'}
+      LEFT JOIN classes c ON c.id = COALESCE(ea.classe_id, e.classe_id)
+      LEFT JOIN enseignants ens ON c.enseignant_id = ens.id
+      LEFT JOIN enseignants pp ON c.professeur_principal_id = pp.id
+      LEFT JOIN school_info si ON e.school_id = si.id
+      WHERE e.id IN (${placeholders}) AND e.school_id = ?
+      ORDER BY e.nom, e.prenom
+    `).all(...(yearId ? [yearId] : []), ...uniqueIds, schoolId) as any[];
+  };
 
-      if (isParent) {
-        if (req.user.eleve_id) {
-          children = db.prepare(`
-            SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
-              c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
-            FROM eleves e
-            LEFT JOIN classes c ON e.classe_id = c.id
-            WHERE e.id = ? AND e.school_id = ?
-          `).all(req.user.eleve_id, schoolId);
-        } else if (req.user.email || req.user.telephone) {
-          const pEmail = (req.user.email || '').trim().toLowerCase();
-          const pTel = (req.user.telephone || '').trim();
-          children = db.prepare(`
-            SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
-              c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
-            FROM eleves e
-            LEFT JOIN classes c ON e.classe_id = c.id
-            WHERE e.school_id = ? 
-              AND (
-                (${pEmail ? "LOWER(e.email_parent) = ?" : "1=0"})
-                OR (${pTel ? "e.tel_parent = ?" : "1=0"})
-              )
-            ORDER BY e.nom, e.prenom
-          `).all(...[
-            schoolId,
-            ...(pEmail ? [pEmail] : []),
-            ...(pTel ? [pTel] : [])
-          ]);
+  const resolveParentLinkedStudents = (req: any): { students: any[]; freshUser: any } => {
+    const freshUser = getFreshUserRow(req);
+    const effectiveSchoolId = Number(freshUser?.school_id || req.schoolId || req.user?.school_id || 0);
+    const yearId = getActiveYearId(effectiveSchoolId);
+    const role = String(freshUser?.role || req.user?.role || '').toLowerCase();
+
+    if (role !== 'parent') {
+      const sampleIds = (db.prepare(`
+        SELECT e.id FROM eleves e
+        WHERE e.school_id = ?
+        ORDER BY e.id ASC
+        LIMIT 2
+      `).all(effectiveSchoolId) as any[]).map(r => Number(r.id));
+      return { students: fetchStudentsWithActiveClass(sampleIds, effectiveSchoolId, yearId), freshUser };
+    }
+
+    const matchedIds = new Set<number>();
+    let strongMatchIds: number[] = [];
+
+    // 1. Direct DB-reloaded eleve_id
+    const directEleveId = Number(freshUser?.eleve_id || 0);
+    if (directEleveId > 0) {
+      const row = db.prepare("SELECT id FROM eleves WHERE id = ? AND school_id = ?").get(directEleveId, effectiveSchoolId) as any;
+      if (row?.id) matchedIds.add(Number(row.id));
+    }
+
+    const schoolStudents = db.prepare(`
+      SELECT id, matricule, nom, prenom, email_parent, tel_parent
+      FROM eleves
+      WHERE school_id = ?
+    `).all(effectiveSchoolId) as any[];
+
+    const pEmail = String(freshUser?.email || '').trim().toLowerCase();
+    const pTelNorm = normalizePhoneForMatch(freshUser?.telephone || '');
+    const pNameNorm = normalizeNameForMatch(freshUser?.nom || '');
+    const pIdent = String(freshUser?.identifiant || '').trim().toLowerCase();
+
+    // 2. Real parent email or phone suffix match
+    if (!isPlaceholderParentEmail(pEmail) || pTelNorm.length >= 8) {
+      for (const s of schoolStudents) {
+        const sEmail = String(s.email_parent || '').trim().toLowerCase();
+        const sTelNorm = normalizePhoneForMatch(s.tel_parent || '');
+        const emailHit = !isPlaceholderParentEmail(pEmail) && !isPlaceholderParentEmail(sEmail) && sEmail === pEmail;
+        const phoneHit = pTelNorm.length >= 8 && sTelNorm.length >= 8 && sTelNorm === pTelNorm;
+        if (emailHit || phoneHit) {
+          matchedIds.add(Number(s.id));
+          strongMatchIds.push(Number(s.id));
         }
-      } else {
-        // Admin / Preview test: fetch 2 sample students strictly scoped to schoolId
-        children = db.prepare(`
-          SELECT e.*, c.nom as classe_nom, c.niveau, c.frais_scolarite, c.frais_inscription,
-            c.tranche1_montant, c.tranche2_montant, c.tranche3_montant
-          FROM eleves e
-          LEFT JOIN classes c ON e.classe_id = c.id
-          WHERE e.school_id = ?
-          LIMIT 2
-        `).all(schoolId);
       }
+    }
 
-      // Enrich each child with notes summary, payments, attendance
-      const enrichedChildren = children.map(child => {
-        const studentId = child.id;
-        
-        // Notes
-        const notes = db.prepare(`
-          SELECT n.*, m.nom as matiere_nom, m.code as matiere_code, m.coefficient
-          FROM notes n
-          JOIN matieres m ON n.matiere_id = m.id
-          WHERE n.eleve_id = ? ${yearId ? `AND n.annee_id = ${yearId}` : ''}
-          ORDER BY n.id DESC
-        `).all(studentId) as any[];
+    // 3. Account identifier / synthetic email pattern matching matricule or Nom_Prenom@Ecole
+    if (matchedIds.size === 0) {
+      const emailPrefix = pEmail.includes('@') ? pEmail.split('@')[0].trim().toLowerCase() : pEmail;
+      const candidateTokens = [emailPrefix, pIdent].filter(Boolean);
+      const tokenHits: number[] = [];
+      for (const s of schoolStudents) {
+        const mat = String(s.matricule || '').trim().toLowerCase();
+        const nomPrenomUnderscore = `${normalizeNameForMatch(s.nom)}_${normalizeNameForMatch(s.prenom)}`.replace(/\s+/g, '_');
+        const prenomNomUnderscore = `${normalizeNameForMatch(s.prenom)}_${normalizeNameForMatch(s.nom)}`.replace(/\s+/g, '_');
+        if (
+          (mat && candidateTokens.some(t => t === mat || t.includes(mat))) ||
+          (nomPrenomUnderscore && candidateTokens.some(t => t === nomPrenomUnderscore || t === prenomNomUnderscore))
+        ) {
+          tokenHits.push(Number(s.id));
+        }
+      }
+      if (tokenHits.length > 0) {
+        tokenHits.forEach(id => matchedIds.add(id));
+        if (tokenHits.length === 1) strongMatchIds.push(tokenHits[0]);
+      }
+    }
 
-        // Calculate trimester averages
-        const t1Notes = notes.filter(n => n.trimestre === 1);
-        const t2Notes = notes.filter(n => n.trimestre === 2);
-        const t3Notes = notes.filter(n => n.trimestre === 3);
+    // 4. Exact unique full name fallback (handles "Parent de Nom Prenom")
+    if (matchedIds.size === 0 && pNameNorm) {
+      const cleanedParentName = pNameNorm.replace(/^(parent|tuteur|pere|mere|mme|mr|m)\s+(de\s+|d\s+)?/, '').trim();
+      const nameHits: number[] = [];
+      for (const s of schoolStudents) {
+        const full1 = normalizeNameForMatch(`${s.nom} ${s.prenom}`);
+        const full2 = normalizeNameForMatch(`${s.prenom} ${s.nom}`);
+        if (cleanedParentName && (cleanedParentName === full1 || cleanedParentName === full2)) {
+          nameHits.push(Number(s.id));
+        }
+      }
+      if (nameHits.length === 1) {
+        matchedIds.add(nameHits[0]);
+      }
+    }
 
-        const calcMoy = (nList: any[]) => {
-          if (!nList || nList.length === 0) return null;
-          let totalPts = 0;
-          let totalCoef = 0;
-          nList.forEach(n => {
-            const coef = n.coefficient || 1;
-            const val = parseFloat(n.valeur || n.note || 0);
-            totalPts += val * coef;
-            totalCoef += coef;
-          });
-          return totalCoef > 0 ? parseFloat((totalPts / totalCoef).toFixed(2)) : null;
+    // Auto-persist eleve_id on unambiguous single strong match
+    if (!directEleveId && strongMatchIds.length === 1 && freshUser?.id) {
+      try {
+        const linkedId = strongMatchIds[0];
+        db.prepare("UPDATE utilisateurs SET eleve_id = ? WHERE id = ? AND school_id = ?").run(linkedId, freshUser.id, effectiveSchoolId);
+        freshUser.eleve_id = linkedId;
+      } catch {
+        // non-fatal
+      }
+    }
+
+    return {
+      students: fetchStudentsWithActiveClass(Array.from(matchedIds), effectiveSchoolId, yearId),
+      freshUser
+    };
+  };
+
+  const computeSchoolPaymentMethodsSafe = (schoolId: number) => {
+    const rows = db.prepare(`
+      SELECT
+        id,
+        provider,
+        provider as type,
+        label,
+        description,
+        is_active,
+        mode,
+        instructions,
+        merchant_phone as telephone,
+        merchant_phone,
+        account_name as titulaire_nom,
+        account_name,
+        bank_name as banque_nom,
+        bank_rib as iban,
+        payment_link,
+        public_key,
+        CASE WHEN secret_key IS NOT NULL AND TRIM(secret_key) != '' THEN 1 ELSE 0 END as has_secret_key
+      FROM school_payment_methods
+      WHERE school_id = ? AND is_active = 1
+      ORDER BY id ASC
+    `).all(schoolId) as any[];
+
+    return rows.filter(r => {
+      const prov = String(r.provider || '').toLowerCase();
+      if (prov === 'fedapay') return Boolean(r.has_secret_key || FEDAPAY_SK || r.payment_link);
+      if (prov === 'kkiapay') return Boolean(r.public_key || r.payment_link);
+      return Boolean(r.merchant_phone || r.payment_link || r.iban || r.instructions);
+    }).map(({ has_secret_key, ...safe }) => safe);
+  };
+
+  const isPrimaryOrMaternelleServer = (student: any): boolean => {
+    const txt = `${student?.classe_cycle || ''} ${student?.niveau || ''} ${student?.classe_nom || ''}`.toLowerCase();
+    if (['secondaire', 'college', 'collège', 'lycee', 'lycée', '6e', '5e', '4e', '3e', '2nde', '1ere', '1ère', 'tle', 'terminale'].some(k => txt.includes(k))) {
+      return false;
+    }
+    return ['maternelle', 'primaire', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'petite section', 'moyenne section', 'grande section'].some(k => txt.includes(k));
+  };
+
+  const getAppreciationServer = (moy: number | null, gradingScale = 20): string => {
+    if (moy === null || moy === undefined || !Number.isFinite(Number(moy))) return '-';
+    const ratio = gradingScale > 0 ? (Number(moy) / gradingScale) * 20 : Number(moy);
+    if (ratio >= 16) return 'Très Bien';
+    if (ratio >= 14) return 'Bien';
+    if (ratio >= 12) return 'Assez Bien';
+    if (ratio >= 10) return 'Passable';
+    if (ratio >= 8) return 'Médiocre';
+    return 'Insuffisant';
+  };
+
+  const computeExactStudentClassMetrics = (student: any, yearId: number | null, schoolId: number) => {
+    const isPrimary = isPrimaryOrMaternelleServer(student);
+    const passingScore = (Number.isFinite(Number(student?.school_seuil_reussite)) && Number(student.school_seuil_reussite) > 0)
+      ? Number(student.school_seuil_reussite)
+      : 10;
+    const gradingScale = (Number.isFinite(Number(student?.school_bareme_notation)) && Number(student.school_bareme_notation) > 0)
+      ? Number(student.school_bareme_notation)
+      : 20;
+
+    const classeId = Number(student?.classe_id || 0);
+    if (!classeId || !yearId) {
+      return {
+        isPrimary, gradingScale, passingScore,
+        effectif: 0, matieres: [] as any[], trimesters: {} as Record<number, any>,
+        primaryEvals: {} as Record<string, any>,
+        t1: 0, t2: 0, t3: 0, t1HasData: false, t2HasData: false, t3HasData: false,
+        t1Rank: 0, t2Rank: 0, t3Rank: 0,
+        rangActuel: 0, seuilActuel: '-', seuilAtteintActuel: '-',
+        annualMoy: 0, annualRank: 0,
+        moyenneActuelle: null as number | null,
+        mentionsRows: [] as any[],
+        exclusionsRows: [] as any[],
+        honorRollQualifications: [] as any[]
+      };
+    }
+
+    const isConduiteMat = (m: any) =>
+      Number(m?.est_disciplinaire) === 1 ||
+      ['conduite', 'discipline', 'assiduité'].some(k => String(m?.matiere_nom || m?.nom || '').toLowerCase().includes(k));
+
+    const matieresRaw = db.prepare(`
+      SELECT cm.matiere_id, cm.coefficient, m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire
+      FROM classe_matieres cm
+      JOIN matieres m ON cm.matiere_id = m.id
+      WHERE cm.classe_id = ? AND cm.school_id = ?
+      ORDER BY m.id ASC
+    `).all(classeId, schoolId) as any[];
+
+    const activeMatieres = isPrimary ? matieresRaw.filter(m => !isConduiteMat(m)) : matieresRaw;
+
+    const peerIds = (db.prepare(`
+      SELECT DISTINCT e.id
+      FROM eleves e
+      LEFT JOIN eleve_annees ea ON ea.eleve_id = e.id AND ea.annee_id = ?
+      WHERE e.school_id = ? AND COALESCE(ea.classe_id, e.classe_id) = ?
+        AND (e.statut IS NULL OR LOWER(e.statut) != 'abandon')
+    `).all(yearId, schoolId, classeId) as any[]).map(r => Number(r.id));
+
+    if (!peerIds.includes(Number(student.id))) peerIds.push(Number(student.id));
+
+    const allClassNotes = db.prepare(`
+      SELECT eleve_id, matiere_id, type_evaluation, note, trimestre
+      FROM notes
+      WHERE school_id = ? AND annee_id = ?
+        AND eleve_id IN (${peerIds.map(() => '?').join(',')})
+    `).all(schoolId, yearId, ...peerIds) as any[];
+
+    const notesByStudent = new Map<number, any[]>();
+    for (const n of allClassNotes) {
+      const eid = Number(n.eleve_id);
+      if (!notesByStudent.has(eid)) notesByStudent.set(eid, []);
+      notesByStudent.get(eid)!.push(n);
+    }
+
+    const computeOne = (eid: number, trimestre: number | null, targetEval?: string) => {
+      const sNotes = (notesByStudent.get(eid) || []).filter(n => trimestre === null || Number(n.trimestre) === trimestre);
+      const subjectsGrades = activeMatieres.map(m => {
+        const mid = Number(m.matiere_id);
+        const mNotes = sNotes.filter(n =>
+          Number(n.matiere_id) === mid &&
+          (!targetEval || n.type_evaluation === targetEval || String(n.type_evaluation || '').startsWith(`${targetEval}_`))
+        );
+        const getVal = (type: string) => {
+          const hit = mNotes.find(n => n.type_evaluation === type || String(n.type_evaluation || '').endsWith(`_${type}`));
+          return hit && hit.note !== null && hit.note !== undefined ? Number(hit.note) : null;
         };
 
-        const moyT1 = calcMoy(t1Notes);
-        const moyT2 = calcMoy(t2Notes);
-        const moyT3 = calcMoy(t3Notes);
+        const noteObtenue = getVal('NoteObtenue') ?? getVal('note_obtenue');
+        const notePerfectionnement = getVal('NotePerfectionnement') ?? getVal('note_perfectionnement');
+        const i1 = getVal('I1');
+        const i2 = getVal('I2');
+        const i3 = getVal('I3');
+        const i4 = getVal('I4');
+        const miImported = getVal('MI');
+        const d1 = getVal('Dev1');
+        const d2 = getVal('Dev2');
 
-        // Payments
-        const payments = db.prepare(`
-          SELECT * FROM paiements
-          WHERE eleve_id = ? ${yearId ? `AND annee_id = ${yearId}` : ''}
-          ORDER BY date_paiement DESC
-        `).all(studentId) as any[];
-
-        let totalPaye = 0;
-        payments.forEach((p: any) => {
-          if (p.status === 'Terminé' || p.status === 'completed' || !p.status) {
-            totalPaye += parseFloat(p.montant || 0);
+        let moy: number | null = null;
+        if (Number(m.est_disciplinaire) === 1) {
+          const dNote = mNotes.find(n => n.type_evaluation === 'NoteDisciplinaire' || n.type_evaluation === 'Disciplinaire');
+          moy = dNote && dNote.note !== null && dNote.note !== undefined ? Number(dNote.note) : null;
+        } else if (isPrimary) {
+          const evalMap = new Map<string, { obt?: number; perf?: number; single?: number }>();
+          for (const n of mNotes) {
+            const raw = String(n.type_evaluation || '');
+            const base = raw.replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '');
+            if (!evalMap.has(base)) evalMap.set(base, {});
+            const it = evalMap.get(base)!;
+            if (/NoteObtenue$/i.test(raw) || raw === 'NoteObtenue') {
+              it.obt = n.note !== null && n.note !== undefined ? Number(n.note) : undefined;
+            } else if (/NotePerfectionnement$/i.test(raw) || raw === 'NotePerfectionnement') {
+              it.perf = n.note !== null && n.note !== undefined ? Number(n.note) : undefined;
+            } else if (n.note !== null && n.note !== undefined) {
+              it.single = Number(n.note);
+            }
           }
-        });
+          const scores: number[] = [];
+          evalMap.forEach(it => {
+            if (it.obt !== undefined || it.perf !== undefined) {
+              scores.push(Math.min(gradingScale, Math.max(0, (it.obt || 0) + (it.perf || 0))));
+            } else if (it.single !== undefined) {
+              scores.push(it.single);
+            }
+          });
+          if (scores.length > 0) {
+            moy = scores.reduce((a, b) => a + b, 0) / scores.length;
+          } else {
+            const legacy = [i1, i2, i3, i4, d1, d2].filter(v => v !== null) as number[];
+            if (legacy.length > 0) moy = legacy.reduce((a, b) => a + b, 0) / legacy.length;
+          }
+        } else {
+          const inters = [i1, i2, i3, i4].filter(v => v !== null) as number[];
+          const miCalc = inters.length > 0 ? inters.reduce((a, b) => a + b, 0) / inters.length : null;
+          const mi = miImported !== null ? miImported : miCalc;
+          const comps = [mi, d1, d2].filter(v => v !== null) as number[];
+          moy = comps.length > 0 ? comps.reduce((a, b) => a + b, 0) / comps.length : null;
+        }
 
-        const totalDu = (parseFloat(child.frais_scolarite) || 0) + (parseFloat(child.frais_inscription) || 0);
-        const resteAPayer = Math.max(0, totalDu - totalPaye);
-
-        // Recent absences
-        const absences = db.prepare(`
-          SELECT * FROM absences 
-          WHERE eleve_id = ? ${yearId ? `AND annee_id = ${yearId}` : ''}
-          ORDER BY date_absence DESC
-          LIMIT 5
-        `).all(studentId) as any[];
+        const inters = [i1, i2, i3, i4].filter(v => v !== null) as number[];
+        const miCalc = inters.length > 0 ? inters.reduce((a, b) => a + b, 0) / inters.length : null;
+        const mi = miImported !== null ? miImported : miCalc;
+        const coef = Number(m.coefficient) > 0 ? Number(m.coefficient) : 1;
+        const moyCoef = moy !== null ? moy * coef : null;
+        const pct = moy !== null && gradingScale > 0 ? (moy / gradingScale) * 100 : null;
 
         return {
-          ...child,
-          moyT1,
-          moyT2,
-          moyT3,
-          moyenneActuelle: moyT3 || moyT2 || moyT1 || null,
-          totalPaye,
-          totalDu,
-          resteAPayer,
-          recentNotes: notes.slice(0, 5),
-          allNotes: notes,
-          payments,
-          absences,
-          totalAbsences: absences.length
+          matiere_id: mid,
+          matiere_nom: m.matiere_nom,
+          parent_id: m.parent_id || null,
+          categorie: m.categorie || null,
+          est_disciplinaire: m.est_disciplinaire,
+          noteObtenue,
+          notePerfectionnement,
+          i1, i2, i3, i4, mi, d1, d2, moy, coef, moyCoef,
+          appreciation: getAppreciationServer(moy, gradingScale),
+          seuil: pct === null ? '-' : pct >= 67 ? 'S3' : pct >= 50 ? 'S2' : 'S1',
+          seuilAtteint: pct === null ? '-' : pct >= 50 ? 'Oui' : 'Non'
         };
       });
 
-      // Payment methods available
-      const paymentMethods = db.prepare(`
-        SELECT 
-          id, 
-          provider, 
-          provider as type, 
-          label, 
-          description, 
-          is_active, 
-          mode, 
-          instructions, 
-          merchant_phone as telephone, 
-          account_name as titulaire_nom, 
-          bank_name as banque_nom, 
-          bank_rib as iban, 
-          payment_link, 
-          public_key
-        FROM school_payment_methods
-        WHERE (school_id = ? OR school_id IS NULL) AND is_active = 1
-        ORDER BY id ASC
-      `).all(schoolId);
+      const finalSubjects = subjectsGrades.map(sg => {
+        const children = subjectsGrades.filter(o => Number(o.parent_id) === sg.matiere_id);
+        if (children.length > 0) {
+          const validC = children.filter(c => c.moy !== null);
+          if (validC.length > 0) {
+            const avg = validC.reduce((a, c) => a + (c.moy || 0), 0) / validC.length;
+            return { ...sg, moy: avg, moyCoef: avg * sg.coef, appreciation: getAppreciationServer(avg, gradingScale), hasChildren: true };
+          }
+        }
+        return sg;
+      });
 
-      const schoolInfo = db.prepare("SELECT nom, logo, devise, telephone, email, adresse FROM school_info WHERE id = ?").get(schoolId) as any;
+      const validLeaf = finalSubjects.filter(sg => {
+        const hasChildren = finalSubjects.some(o => Number(o.parent_id) === sg.matiere_id);
+        return !hasChildren && sg.moy !== null && sg.moy !== undefined;
+      });
+
+      const totalMoyCoef = validLeaf.reduce((a, sg) => a + (sg.moy || 0) * sg.coef, 0);
+      const totalCoef = validLeaf.reduce((a, sg) => a + sg.coef, 0);
+      const globalMoy = totalCoef > 0 ? totalMoyCoef / totalCoef : 0;
+      const gPct = gradingScale > 0 ? (globalMoy / gradingScale) * 100 : 0;
+
+      return {
+        subjectsGrades: finalSubjects,
+        totalMoyCoef,
+        totalCoef,
+        globalMoy,
+        hasData: validLeaf.length > 0,
+        seuil: validLeaf.length > 0 ? (gPct >= 67 ? 'S3' : gPct >= 50 ? 'S2' : 'S1') : '-',
+        seuilAtteint: validLeaf.length > 0 ? (gPct >= 50 ? 'Oui' : 'Non') : '-'
+      };
+    };
+
+    const trimesters: Record<number, any> = {};
+    for (const t of [1, 2, 3]) {
+      const peers = peerIds.map(eid => ({ eid, ...computeOne(eid, t) }));
+      const mine = peers.find(p => p.eid === Number(student.id)) || computeOne(Number(student.id), t);
+      const validMoys = peers.filter(p => p.hasData).map(p => p.globalMoy);
+      const sortedPeers = [...peers].sort((a, b) => {
+        if (a.hasData && !b.hasData) return -1;
+        if (!a.hasData && b.hasData) return 1;
+        return b.globalMoy - a.globalMoy;
+      });
+      const rank = mine.hasData ? sortedPeers.findIndex(p => p.eid === Number(student.id)) + 1 : 0;
+
+      // Per-subject anonymous rank & class stats
+      const enrichedSubjects = mine.subjectsGrades.map((sg: any) => {
+        const subPeers = peers
+          .map(p => ({ eid: p.eid, note: p.subjectsGrades.find((x: any) => x.matiere_id === sg.matiere_id)?.moy ?? null }))
+          .filter(x => x.note !== null) as { eid: number; note: number }[];
+        subPeers.sort((a, b) => b.note - a.note);
+        const vals = subPeers.map(x => x.note);
+        return {
+          ...sg,
+          rank: sg.moy !== null ? subPeers.findIndex(x => x.eid === Number(student.id)) + 1 : 0,
+          moyenneClasse: vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0,
+          forteMoyenne: vals.length > 0 ? Math.max(...vals) : 0,
+          faibleMoyenne: vals.length > 0 ? Math.min(...vals) : 0
+        };
+      });
+
+      trimesters[t] = {
+        ...mine,
+        subjectsGrades: enrichedSubjects,
+        effectif: peerIds.length,
+        rank,
+        forteMoyenne: validMoys.length > 0 ? Math.max(...validMoys) : 0,
+        faibleMoyenne: validMoys.length > 0 ? Math.min(...validMoys) : 0,
+        moyenneClasse: validMoys.length > 0 ? validMoys.reduce((a, b) => a + b, 0) / validMoys.length : 0
+      };
+    }
+
+    const validAnnualPeers = peerIds.map(eid => {
+      const mList = [1, 2, 3].map(t => computeOne(eid, t)).filter(x => x.hasData).map(x => x.globalMoy);
+      return { eid, hasData: mList.length > 0, avg: mList.length > 0 ? mList.reduce((a, b) => a + b, 0) / mList.length : 0 };
+    }).sort((a, b) => {
+      if (a.hasData && !b.hasData) return -1;
+      if (!a.hasData && b.hasData) return 1;
+      return b.avg - a.avg;
+    });
+    const myAnnual = validAnnualPeers.find(x => x.eid === Number(student.id));
+    const annualMoy = myAnnual?.hasData ? myAnnual.avg : 0;
+    const annualRank = myAnnual?.hasData ? validAnnualPeers.findIndex(x => x.eid === Number(student.id)) + 1 : 0;
+
+    // Primary per-evaluation metrics
+    const primaryEvals: Record<string, any> = {};
+    if (isPrimary) {
+      const evalNames = new Set<string>();
+      for (const n of allClassNotes) {
+        const base = String(n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '').trim();
+        if (base) evalNames.add(base);
+      }
+      evalNames.forEach(ev => {
+        const peers = peerIds.map(eid => ({ eid, ...computeOne(eid, null, ev) }));
+        const mine = peers.find(p => p.eid === Number(student.id)) || computeOne(Number(student.id), null, ev);
+        const valid = peers.filter(p => p.hasData).map(p => p.globalMoy);
+        const ranked = [...peers].sort((a, b) => {
+          if (a.hasData && !b.hasData) return -1;
+          if (!a.hasData && b.hasData) return 1;
+          return b.globalMoy - a.globalMoy;
+        });
+        primaryEvals[ev] = {
+          ...mine,
+          effectif: peerIds.length,
+          rank: mine.hasData ? ranked.findIndex(p => p.eid === Number(student.id)) + 1 : 0,
+          forteMoyenne: valid.length > 0 ? Math.max(...valid) : 0,
+          faibleMoyenne: valid.length > 0 ? Math.min(...valid) : 0,
+          moyenneClasse: valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : 0
+        };
+      });
+    }
+
+    const studentMentionsRows = db.prepare(`
+      SELECT * FROM bulletin_mentions
+      WHERE school_id = ? AND annee_id = ? AND eleve_id = ?
+    `).all(schoolId, yearId, student.id) as any[];
+
+    const studentExclusionsRows = db.prepare(`
+      SELECT * FROM eleve_exclusions
+      WHERE school_id = ? AND annee_id = ? AND eleve_id = ?
+    `).all(schoolId, yearId, student.id) as any[];
+
+    const honorRollQualifications: any[] = [];
+    for (const t of [1, 2, 3]) {
+      const tr = trimesters[t];
+      const mention = studentMentionsRows.find(m => Number(m.trimestre) === t);
+      const isTop3 = tr.hasData && tr.rank >= 1 && tr.rank <= 3;
+      const isTop5 = tr.hasData && tr.rank >= 1 && tr.rank <= 5;
+      const hasMention = Boolean(mention && (mention.tableau_honneur === 1 || mention.felicitations === 1));
+      if (isTop3 || isTop5 || hasMention) {
+        honorRollQualifications.push({
+          trimestre: String(t),
+          periodeLabel: t === 1 ? '1er Trimestre' : t === 2 ? '2ème Trimestre' : '3ème Trimestre',
+          rank: tr.rank,
+          effectif: tr.effectif,
+          moyenne: Number(tr.globalMoy.toFixed(2)),
+          seuilLabel: tr.seuil,
+          seuilAtteint: tr.seuilAtteint === 'Oui',
+          tableauHonneur: hasMention ? mention.tableau_honneur === 1 : isTop5,
+          felicitations: hasMention ? mention.felicitations === 1 : isTop3,
+          encouragements: Boolean(mention && mention.encouragements === 1),
+          distinctionType: (mention?.felicitations === 1 || isTop3) ? 'both' : 'tableau_honneur',
+          classeNom: student.classe_nom || '',
+          niveau: student.niveau || ''
+        });
+      }
+    }
+
+    const latestTrim = trimesters[3].hasData ? trimesters[3] : trimesters[2].hasData ? trimesters[2] : trimesters[1];
+
+    return {
+      isPrimary,
+      gradingScale,
+      passingScore,
+      effectif: peerIds.length,
+      matieres: activeMatieres,
+      trimesters,
+      primaryEvals,
+      t1: trimesters[1].globalMoy,
+      t2: trimesters[2].globalMoy,
+      t3: trimesters[3].globalMoy,
+      t1HasData: trimesters[1].hasData,
+      t2HasData: trimesters[2].hasData,
+      t3HasData: trimesters[3].hasData,
+      t1Rank: trimesters[1].rank,
+      t2Rank: trimesters[2].rank,
+      t3Rank: trimesters[3].rank,
+      rangActuel: latestTrim?.rank || 0,
+      seuilActuel: latestTrim?.seuil || '-',
+      seuilAtteintActuel: latestTrim?.seuilAtteint || '-',
+      annualMoy,
+      annualRank,
+      moyenneActuelle: latestTrim?.hasData ? Number(latestTrim.globalMoy.toFixed(2)) : null,
+      mentionsRows: studentMentionsRows,
+      exclusionsRows: studentExclusionsRows,
+      honorRollQualifications
+    };
+  };
+
+  const buildPaymentSummaryForStudent = (student: any, yearId: number | null, schoolId: number) => {
+    const payments = db.prepare(`
+      SELECT * FROM paiements
+      WHERE eleve_id = ? ${yearId ? 'AND annee_id = ?' : ''} AND school_id = ?
+      ORDER BY date_paiement DESC, id DESC
+    `).all(...(yearId ? [student.id, yearId, schoolId] : [student.id, schoolId])) as any[];
+
+    let totalScolaritePaye = 0;
+    let totalInscriptionPaye = 0;
+    let totalPaye = 0;
+    const isCompleted = (p: any) => {
+      const st = String(p.status || '').toLowerCase();
+      return !st || st === 'terminé' || st === 'termine' || st === 'completed' || st === 'valide' || st === 'validé' || st === 'payé' || st === 'paye';
+    };
+
+    for (const p of payments) {
+      if (!isCompleted(p)) continue;
+      const amt = Number(p.montant || 0);
+      totalPaye += amt;
+      const t = String(p.type_paiement || '').toLowerCase();
+      if (t.includes('inscription')) totalInscriptionPaye += amt;
+      else totalScolaritePaye += amt;
+    }
+
+    const fraisScol = Number(student.frais_scolarite || 0);
+    const fraisInsc = Number(student.frais_inscription || 0);
+    const totalDu = fraisScol + fraisInsc;
+    const resteScolarite = Math.max(0, fraisScol - totalScolaritePaye);
+    const resteInscription = Math.max(0, fraisInsc - totalInscriptionPaye);
+    const resteAPayer = Math.max(0, totalDu - totalPaye);
+    const inscriptionPayee = fraisInsc === 0 || totalInscriptionPaye >= fraisInsc;
+
+    const enrichedPayments = payments.map(p => ({
+      ...p,
+      eleve_nom: student.nom || '',
+      eleve_prenom: student.prenom || '',
+      eleve_matricule: student.matricule || '',
+      eleve_classe: student.classe_nom || '',
+      reste_scolarite: resteScolarite,
+      reste_inscription: resteInscription,
+      inscription_payee: inscriptionPayee,
+      eleve_arrieres: Number(student.arrieres_scolarite || 0),
+      receipt_download_count: Number(p.receipt_download_count || 0),
+      last_receipt_download_at: p.last_receipt_download_at || null
+    }));
+
+    return {
+      payments: enrichedPayments,
+      totalPaye,
+      totalScolaritePaye,
+      totalInscriptionPaye,
+      totalDu,
+      resteScolarite,
+      resteInscription,
+      resteAPayer,
+      inscriptionPayee
+    };
+  };
+
+  const buildDossierForStudent = (student: any, schoolId: number, _yearId: number | null, freshUser: any) => {
+    const inscConfig = db.prepare(`
+      SELECT titre_page, conditions_admission, pieces_a_fournir, frais_scolarite_info
+      FROM inscription_config
+      WHERE school_id = ?
+      LIMIT 1
+    `).get(schoolId) as any;
+
+    let piecesAFournir: string[] = [];
+    if (inscConfig?.pieces_a_fournir) {
+      const raw = String(inscConfig.pieces_a_fournir).trim();
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) piecesAFournir = parsed.map(x => String(x || '').trim()).filter(Boolean);
+      } catch {
+        piecesAFournir = raw.split(/\r?\n|;|•/).map(x => x.replace(/^[-*]\s*/, '').trim()).filter(Boolean);
+      }
+    }
+    if (piecesAFournir.length === 0) {
+      piecesAFournir = [
+        "Copie d'acte de naissance sécurisé",
+        "Photo d'identité récente",
+        "Dernier bulletin / relevé de notes",
+        "Certificat de scolarité de l'établissement précédent (si transfert)"
+      ];
+    }
+
+    const allDemandes = db.prepare(`
+      SELECT d.*, c.nom as classe_demandee_nom
+      FROM inscription_demandes d
+      LEFT JOIN classes c ON d.classe_demandee_id = c.id
+      WHERE d.school_id = ?
+      ORDER BY d.created_at DESC
+    `).all(schoolId) as any[];
+
+    const sNom = normalizeNameForMatch(student.nom);
+    const sPrenom = normalizeNameForMatch(student.prenom);
+    const sEmail = String(student.email_parent || '').trim().toLowerCase();
+    const sTel = normalizePhoneForMatch(student.tel_parent || '');
+
+    const matchingDemandes = allDemandes.filter(d => {
+      const dNom = normalizeNameForMatch(d.nom_enfant);
+      const dPrenom = normalizeNameForMatch(d.prenom_enfant);
+      const sameName = dNom === sNom && dPrenom === sPrenom;
+      const dEmail = String(d.email_parent || '').trim().toLowerCase();
+      const dTel = normalizePhoneForMatch(d.tel_parent || '');
+      const sameContact = (!isPlaceholderParentEmail(sEmail) && dEmail === sEmail) || (sTel && dTel === sTel);
+      return sameName && (sameContact || (!dEmail && !dTel) || (!sEmail && !sTel));
+    });
+
+    const userId = Number(freshUser?.id || 0);
+    const allDocReqs = db.prepare(`
+      SELECT dr.*, proc.nom as proc_nom
+      FROM document_requests dr
+      LEFT JOIN utilisateurs proc ON dr.processed_by = proc.id
+      WHERE dr.school_id = ?
+        AND (dr.requester_id = ? OR dr.document_data LIKE ?)
+      ORDER BY dr.created_at DESC
+    `).all(schoolId, userId, `%"eleve_id":${Number(student.id)}%`) as any[];
+
+    return {
+      inscriptionConfig: inscConfig || null,
+      piecesAFournir,
+      demandeInscription: matchingDemandes[0] || null,
+      demandesInscription: matchingDemandes,
+      documentRequests: allDocReqs
+    };
+  };
+
+  const getSchoolBulletinHeader = (schoolId: number, isPrimary: boolean) => {
+    const rows = db.prepare("SELECT * FROM bulletin_headers WHERE school_id = ? ORDER BY id DESC").all(schoolId) as any[];
+    if (rows.length === 0) return null;
+    const match = rows.find(r => {
+      const c = String(r.cycle || '').toLowerCase();
+      return isPrimary ? (c.includes('prim') || c.includes('mat')) : (c.includes('sec') || c.includes('col') || c.includes('lyc'));
+    });
+    return match || rows[0];
+  };
+
+  // Specialized Parent Dashboard Data (Supports single or multiple children)
+  app.get("/api/parent/dashboard-data", authenticateToken, (req: any, res) => {
+    try {
+      const { students: children, freshUser } = resolveParentLinkedStudents(req);
+      const schoolId = Number(freshUser?.school_id || req.schoolId || 1);
+      const yearId = getActiveYearId(schoolId);
+      const schoolInfo = db.prepare(
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation FROM school_info WHERE id = ?"
+      ).get(schoolId) as any;
       const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+
+      const enrichedChildren = children.map(child => {
+        const studentId = child.id;
+        const metrics = computeExactStudentClassMetrics(child, yearId, schoolId);
+        const paySummary = buildPaymentSummaryForStudent(child, yearId, schoolId);
+
+        const publications = db.prepare(`
+          SELECT * FROM publication_resultats
+          WHERE school_id = ?
+            AND (annee_id = ? OR annee_id IS NULL)
+            AND (classe_id = ? OR classe_id IS NULL)
+          ORDER BY id DESC
+        `).all(schoolId, yearId, child.classe_id) as any[];
+
+        const rawNotes = db.prepare(`
+          SELECT n.*, m.nom as matiere_nom, m.code as matiere_code,
+                 COALESCE(cm.coefficient, m.coefficient, 1) as coefficient
+          FROM notes n
+          JOIN matieres m ON n.matiere_id = m.id
+          LEFT JOIN classe_matieres cm ON cm.classe_id = ? AND cm.matiere_id = n.matiere_id AND cm.school_id = n.school_id
+          WHERE n.eleve_id = ? ${yearId ? 'AND n.annee_id = ?' : ''} AND n.school_id = ?
+          ORDER BY n.id DESC
+        `).all(...(yearId ? [child.classe_id || 0, studentId, yearId, schoolId] : [child.classe_id || 0, studentId, schoolId])) as any[];
+
+        const notes = isParent ? rawNotes.filter((n: any) => {
+          if (metrics.isPrimary) {
+            const type = String(n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '');
+            return publications.some((p: any) => p.type_periode === 'evaluation' && (p.periode_valeur === type || p.periode_valeur === n.type_evaluation) && p.est_publie === 1);
+          }
+          return publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(n.trimestre) && p.est_publie === 1);
+        }) : rawNotes;
+
+        const isTrimVisible = (t: number) => !isParent || publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(t) && p.est_publie === 1);
+        const moyT1 = metrics.t1HasData && (metrics.isPrimary || isTrimVisible(1)) ? parseFloat(metrics.t1.toFixed(2)) : null;
+        const moyT2 = metrics.t2HasData && (metrics.isPrimary || isTrimVisible(2)) ? parseFloat(metrics.t2.toFixed(2)) : null;
+        const moyT3 = metrics.t3HasData && (metrics.isPrimary || isTrimVisible(3)) ? parseFloat(metrics.t3.toFixed(2)) : null;
+        const moyenneActuelle = moyT3 ?? moyT2 ?? moyT1 ?? null;
+
+        const absences = db.prepare(`
+          SELECT * FROM absences
+          WHERE eleve_id = ? ${yearId ? 'AND annee_id = ?' : ''}
+          ORDER BY date_absence DESC
+          LIMIT 5
+        `).all(...(yearId ? [studentId, yearId] : [studentId])) as any[];
+        const totalAbsencesRow = db.prepare(`
+          SELECT COUNT(*) as cnt FROM absences
+          WHERE eleve_id = ? ${yearId ? 'AND annee_id = ?' : ''}
+        `).get(...(yearId ? [studentId, yearId] : [studentId])) as any;
+
+        return {
+          ...child,
+          isPrimary: metrics.isPrimary,
+          gradingScale: metrics.gradingScale,
+          passingScore: metrics.passingScore,
+          moyT1,
+          moyT2,
+          moyT3,
+          moyenneActuelle,
+          rangActuel: metrics.rangActuel,
+          effectif: metrics.effectif,
+          seuilActuel: metrics.seuilActuel,
+          seuilAtteintActuel: metrics.seuilAtteintActuel,
+          honorRollCount: metrics.honorRollQualifications.length,
+          totalPaye: paySummary.totalPaye,
+          totalDu: paySummary.totalDu,
+          resteAPayer: paySummary.resteAPayer,
+          recentNotes: notes.slice(0, 6),
+          allNotes: notes,
+          payments: paySummary.payments,
+          absences,
+          totalAbsences: Number(totalAbsencesRow?.cnt || absences.length)
+        };
+      });
+
+      const paymentMethods = computeSchoolPaymentMethodsSafe(schoolId);
 
       res.json({
         parent: {
-          nom: req.user?.nom || "Parent d'élève",
-          email: req.user?.email,
-          telephone: req.user?.telephone
+          nom: freshUser?.nom || req.user?.nom || "Parent d'élève",
+          email: freshUser?.email || req.user?.email,
+          telephone: freshUser?.telephone || req.user?.telephone
         },
         children: enrichedChildren,
         paymentMethods,
-        schoolInfo: schoolInfo || { nom: 'MégafixaEduc' },
+        schoolInfo: schoolInfo ? {
+          ...schoolInfo,
+          echelle_notation: schoolInfo.bareme_notation,
+          annee_active: activeYear?.libelle || ''
+        } : { nom: 'MégafixaEduc Pro', annee_active: activeYear?.libelle || '' },
         activeYear
       });
     } catch (error: any) {
@@ -19282,82 +19937,74 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
-app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
-    // We allow parents to fetch their own child's data
-    // Also allow admins for testing or support
-    const isParent = req.user.role === 'parent';
-    const eleveId = isParent ? req.user.eleve_id : req.query.eleveId;
-
-    if (!eleveId) {
-      return res.status(400).json({ error: "ID de l'élève manquant" });
-    }
-
+  app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
     try {
-      const student = db.prepare(`
-        SELECT 
-          e.*, 
-          c.nom as classe_nom, 
-          c.niveau, 
-          c.frais_scolarite, 
-          c.frais_inscription,
-          c.tranche1_montant,
-          c.tranche1_date_limite,
-          c.tranche2_montant,
-          c.tranche2_date_limite,
-          c.tranche3_montant,
-          c.tranche3_date_limite,
-          c.devise,
-          si.nom as school_name, 
-          si.logo as school_logo
-        FROM eleves e
-        LEFT JOIN classes c ON e.classe_id = c.id
-        LEFT JOIN school_info si ON e.school_id = si.id
-        WHERE e.id = ?
-      `).get(eleveId) as any;
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      const { students: linkedStudents, freshUser } = resolveParentLinkedStudents(req);
 
-      if (!student) return res.status(404).json({ error: "Élève non trouvé" });
-      
-      // If parent, check ownership
-      if (isParent && Number(student.id) !== Number(req.user.eleve_id)) {
-        return res.status(403).json({ error: "Accès non autorisé à cet élève" });
+      if (linkedStudents.length === 0) {
+        return res.status(404).json({ error: "Aucun élève n'est encore associé à ce compte parent." });
       }
 
-      const yearId = getActiveYearId(student.school_id);
-      
-      const isPrimaryClass = ["maternelle", "primaire", "ci", "cp", "ce1", "ce2", "cm1", "cm2"].some(k => 
-        (student.niveau || '').toLowerCase().includes(k) || (student.classe_nom || '').toLowerCase().includes(k)
-      );
+      const requestedEleveId = req.query.eleveId ? Number(req.query.eleveId) : 0;
+      let student = requestedEleveId
+        ? linkedStudents.find(s => Number(s.id) === requestedEleveId)
+        : linkedStudents[0];
 
-      // Fetch active publications for this school/class
+      if (!student) {
+        if (isParent) {
+          return res.status(403).json({ error: "Accès non autorisé à cet élève" });
+        }
+        student = linkedStudents[0];
+      }
+
+      const schoolId = Number(student.school_id || req.schoolId);
+      const yearId = getActiveYearId(schoolId);
+      const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
+      const metrics = computeExactStudentClassMetrics(student, yearId, schoolId);
+      const paySummary = buildPaymentSummaryForStudent(student, yearId, schoolId);
+      const dossier = buildDossierForStudent(student, schoolId, yearId, freshUser);
+      const paymentMethods = computeSchoolPaymentMethodsSafe(schoolId);
+      const bulletinHeaderData = getSchoolBulletinHeader(schoolId, metrics.isPrimary);
+      const schoolInfo = db.prepare(
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, slogan, couleur_primaire, nom_fondateur, cachet, cachet_config, seuil_reussite, bareme_notation FROM school_info WHERE id = ?"
+      ).get(schoolId) as any;
+
+      const enrichedSchoolInfo = schoolInfo ? {
+        ...schoolInfo,
+        boite_postale: bulletinHeaderData?.boite_postale || '',
+        nom_directeur: bulletinHeaderData?.nom_directeur || '',
+        echelle_notation: schoolInfo.bareme_notation,
+        annee_active: activeYear?.libelle || ''
+      } : { nom: student.school_name || 'Établissement Scolaire', annee_active: activeYear?.libelle || '' };
+
       const publications = db.prepare(`
-        SELECT * FROM publication_resultats 
-        WHERE school_id = ? 
+        SELECT * FROM publication_resultats
+        WHERE school_id = ?
           AND (annee_id = ? OR annee_id IS NULL)
           AND (classe_id = ? OR classe_id IS NULL)
         ORDER BY id DESC
-      `).all(student.school_id, yearId, student.classe_id) as any[];
+      `).all(schoolId, yearId, student.classe_id) as any[];
 
       const rawNotes = db.prepare(`
-        SELECT n.*, m.nom as matiere_nom, m.coefficient
+        SELECT n.*, m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire,
+               COALESCE(cm.coefficient, m.coefficient, 1) as coefficient
         FROM notes n
         JOIN matieres m ON n.matiere_id = m.id
-        WHERE n.eleve_id = ? AND n.annee_id = ?
-      `).all(eleveId, yearId) as any[];
+        LEFT JOIN classe_matieres cm ON cm.classe_id = ? AND cm.matiere_id = n.matiere_id AND cm.school_id = n.school_id
+        WHERE n.eleve_id = ? ${yearId ? 'AND n.annee_id = ?' : ''} AND n.school_id = ?
+      `).all(...(yearId ? [student.classe_id || 0, student.id, yearId, schoolId] : [student.classe_id || 0, student.id, schoolId])) as any[];
 
-      // Filter notes according to publication status
-      // For parent users, strictly return notes that are published
       const notes = isParent ? rawNotes.filter((n: any) => {
-        if (isPrimaryClass) {
-          const type = (n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement)$/, '');
+        if (metrics.isPrimary) {
+          const type = String(n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '');
           return publications.some((p: any) => p.type_periode === 'evaluation' && (p.periode_valeur === type || p.periode_valeur === n.type_evaluation) && p.est_publie === 1);
-        } else {
-          return publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === n.trimestre?.toString() && p.est_publie === 1);
         }
+        return publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(n.trimestre) && p.est_publie === 1);
       }) : rawNotes;
 
-      // Published exam sessions and results for this student
       const examResults = db.prepare(`
-        SELECT 
+        SELECT
           es.id as session_id,
           es.nom as session_nom,
           es.cycle,
@@ -19373,7 +20020,7 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
         JOIN examen_sessions es ON ec.session_id = es.id
         WHERE ec.eleve_id = ? AND ec.school_id = ? AND es.est_publie = 1
         ORDER BY es.date_debut DESC
-      `).all(eleveId, student.school_id) as any[];
+      `).all(student.id, schoolId) as any[];
 
       for (const ex of examResults) {
         const exNotes = db.prepare(`
@@ -19381,8 +20028,7 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
           FROM examen_notes en
           JOIN matieres m ON en.matiere_id = m.id
           WHERE en.eleve_id = ? AND en.session_id = ?
-        `).all(eleveId, ex.session_id) as any[];
-
+        `).all(student.id, ex.session_id) as any[];
         let totalPts = 0;
         let totalCoeff = 0;
         exNotes.forEach((en: any) => {
@@ -19397,14 +20043,81 @@ app.get("/api/parent/child-data", authenticateToken, (req: any, res) => {
         ex.total_coeffs = totalCoeff;
       }
 
-      const payments = db.prepare(`
-        SELECT * FROM paiements 
-        WHERE eleve_id = ? AND annee_id = ?
-        ORDER BY date_paiement DESC
-      `).all(eleveId, yearId);
+      const responsableClasse = [student.pp_prenom || student.titulaire_prenom, student.pp_nom || student.titulaire_nom].filter(Boolean).join(' ').trim();
 
-      res.json({ student, notes, publications, examResults, payments });
+      res.json({
+        children: linkedStudents.map(c => ({
+          id: c.id,
+          nom: c.nom,
+          prenom: c.prenom,
+          matricule: c.matricule,
+          classe_nom: c.classe_nom,
+          niveau: c.niveau
+        })),
+        student: {
+          ...student,
+          devise: student.classe_devise || student.school_devise || 'FCFA'
+        },
+        isPrimary: metrics.isPrimary,
+        gradingScale: metrics.gradingScale,
+        passingScore: metrics.passingScore,
+        notes,
+        publications,
+        examResults,
+        payments: paySummary.payments,
+        paymentSummary: {
+          totalPaye: paySummary.totalPaye,
+          totalScolaritePaye: paySummary.totalScolaritePaye,
+          totalInscriptionPaye: paySummary.totalInscriptionPaye,
+          totalDu: paySummary.totalDu,
+          resteScolarite: paySummary.resteScolarite,
+          resteInscription: paySummary.resteInscription,
+          resteAPayer: paySummary.resteAPayer,
+          inscriptionPayee: paySummary.inscriptionPayee
+        },
+        paymentMethods,
+        schoolInfo: enrichedSchoolInfo,
+        activeYear,
+        metrics: {
+          effectif: metrics.effectif,
+          trimesters: metrics.trimesters,
+          primaryEvals: metrics.primaryEvals,
+          t1: metrics.t1,
+          t2: metrics.t2,
+          t3: metrics.t3,
+          t1HasData: metrics.t1HasData,
+          t2HasData: metrics.t2HasData,
+          t3HasData: metrics.t3HasData,
+          t1Rank: metrics.t1Rank,
+          t2Rank: metrics.t2Rank,
+          t3Rank: metrics.t3Rank,
+          annualMoy: metrics.annualMoy,
+          annualRank: metrics.annualRank,
+          honorRollQualifications: metrics.honorRollQualifications
+        },
+        bulletinPayload: {
+          classeDetails: {
+            id: student.classe_id,
+            nom: student.classe_nom,
+            niveau: student.niveau,
+            cycle: student.classe_cycle,
+            enseignant_nom: responsableClasse,
+            professeur_principal: responsableClasse,
+            matieres: metrics.matieres,
+            effectif: metrics.effectif
+          },
+          bulletinHeaderData,
+          mentions: metrics.mentionsRows,
+          exclusions: metrics.exclusionsRows,
+          selectedBulletinStamp: schoolInfo?.cachet || bulletinHeaderData?.signature_tampon || null
+        },
+        dossier: {
+          ...dossier,
+          honorRollQualifications: metrics.honorRollQualifications
+        }
+      });
     } catch (error: any) {
+      console.error("Parent child-data error:", error);
       res.status(500).json({ error: error.message });
     }
   });
@@ -26684,15 +27397,23 @@ function executeYearTransition(
     try {
       const currentRole = String(req.user.role || '').toLowerCase();
       if (currentRole === 'parent') {
-        if (!req.user?.eleve_id) {
-          return res.json({ teachers: [], staff: [], students: [] });
-        }
-        const students = db.prepare(`
-          SELECT e.id, e.nom, e.prenom, e.matricule, 'eleve' as type, e.date_naissance, e.lieu_naissance, e.classe_id, e.nom_parent, e.tel_parent, e.email_parent, c.nom as classe_nom, c.niveau as classe_niveau, c.cycle as classe_cycle
-          FROM eleves e
-          LEFT JOIN classes c ON e.classe_id = c.id
-          WHERE e.id = ? AND e.school_id = ?
-        `).all(req.user.eleve_id, req.schoolId);
+        const { students: linked } = resolveParentLinkedStudents(req);
+        const students = linked.map(s => ({
+          id: s.id,
+          nom: s.nom,
+          prenom: s.prenom,
+          matricule: s.matricule,
+          type: 'eleve',
+          date_naissance: s.date_naissance,
+          lieu_naissance: s.lieu_naissance,
+          classe_id: s.classe_id,
+          nom_parent: s.nom_parent,
+          tel_parent: s.tel_parent,
+          email_parent: s.email_parent,
+          classe_nom: s.classe_nom,
+          classe_niveau: s.niveau,
+          classe_cycle: s.classe_cycle
+        }));
         return res.json({ teachers: [], staff: [], students });
       }
 
@@ -26744,19 +27465,17 @@ function executeYearTransition(
       if (!PARENT_ALLOWED_DOC_TYPES.has(document_type)) {
         return res.status(403).json({ error: "Ce type de document n'est pas accessible depuis l'espace parent." });
       }
-      if (!req.user?.eleve_id) {
+      const { students: linked } = resolveParentLinkedStudents(req);
+      if (linked.length === 0) {
         return res.status(400).json({ error: "Aucun élève n'est rattaché à ce compte parent." });
       }
-
-      const student = db.prepare(`
-        SELECT e.*, c.nom as classe_nom, c.niveau as classe_niveau
-        FROM eleves e
-        LEFT JOIN classes c ON e.classe_id = c.id
-        WHERE e.id = ? AND e.school_id = ?
-      `).get(req.user.eleve_id, req.schoolId) as any;
+      const requestedEleveId = Number(req.body?.eleve_id || finalDocData?.eleve_id || 0);
+      const student = requestedEleveId
+        ? linked.find(s => Number(s.id) === requestedEleveId)
+        : linked[0];
 
       if (!student) {
-        return res.status(404).json({ error: "Élève rattaché introuvable." });
+        return res.status(403).json({ error: "Vous n'êtes pas autorisé à demander un document pour cet élève." });
       }
 
       let normalizedTrimestre: string | null = null;
@@ -37594,16 +38313,28 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
   app.post("/api/paiements/fedapay", authenticateToken, async (req: any, res) => {
     try {
       const { eleve_id, type_paiement, montant, date_paiement, student_name } = req.body;
-      const yearId = req.anneeId;
-      
-      // Check if school has custom FedaPay configuration
+      const numericAmount = Number(montant);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+        return res.status(400).json({ error: "Montant invalide." });
+      }
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      if (isParent) {
+        const { students: linked } = resolveParentLinkedStudents(req);
+        if (!linked.some(s => Number(s.id) === Number(eleve_id))) {
+          return res.status(403).json({ error: "Accès non autorisé à cet élève." });
+        }
+      }
+      const yearId = req.anneeId || getActiveYearId(req.schoolId);
+
       const schoolFeda = db.prepare("SELECT * FROM school_payment_methods WHERE school_id = ? AND provider = 'fedapay' AND is_active = 1").get(req.schoolId) as any;
-      
+      if (!schoolFeda && isParent) {
+        return res.status(400).json({ error: "FedaPay n'est pas activé pour cet établissement." });
+      }
       const apiKey = schoolFeda?.secret_key || FEDAPAY_SK;
       const apiMode = schoolFeda?.mode || FEDAPAY_MODE || 'sandbox';
 
       if (!apiKey) {
-          throw new Error('FedaPay n\'est pas configuré pour cet établissement (clé secrète manquante). Veuillez le configurer dans les paramètres.');
+        return res.status(400).json({ error: "FedaPay n'est pas configuré pour cet établissement (clé secrète manquante)." });
       }
 
       FedaPay.setApiKey(apiKey);
@@ -37616,13 +38347,13 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       }
 
       const transaction = await Transaction.create({
-        description: `${type_paiement} pour ${safeStudentName}`,
-        amount: Number(montant),
+        description: `${type_paiement || 'Frais de scolarité'} pour ${safeStudentName}`,
+        amount: numericAmount,
         currency: { iso: 'XOF' },
-        callback_url: `${getEffectiveAppUrl(req)}/mon-enfant?payment_status=success`,
+        callback_url: `${getEffectiveAppUrl(req)}/mon-enfant?tab=payments&payment_status=success`,
         customer: {
-          firstname: safeStudentName.split(' ')[0],
-          lastname: safeStudentName.split(' ').slice(1).join(' ') || 'Élève',
+          firstname: String(safeStudentName).split(' ')[0],
+          lastname: String(safeStudentName).split(' ').slice(1).join(' ') || 'Élève',
           email: studentData?.email_parent || 'parent@ecole.com',
           phone_number: {
             number: studentData?.tel_parent || '00000000',
@@ -37634,13 +38365,271 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       const token = await transaction.generateToken();
 
       db.prepare(`
-        INSERT INTO paiements (eleve_id, type_paiement, montant, date_paiement, annee_id, methode, status, reference_transaction, school_id) 
+        INSERT INTO paiements (eleve_id, type_paiement, montant, date_paiement, annee_id, methode, status, reference_transaction, school_id)
         VALUES (?, ?, ?, ?, ?, 'FedaPay (En ligne)', 'En cours', ?, ?)
-      `).run(eleve_id, type_paiement, montant, date_paiement, yearId, transaction.id, req.schoolId);
-      
-      res.json({ url: token.url });
+      `).run(eleve_id, type_paiement || 'Scolarité', numericAmount, date_paiement || new Date().toISOString().split('T')[0], yearId, String(transaction.id), req.schoolId);
+
+      res.json({ url: token.url, transactionId: transaction.id });
     } catch (error: any) {
       console.error("FedaPay error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // KKiaPay initialization (only returns public key & metadata, never secret_key)
+  app.post("/api/paiements/kkiapay/init", authenticateToken, (req: any, res) => {
+    try {
+      const { eleve_id, type_paiement, montant, date_paiement, phone } = req.body;
+      const numericAmount = Number(montant);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+        return res.status(400).json({ error: "Montant invalide." });
+      }
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      if (isParent) {
+        const { students: linked } = resolveParentLinkedStudents(req);
+        if (!linked.some(s => Number(s.id) === Number(eleve_id))) {
+          return res.status(403).json({ error: "Accès non autorisé à cet élève." });
+        }
+      }
+
+      const cfg = db.prepare(
+        "SELECT id, label, mode, public_key, payment_link, instructions, merchant_phone FROM school_payment_methods WHERE school_id = ? AND provider = 'kkiapay' AND is_active = 1"
+      ).get(req.schoolId) as any;
+
+      if (!cfg || (!cfg.public_key && !cfg.payment_link)) {
+        return res.status(400).json({ error: "KKiaPay n'est pas configuré ou activé pour cet établissement." });
+      }
+
+      const studentData = db.prepare("SELECT id, nom, prenom, email_parent, tel_parent FROM eleves WHERE id = ? AND school_id = ?").get(eleve_id, req.schoolId) as any;
+      if (!studentData) {
+        return res.status(404).json({ error: "Élève introuvable dans votre établissement." });
+      }
+
+      const yearId = req.anneeId || getActiveYearId(req.schoolId);
+      const ref = `KKP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const insert = db.prepare(`
+        INSERT INTO paiements (eleve_id, type_paiement, montant, date_paiement, annee_id, methode, status, reference_transaction, note, school_id)
+        VALUES (?, ?, ?, ?, ?, 'KKiaPay (En ligne)', 'En cours', ?, ?, ?)
+      `).run(
+        eleve_id,
+        type_paiement || 'Scolarité',
+        numericAmount,
+        date_paiement || new Date().toISOString().split('T')[0],
+        yearId,
+        ref,
+        `Initiation KKiaPay${phone ? ' - Tél: ' + String(phone).slice(0, 24) : ''}`,
+        req.schoolId
+      );
+
+      res.json({
+        paymentId: insert.lastInsertRowid,
+        reference: ref,
+        publicKey: cfg.public_key || null,
+        sandbox: String(cfg.mode || 'test').toLowerCase() !== 'live',
+        paymentLink: cfg.payment_link || null,
+        instructions: cfg.instructions || '',
+        merchantPhone: cfg.merchant_phone || '',
+        amount: numericAmount,
+        studentName: `${studentData.prenom || ''} ${studentData.nom || ''}`.trim()
+      });
+    } catch (error: any) {
+      console.error("KKiaPay init error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // KKiaPay verification (uses server-side secret_key only)
+  app.post("/api/paiements/kkiapay/verify", authenticateToken, async (req: any, res) => {
+    try {
+      const { paymentId, transactionId } = req.body;
+      if (!paymentId || !transactionId) {
+        return res.status(400).json({ error: "Paramètres de vérification manquants." });
+      }
+      const payment = db.prepare("SELECT * FROM paiements WHERE id = ? AND school_id = ?").get(Number(paymentId), req.schoolId) as any;
+      if (!payment) {
+        return res.status(404).json({ error: "Paiement introuvable." });
+      }
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      if (isParent) {
+        const { students: linked } = resolveParentLinkedStudents(req);
+        if (!linked.some(s => Number(s.id) === Number(payment.eleve_id))) {
+          return res.status(403).json({ error: "Accès non autorisé à ce paiement." });
+        }
+      }
+
+      const cfg = db.prepare(
+        "SELECT mode, public_key, secret_key, merchant_id FROM school_payment_methods WHERE school_id = ? AND provider = 'kkiapay' AND is_active = 1"
+      ).get(req.schoolId) as any;
+      if (!cfg) {
+        return res.status(400).json({ error: "KKiaPay n'est pas activé pour cet établissement." });
+      }
+
+      const cleanTxId = String(transactionId).trim().slice(0, 120);
+      let verified = false;
+      if (cfg.secret_key && cfg.public_key) {
+        const isLive = String(cfg.mode || 'test').toLowerCase() === 'live';
+        const endpoint = isLive
+          ? 'https://api.kkiapay.me/api/v1/transactions/status'
+          : 'https://api-sandbox.kkiapay.me/api/v1/transactions/status';
+        try {
+          const vRes = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': cfg.public_key,
+              'x-private-key': cfg.secret_key,
+              'x-secret-key': cfg.secret_key
+            },
+            body: JSON.stringify({ transactionId: cleanTxId })
+          });
+          if (vRes.ok) {
+            const vData: any = await vRes.json();
+            verified = String(vData?.status || '').toUpperCase() === 'SUCCESS' && Number(vData?.amount || 0) >= Number(payment.montant || 0);
+          }
+        } catch (fetchErr) {
+          console.warn("KKiaPay remote verify failed:", fetchErr);
+        }
+      }
+
+      if (verified) {
+        db.prepare("UPDATE paiements SET status = 'Terminé', reference_transaction = ?, note = ? WHERE id = ? AND school_id = ?")
+          .run(cleanTxId, `Confirmé automatiquement via KKiaPay (${cleanTxId})`, payment.id, req.schoolId);
+        return res.json({ success: true, status: 'Terminé' });
+      }
+
+      // If no server secret or remote check pending, mark awaiting school reconciliation
+      db.prepare("UPDATE paiements SET status = 'En attente', reference_transaction = ?, note = ? WHERE id = ? AND school_id = ?")
+        .run(cleanTxId, `Référence KKiaPay soumise : ${cleanTxId} (en attente de validation)`, payment.id, req.schoolId);
+      res.json({ success: true, status: 'En attente', message: "Référence enregistrée. L'administration validera votre paiement." });
+    } catch (error: any) {
+      console.error("KKiaPay verify error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Mobile Money / MoMo Pay submission (only if active in school settings)
+  app.post("/api/paiements/momo/init", authenticateToken, (req: any, res) => {
+    try {
+      const { eleve_id, provider, type_paiement, montant, date_paiement, phone, reference } = req.body;
+      const numericAmount = Number(montant);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+        return res.status(400).json({ error: "Montant invalide." });
+      }
+      const safeProvider = String(provider || 'mtn_momo').trim().toLowerCase();
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      if (isParent) {
+        const { students: linked } = resolveParentLinkedStudents(req);
+        if (!linked.some(s => Number(s.id) === Number(eleve_id))) {
+          return res.status(403).json({ error: "Accès non autorisé à cet élève." });
+        }
+      }
+
+      const cfg = db.prepare(
+        "SELECT id, provider, label, merchant_phone, account_name, instructions, payment_link FROM school_payment_methods WHERE school_id = ? AND provider = ? AND is_active = 1"
+      ).get(req.schoolId, safeProvider) as any;
+
+      if (!cfg) {
+        return res.status(400).json({ error: "Ce moyen de paiement Mobile Money n'est pas activé par l'établissement." });
+      }
+
+      const studentData = db.prepare("SELECT id, nom, prenom FROM eleves WHERE id = ? AND school_id = ?").get(eleve_id, req.schoolId) as any;
+      if (!studentData) {
+        return res.status(404).json({ error: "Élève introuvable dans votre établissement." });
+      }
+
+      const yearId = req.anneeId || getActiveYearId(req.schoolId);
+      const cleanRef = String(reference || '').trim().slice(0, 120) || `MOMO-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const cleanPhone = String(phone || '').trim().slice(0, 32);
+      const methodeLabel = safeProvider === 'mtn_momo' ? 'MoMo Pay (MTN)' : (cfg.label || safeProvider);
+      const insert = db.prepare(`
+        INSERT INTO paiements (eleve_id, type_paiement, montant, date_paiement, annee_id, methode, status, reference_transaction, note, school_id)
+        VALUES (?, ?, ?, ?, ?, ?, 'En attente', ?, ?, ?)
+      `).run(
+        eleve_id,
+        type_paiement || 'Scolarité',
+        numericAmount,
+        date_paiement || new Date().toISOString().split('T')[0],
+        yearId,
+        methodeLabel,
+        cleanRef,
+        `${methodeLabel}${cleanPhone ? ' • Tél payeur: ' + cleanPhone : ''}${reference ? ' • Réf SMS: ' + String(reference).slice(0, 80) : ''}`,
+        req.schoolId
+      );
+
+      res.json({
+        success: true,
+        paymentId: insert.lastInsertRowid,
+        reference: cleanRef,
+        status: 'En attente',
+        merchantPhone: cfg.merchant_phone || '',
+        accountName: cfg.account_name || '',
+        paymentLink: cfg.payment_link || null,
+        instructions: cfg.instructions || ''
+      });
+    } catch (error: any) {
+      console.error("MoMo init error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Track & increment receipt PDF download count (strict school_id + parent ownership check)
+  app.post("/api/paiements/:id/receipt-download", authenticateToken, (req: any, res) => {
+    try {
+      const paymentId = Number(req.params.id);
+      if (!Number.isFinite(paymentId) || paymentId <= 0) {
+        return res.status(400).json({ error: "Identifiant de paiement invalide." });
+      }
+      const schoolId = Number(req.schoolId);
+      const payment = db.prepare("SELECT * FROM paiements WHERE id = ? AND school_id = ?").get(paymentId, schoolId) as any;
+      if (!payment) {
+        return res.status(404).json({ error: "Paiement introuvable." });
+      }
+      const isParent = String(req.user?.role || '').toLowerCase() === 'parent';
+      if (isParent) {
+        const { students: linked } = resolveParentLinkedStudents(req);
+        if (!linked.some(s => Number(s.id) === Number(payment.eleve_id))) {
+          return res.status(403).json({ error: "Vous n'êtes pas autorisé à télécharger ce reçu." });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      db.prepare(`
+        UPDATE paiements
+        SET receipt_download_count = COALESCE(receipt_download_count, 0) + 1,
+            last_receipt_download_at = ?
+        WHERE id = ? AND school_id = ?
+      `).run(nowIso, paymentId, schoolId);
+
+      const yearId = Number(payment.annee_id || getActiveYearId(schoolId) || 0) || null;
+      const students = fetchStudentsWithActiveClass([Number(payment.eleve_id)], schoolId, yearId);
+      const student = students[0];
+      const paySummary = student ? buildPaymentSummaryForStudent(student, yearId, schoolId) : null;
+      const updatedPayment = paySummary?.payments.find((p: any) => Number(p.id) === paymentId) || {
+        ...(db.prepare("SELECT * FROM paiements WHERE id = ? AND school_id = ?").get(paymentId, schoolId) as any),
+        eleve_nom: student?.nom || '',
+        eleve_prenom: student?.prenom || '',
+        eleve_matricule: student?.matricule || '',
+        eleve_classe: student?.classe_nom || ''
+      };
+
+      const schoolInfo = db.prepare(
+        "SELECT id, nom, logo, devise, telephone, email, adresse, slogan, cachet, cachet_config FROM school_info WHERE id = ?"
+      ).get(schoolId) as any;
+      const activeYear = yearId ? db.prepare("SELECT libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
+
+      res.json({
+        success: true,
+        downloadCount: Number(updatedPayment.receipt_download_count || 1),
+        lastDownloadAt: updatedPayment.last_receipt_download_at || nowIso,
+        payment: updatedPayment,
+        schoolInfo: schoolInfo ? {
+          ...schoolInfo,
+          annee_active: activeYear?.libelle || ''
+        } : { nom: 'Établissement Scolaire', annee_active: activeYear?.libelle || '' },
+        stampImage: schoolInfo?.cachet || null
+      });
+    } catch (error: any) {
+      console.error("Receipt download tracking error:", error);
       res.status(500).json({ error: error.message });
     }
   });

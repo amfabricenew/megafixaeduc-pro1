@@ -17,6 +17,10 @@ import {
   FileSpreadsheet,
   BookmarkCheck,
   GraduationCap,
+  Eye,
+  LayoutTemplate,
+  X,
+  Check,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
@@ -26,8 +30,11 @@ import {
   HonorAwardType,
   HonorCertificateOptions,
   HonorStudentEntry,
+  HonorTemplateId,
+  HONOR_TEMPLATE_PRESETS,
   PalmaresSummarySection,
   generateHonorRollCertificatesPdf,
+  generateHonorRollPreviewBlobUrl,
   generatePalmaresSummaryPdf,
 } from '../utils/honorRollPdf';
 
@@ -87,6 +94,41 @@ export default function HonorRollPanel({
   );
   const [selectedStamp, setSelectedStamp] = useState<string | null>(null);
   const [applyingMentions, setApplyingMentions] = useState(false);
+
+  // Template selection (persisted) & live PDF preview modal
+  const [selectedTemplate, setSelectedTemplate] = useState<HonorTemplateId>(() => {
+    try {
+      const saved = localStorage.getItem('honor_roll_template');
+      if (saved && HONOR_TEMPLATE_PRESETS.some(p => p.id === saved)) {
+        return saved as HonorTemplateId;
+      }
+    } catch {}
+    return 'classique_royal';
+  });
+  const [previewState, setPreviewState] = useState<{
+    url: string;
+    title: string;
+    templateId: HonorTemplateId;
+    entry: HonorStudentEntry;
+    scopeTitle: string;
+    scopeCategory: HonorCertificateOptions['scopeCategory'];
+    awardOverride?: HonorAwardType;
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('honor_roll_template', selectedTemplate);
+    } catch {}
+  }, [selectedTemplate]);
+
+  useEffect(() => {
+    return () => {
+      if (previewState?.url) {
+        try { URL.revokeObjectURL(previewState.url); } catch {}
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewState?.url]);
 
   // Search / filter in sub-tabs
   const [subjectFilterId, setSubjectFilterId] = useState<string>('');
@@ -199,7 +241,69 @@ export default function HonorRollPanel({
     stampDataUrl: selectedStamp,
     gradingScale: data?.gradingScale || 20,
     topN,
+    template: selectedTemplate,
   });
+
+  const openTemplatePreview = (
+    templateOverride?: HonorTemplateId,
+    entryOverride?: HonorStudentEntry,
+    scopeTitleOverride?: string,
+    scopeCatOverride?: HonorCertificateOptions['scopeCategory'],
+    awardOverride?: HonorAwardType
+  ) => {
+    const tplId = templateOverride || selectedTemplate;
+    const firstGroup = activeGroups.find(g => g.honorees.length > 0);
+    const fallbackEntry: HonorStudentEntry = {
+      id: 0,
+      matricule: 'ELV-2025-001',
+      nom: 'MENSAH',
+      prenom: 'Amina',
+      sexe: 'F',
+      classe_nom: cycle === 'primaire' ? 'CM2 A' : '3ème A',
+      rang: 1,
+      moyenne: (data?.gradingScale || 20) === 10 ? 9.25 : 18.4,
+      seuilLabel: 'Seuil 3',
+      seuilAtteint: true,
+      isPrimaryCycle: cycle === 'primaire',
+      mentionAuto: 'Félicitations',
+    };
+    const entry = entryOverride || firstGroup?.honorees[0] || fallbackEntry;
+    const scopeTitle = scopeTitleOverride || firstGroup?.scopeTitle || `Classe de ${entry.classe_nom}`;
+    const scopeCategory = scopeCatOverride || firstGroup?.scopeCategory || 'classe';
+    const opts: HonorCertificateOptions = {
+      ...buildBaseCertOptions(scopeTitle, scopeCategory, awardOverride),
+      template: tplId,
+    };
+    try {
+      const url = generateHonorRollPreviewBlobUrl(entry, opts);
+      const presetLabel = HONOR_TEMPLATE_PRESETS.find(p => p.id === tplId)?.label || 'Modèle';
+      setPreviewState(prev => {
+        if (prev?.url) {
+          try { URL.revokeObjectURL(prev.url); } catch {}
+        }
+        return {
+          url,
+          title: `${presetLabel} — ${entry.nom.toUpperCase()} ${entry.prenom}`,
+          templateId: tplId,
+          entry,
+          scopeTitle,
+          scopeCategory,
+          awardOverride,
+        };
+      });
+    } catch {
+      toast.error("Impossible de générer l'aperçu du diplôme.");
+    }
+  };
+
+  const closePreview = () => {
+    setPreviewState(prev => {
+      if (prev?.url) {
+        try { URL.revokeObjectURL(prev.url); } catch {}
+      }
+      return null;
+    });
+  };
 
   const handleApplyMentionsToBulletins = async (studentIds: number[]) => {
     if (!studentIds.length || !data?.selectedAnneeId) return;
@@ -564,6 +668,127 @@ export default function HonorRollPanel({
           </div>
         )}
 
+        {/* Template Selector (Visual Cards) */}
+        <div className="border-t border-slate-100 pt-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700">
+              <LayoutTemplate size={15} className="text-primary-600" />
+              <span>Modèle de diplôme (Tableau d'honneur)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => openTemplatePreview()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors"
+            >
+              <Eye size={13} />
+              <span>Aperçu PDF du modèle</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {HONOR_TEMPLATE_PRESETS.map((tpl) => {
+              const isSelected = selectedTemplate === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => setSelectedTemplate(tpl.id)}
+                  className={`group relative text-left rounded-2xl p-2.5 border-2 transition-all bg-white ${
+                    isSelected
+                      ? 'border-primary-600 ring-2 ring-primary-100 shadow-sm'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {isSelected && (
+                    <span className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-primary-600 text-white flex items-center justify-center shadow-xs">
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                  )}
+
+                  {/* Miniature Certificate Preview */}
+                  <div className="w-full aspect-[1.414/1] rounded-lg bg-white border border-slate-200 overflow-hidden mb-2 relative p-1.5 flex flex-col items-center justify-between">
+                    {tpl.id === 'classique_royal' && (
+                      <>
+                        <div className="absolute inset-1 border-2 border-[#142a60] pointer-events-none" />
+                        <div className="absolute inset-[7px] border border-[#925e06] pointer-events-none" />
+                        <div className="w-2/3 h-1 rounded-full bg-[#142a60] mt-2" />
+                        <div className="w-4/5 h-2.5 rounded-xs bg-[#142a60] flex items-center justify-center">
+                          <div className="w-1/2 h-0.5 bg-white" />
+                        </div>
+                        <div className="w-1/2 h-1 rounded-full bg-black" />
+                        <div className="w-3/5 h-0.5 bg-[#925e06] mb-1.5" />
+                      </>
+                    )}
+                    {tpl.id === 'laurier_prestige' && (
+                      <>
+                        <div className="absolute inset-1 border-2 border-[#925e06] pointer-events-none" />
+                        <div className="absolute inset-[7px] border border-dashed border-[#5b3a05] pointer-events-none" />
+                        <div className="w-1/2 h-1 rounded-full bg-[#5b3a05] mt-2" />
+                        <div className="w-4/5 h-2.5 border-y border-[#925e06] bg-amber-50/70 flex items-center justify-center">
+                          <div className="w-2/3 h-0.5 bg-[#5b3a05]" />
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[7px] text-[#925e06] font-bold">✦</span>
+                          <div className="w-8 h-1 rounded-full bg-black" />
+                          <span className="text-[7px] text-[#925e06] font-bold">✦</span>
+                        </div>
+                        <div className="w-1/3 h-0.5 bg-slate-800 mb-1.5" />
+                      </>
+                    )}
+                    {tpl.id === 'moderne_epure' && (
+                      <>
+                        <div className="absolute left-0 top-0 bottom-0 w-2.5 bg-[#065f46]" />
+                        <div className="w-full pl-3 pr-1 h-full flex flex-col justify-between py-1">
+                          <div className="w-2/3 h-1 rounded-full bg-slate-800" />
+                          <div className="w-4/5 h-2.5 rounded-xs border-l-2 border-[#065f46] pl-1 flex items-center">
+                            <div className="w-full h-1 bg-[#065f46]" />
+                          </div>
+                          <div className="w-3/4 h-1.5 rounded-full bg-black" />
+                          <div className="w-1/2 h-0.5 bg-slate-400" />
+                        </div>
+                      </>
+                    )}
+                    {tpl.id === 'minimaliste_noir' && (
+                      <>
+                        <div className="absolute inset-1 border-2 border-black pointer-events-none" />
+                        <div className="absolute inset-[7px] border border-black pointer-events-none" />
+                        <div className="w-1/2 h-1 rounded-full bg-black mt-2" />
+                        <div className="w-4/5 h-2.5 border border-black flex items-center justify-center">
+                          <div className="w-2/3 h-0.5 bg-black" />
+                        </div>
+                        <div className="w-3/5 h-1 rounded-full bg-black" />
+                        <div className="w-1/2 h-0.5 bg-black mb-1.5" />
+                      </>
+                    )}
+                    {tpl.id === 'officiel_ruban' && (
+                      <>
+                        <div className="absolute inset-1 border-2 border-[#431478] pointer-events-none" />
+                        <div className="absolute inset-[6px] border border-[#925e06] pointer-events-none" />
+                        <div className="w-1/2 h-1 rounded-full bg-[#431478] mt-1.5" />
+                        <div className="w-4/5 h-2 bg-[#431478] rounded-xs" />
+                        <div className="flex items-center justify-center gap-1.5 w-full">
+                          <div className="w-3.5 h-3.5 rounded-full border border-[#925e06] bg-amber-50 flex items-center justify-center text-[6px] font-black text-[#431478]">1er</div>
+                          <div className="w-10 h-1 rounded-full bg-black" />
+                        </div>
+                        <div className="w-2/3 h-0.5 bg-[#431478] mb-1" />
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-black text-slate-900 leading-tight truncate">
+                      {tpl.label}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-snug line-clamp-2 mt-0.5">
+                    {tpl.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Collapsible Personalization */}
         <div className="border-t border-slate-100 pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -901,6 +1126,21 @@ export default function HonorRollPanel({
                                   <button
                                     type="button"
                                     onClick={() =>
+                                      openTemplatePreview(
+                                        selectedTemplate,
+                                        { ...student, scopeLabel: group.scopeTitle },
+                                        group.scopeTitle,
+                                        group.scopeCategory
+                                      )
+                                    }
+                                    className="inline-flex items-center justify-center p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-lg transition-colors"
+                                    title="Aperçu du diplôme PDF"
+                                  >
+                                    <Eye size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
                                       generateHonorRollCertificatesPdf(
                                         [{ ...student, scopeLabel: group.scopeTitle }],
                                         buildBaseCertOptions(group.scopeTitle, group.scopeCategory),
@@ -1167,6 +1407,120 @@ export default function HonorRollPanel({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* In-app PDF Template Preview Modal */}
+      {previewState && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={closePreview}
+        >
+          <div
+            className="bg-white rounded-3xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                  Aperçu — {previewState.title}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Changez de modèle ci-dessous pour comparer le rendu avant impression.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    generateHonorRollCertificatesPdf(
+                      [previewState.entry],
+                      {
+                        ...buildBaseCertOptions(
+                          previewState.scopeTitle,
+                          previewState.scopeCategory,
+                          previewState.awardOverride
+                        ),
+                        template: previewState.templateId,
+                      },
+                      'download'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-xs font-bold transition-colors"
+                >
+                  <Download size={14} />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    generateHonorRollCertificatesPdf(
+                      [previewState.entry],
+                      {
+                        ...buildBaseCertOptions(
+                          previewState.scopeTitle,
+                          previewState.scopeCategory,
+                          previewState.awardOverride
+                        ),
+                        template: previewState.templateId,
+                      },
+                      'print'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors"
+                >
+                  <Printer size={14} />
+                  <span>Imprimer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closePreview}
+                  className="p-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors"
+                  aria-label="Fermer l'aperçu"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Template Switcher Bar */}
+            <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-slate-100 flex flex-wrap items-center gap-1.5">
+              {HONOR_TEMPLATE_PRESETS.map(tpl => {
+                const active = previewState.templateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedTemplate(tpl.id);
+                      openTemplatePreview(
+                        tpl.id,
+                        previewState.entry,
+                        previewState.scopeTitle,
+                        previewState.scopeCategory,
+                        previewState.awardOverride
+                      );
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                      active
+                        ? 'bg-primary-600 text-white border-primary-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-primary-300'
+                    }`}
+                  >
+                    {tpl.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex-1 bg-slate-200/80 min-h-[60vh] overflow-hidden">
+              <iframe
+                src={previewState.url}
+                title={previewState.title}
+                className="w-full h-full min-h-[60vh] border-0"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -8,6 +8,65 @@ export type HonorAwardType =
   | 'separate_both'
   | 'matiere';
 
+export type HonorTemplateId =
+  | 'classique_royal'
+  | 'laurier_prestige'
+  | 'moderne_epure'
+  | 'minimaliste_noir'
+  | 'officiel_ruban';
+
+export interface HonorTemplatePreset {
+  id: HonorTemplateId;
+  label: string;
+  description: string;
+  primaryHex: string;
+  accentHex: string;
+  badgeText: string;
+}
+
+export const HONOR_TEMPLATE_PRESETS: HonorTemplatePreset[] = [
+  {
+    id: 'classique_royal',
+    label: 'Classique Officiel',
+    description: 'Double cadre marine & or avec ornements d\'angle et ruban institutionnel.',
+    primaryHex: '#142a60',
+    accentHex: '#925e06',
+    badgeText: 'Recommandé',
+  },
+  {
+    id: 'laurier_prestige',
+    label: 'Prestige & Laurier',
+    description: 'Cadre or fin et palmes de laurier encadrant le nom du lauréat.',
+    primaryHex: '#5b3a05',
+    accentHex: '#0f172a',
+    badgeText: 'Cérémonial',
+  },
+  {
+    id: 'moderne_epure',
+    label: 'Moderne Épuré',
+    description: 'Bande latérale verticale sobre, typographie contemporaine, économe en encre.',
+    primaryHex: '#065f46',
+    accentHex: '#0f172a',
+    badgeText: 'Épuré',
+  },
+  {
+    id: 'minimaliste_noir',
+    label: 'Éco Noir & Blanc',
+    description: '100 % noir sur fond blanc, parfait pour photocopies et imprimantes laser.',
+    primaryHex: '#000000',
+    accentHex: '#000000',
+    badgeText: 'Impression Éco',
+  },
+  {
+    id: 'officiel_ruban',
+    label: 'Diplôme Académique',
+    description: 'Quadruple filet symétrique, médaillon de rang circulaire et bandeau souligné.',
+    primaryHex: '#431478',
+    accentHex: '#925e06',
+    badgeText: 'Solennel',
+  },
+];
+
 export interface HonorStudentEntry {
   id: number;
   matricule?: string;
@@ -51,6 +110,7 @@ export interface HonorCertificateOptions {
   gradingScale?: number;
   topN?: number;
   filename?: string;
+  template?: HonorTemplateId;
 }
 
 export interface PalmaresSummarySection {
@@ -106,6 +166,45 @@ const drawCornerOrnament = (doc: jsPDF, x: number, y: number, dx: number, dy: nu
   doc.circle(x + dx * 2, y + dy * 2, 0.9, 'F');
 };
 
+const drawLaurelSprig = (
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  side: -1 | 1,
+  color: [number, number, number]
+) => {
+  doc.setDrawColor(color[0], color[1], color[2]);
+  doc.setFillColor(color[0], color[1], color[2]);
+  doc.setLineWidth(0.5);
+  const steps = 6;
+  const radius = 14;
+  for (let i = 0; i < steps; i++) {
+    const angle = (-65 + i * 24) * (Math.PI / 180);
+    const x = cx + side * Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    const leafAngle = angle + (side === 1 ? 0.35 : -0.35);
+    doc.ellipse(x, y, 2.5, 1.0, 'F');
+    doc.line(
+      x - Math.cos(leafAngle) * 1.8,
+      y - Math.sin(leafAngle) * 1.8,
+      x + Math.cos(leafAngle) * 1.8,
+      y + Math.sin(leafAngle) * 1.8
+    );
+  }
+  // Curved stem
+  doc.setLineWidth(0.45);
+  for (let i = 0; i < steps - 1; i++) {
+    const a1 = (-65 + i * 24) * (Math.PI / 180);
+    const a2 = (-65 + (i + 1) * 24) * (Math.PI / 180);
+    doc.line(
+      cx + side * Math.cos(a1) * (radius - 0.5),
+      cy + Math.sin(a1) * (radius - 0.5),
+      cx + side * Math.cos(a2) * (radius - 0.5),
+      cy + Math.sin(a2) * (radius - 0.5)
+    );
+  }
+};
+
 const drawSingleCertificatePage = (
   doc: jsPDF,
   entry: HonorStudentEntry,
@@ -116,70 +215,173 @@ const drawSingleCertificatePage = (
   const pageH = 210;
   const cx = pageW / 2;
   const scale = options.gradingScale || 20;
+  const tpl: HonorTemplateId = options.template || 'classique_royal';
 
   // Palette optimized for crisp printing on white paper
-  const palettes: Record<typeof effectiveType, { primary: [number, number, number]; accent: [number, number, number]; lightTint: [number, number, number]; defaultTitle: string; defaultSubtitle: string }> = {
+  const basePalettes: Record<typeof effectiveType, { primary: [number, number, number]; accent: [number, number, number]; lightTint: [number, number, number]; defaultTitle: string; defaultSubtitle: string }> = {
     tableau_honneur: {
-      primary: [20, 42, 96],     // Deep navy
-      accent: [146, 94, 6],      // Deep gold/bronze (crisp ink on paper)
+      primary: [20, 42, 96],
+      accent: [146, 94, 6],
       lightTint: [248, 245, 236],
       defaultTitle: "TABLEAU D'HONNEUR",
       defaultSubtitle: "CERTIFICAT DE MÉRITE ET D'EXCELLENCE SCOLAIRE",
     },
     felicitations: {
-      primary: [6, 95, 70],      // Deep emerald
-      accent: [146, 94, 6],      // Deep bronze/gold
+      primary: [6, 95, 70],
+      accent: [146, 94, 6],
       lightTint: [240, 248, 244],
       defaultTitle: "DIPLÔME DE FÉLICITATIONS",
       defaultSubtitle: "FÉLICITATIONS OFFICIELLES DU CONSEIL DE CLASSE",
     },
     both: {
-      primary: [20, 42, 96],     // Deep navy
-      accent: [6, 95, 70],       // Deep emerald
+      primary: [20, 42, 96],
+      accent: [6, 95, 70],
       lightTint: [243, 246, 250],
       defaultTitle: "TABLEAU D'HONNEUR & FÉLICITATIONS",
       defaultSubtitle: "DISTINCTION D'EXCELLENCE ACADÉMIQUE",
     },
     matiere: {
-      primary: [67, 20, 120],    // Deep institutional purple
-      accent: [146, 94, 6],      // Deep bronze/gold
+      primary: [67, 20, 120],
+      accent: [146, 94, 6],
       lightTint: [246, 244, 252],
       defaultTitle: `EXCELLENCE EN ${(entry.matiere_nom || 'MATIÈRE').toUpperCase()}`,
       defaultSubtitle: "DIPLÔME DU MEILLEUR RÉSULTAT DISCIPLINAIRE",
     },
   };
 
-  const pal = palettes[effectiveType];
+  const rawPal = basePalettes[effectiveType];
+  const pal =
+    tpl === 'minimaliste_noir'
+      ? {
+          ...rawPal,
+          primary: [0, 0, 0] as [number, number, number],
+          accent: [0, 0, 0] as [number, number, number],
+          lightTint: [255, 255, 255] as [number, number, number],
+        }
+      : tpl === 'laurier_prestige'
+      ? {
+          ...rawPal,
+          primary: [91, 58, 5] as [number, number, number],
+          accent: [15, 23, 42] as [number, number, number],
+          lightTint: [250, 247, 239] as [number, number, number],
+        }
+      : tpl === 'moderne_epure'
+      ? {
+          ...rawPal,
+          primary: [6, 95, 70] as [number, number, number],
+          accent: [15, 23, 42] as [number, number, number],
+          lightTint: [244, 248, 246] as [number, number, number],
+        }
+      : tpl === 'officiel_ruban'
+      ? {
+          ...rawPal,
+          primary: [67, 20, 120] as [number, number, number],
+          accent: [146, 94, 6] as [number, number, number],
+          lightTint: [248, 246, 252] as [number, number, number],
+        }
+      : rawPal;
+
+  const isModern = tpl === 'moderne_epure';
+  const isMono = tpl === 'minimaliste_noir';
+  const isLaurel = tpl === 'laurier_prestige';
+  const isAcademic = tpl === 'officiel_ruban';
 
   // White base page (print-friendly)
   doc.setFillColor(255, 255, 255);
   doc.rect(0, 0, pageW, pageH, 'F');
 
-  // Subtle decorative outer/inner frame (sharp lines, minimal ink)
-  doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.setLineWidth(2.4);
-  doc.rect(9, 9, pageW - 18, pageH - 18, 'S');
+  // === TEMPLATE-SPECIFIC FRAMES & ORNAMENTS ===
+  if (isModern) {
+    // Sleek vertical accent bar left + thin horizontal baseline
+    doc.setFillColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.rect(0, 0, 14, pageH, 'F');
+    doc.setFillColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.rect(14, 0, 1.5, pageH, 'F');
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.rect(20, 10, pageW - 30, pageH - 20, 'S');
+  } else if (isMono) {
+    // Ultra-clean black-and-white geometric frame (zero color ink)
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(1.6);
+    doc.rect(10, 10, pageW - 20, pageH - 20, 'S');
+    doc.setLineWidth(0.4);
+    doc.rect(13, 13, pageW - 26, pageH - 26, 'S');
+    // Small black corner squares
+    const sq = 3;
+    doc.setFillColor(0, 0, 0);
+    doc.rect(10, 10, sq, sq, 'F');
+    doc.rect(pageW - 10 - sq, 10, sq, sq, 'F');
+    doc.rect(10, pageH - 10 - sq, sq, sq, 'F');
+    doc.rect(pageW - 10 - sq, pageH - 10 - sq, sq, sq, 'F');
+  } else if (isLaurel) {
+    // Prestige gold-bronze double border with soft inner dots
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(1.8);
+    doc.rect(9, 9, pageW - 18, pageH - 18, 'S');
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setLineWidth(0.4);
+    doc.rect(12, 12, pageW - 24, pageH - 24, 'S');
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(0.8);
+    doc.rect(14.5, 14.5, pageW - 29, pageH - 29, 'S');
+    drawCornerOrnament(doc, 16.5, 16.5, 1, 1, pal.primary);
+    drawCornerOrnament(doc, pageW - 16.5, 16.5, -1, 1, pal.primary);
+    drawCornerOrnament(doc, 16.5, pageH - 16.5, 1, -1, pal.primary);
+    drawCornerOrnament(doc, pageW - 16.5, pageH - 16.5, -1, -1, pal.primary);
+  } else if (isAcademic) {
+    // Quadruple symmetrical border + top/bottom crest notches
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(2.6);
+    doc.rect(8, 8, pageW - 16, pageH - 16, 'S');
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setLineWidth(0.9);
+    doc.rect(11.5, 11.5, pageW - 23, pageH - 23, 'S');
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(0.35);
+    doc.rect(13.5, 13.5, pageW - 27, pageH - 27, 'S');
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setLineWidth(0.35);
+    doc.rect(15.5, 15.5, pageW - 31, pageH - 31, 'S');
+    // Subtle corner diamonds
+    [
+      [15.5, 15.5],
+      [pageW - 15.5, 15.5],
+      [15.5, pageH - 15.5],
+      [pageW - 15.5, pageH - 15.5],
+    ].forEach(([dx, dy]) => {
+      doc.setFillColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+      doc.circle(dx, dy, 1.8, 'F');
+      doc.setFillColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+      doc.circle(dx, dy, 0.9, 'F');
+    });
+  } else {
+    // classique_royal
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(2.4);
+    doc.rect(9, 9, pageW - 18, pageH - 18, 'S');
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setLineWidth(0.7);
+    doc.rect(12.5, 12.5, pageW - 25, pageH - 25, 'S');
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(0.35);
+    doc.rect(14.5, 14.5, pageW - 29, pageH - 29, 'S');
+    drawCornerOrnament(doc, 16, 16, 1, 1, pal.accent);
+    drawCornerOrnament(doc, pageW - 16, 16, -1, 1, pal.accent);
+    drawCornerOrnament(doc, 16, pageH - 16, 1, -1, pal.accent);
+    drawCornerOrnament(doc, pageW - 16, pageH - 16, -1, -1, pal.accent);
+  }
 
-  doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.setLineWidth(0.7);
-  doc.rect(12.5, 12.5, pageW - 25, pageH - 25, 'S');
+  // Adjust center slightly right for modern sidebar template
+  const contentCx = isModern ? cx + 4 : cx;
+  const logoX = isModern ? 27 : 24;
 
-  doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.setLineWidth(0.35);
-  doc.rect(14.5, 14.5, pageW - 29, pageH - 29, 'S');
-
-  // Four corner flourishes
-  drawCornerOrnament(doc, 16, 16, 1, 1, pal.accent);
-  drawCornerOrnament(doc, pageW - 16, 16, -1, 1, pal.accent);
-  drawCornerOrnament(doc, 16, pageH - 16, 1, -1, pal.accent);
-  drawCornerOrnament(doc, pageW - 16, pageH - 16, -1, -1, pal.accent);
-
-  // Header band: logo left, school identity centered, official badge right
-  const hasLogo = tryAddImage(doc, options.schoolLogo, 24, 21, 22, 22);
+  // Header band: logo left, school identity centered, academic year badge right
+  const hasLogo = tryAddImage(doc, options.schoolLogo, logoX, 20, 22, 22);
   if (!hasLogo) {
     doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
     doc.setLineWidth(0.5);
-    doc.circle(35, 32, 9.5, 'S');
+    doc.circle(logoX + 11, 31, 9.5, 'S');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
@@ -189,37 +391,37 @@ const drawSingleCertificatePage = (
       .slice(0, 2)
       .map(w => w[0]?.toUpperCase() || '')
       .join('');
-    doc.text(initials || 'EP', 35, 34, { align: 'center' });
+    doc.text(initials || 'EP', logoX + 11, 33, { align: 'center' });
   }
 
-  let headerY = 25;
+  let headerY = 24;
   if (options.republique) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(options.republique.toUpperCase(), cx, headerY, { align: 'center' });
+    doc.text(options.republique.toUpperCase(), contentCx, headerY, { align: 'center' });
     headerY += 4.2;
   }
   if (options.ministere) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.4);
     doc.setTextColor(0, 0, 0);
-    doc.text(options.ministere, cx, headerY, { align: 'center' });
+    doc.text(options.ministere, contentCx, headerY, { align: 'center', maxWidth: 175 });
     headerY += 4.5;
   }
 
-  doc.setFont('times', 'bold');
-  doc.setFontSize(17);
-  doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), cx, headerY + 2, { align: 'center', maxWidth: 185 });
+  doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
+  doc.setFontSize(isModern ? 15.5 : 17);
+  doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), contentCx, headerY + 2, { align: 'center', maxWidth: 185 });
   headerY += 7.5;
 
   const contactBits = [options.schoolAddress, options.schoolPhone, options.schoolEmail].filter(Boolean);
   if (contactBits.length > 0) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.8);
     doc.setTextColor(0, 0, 0);
-    doc.text(contactBits.join('  •  '), cx, headerY, { align: 'center', maxWidth: 195 });
+    doc.text(contactBits.join('  •  '), contentCx, headerY, { align: 'center', maxWidth: 195 });
     headerY += 4;
   }
 
@@ -227,64 +429,114 @@ const drawSingleCertificatePage = (
   doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
   doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
   doc.setLineWidth(0.5);
-  doc.roundedRect(pageW - 66, 22, 42, 16, 2, 2, 'FD');
+  doc.roundedRect(pageW - 66, 21, 42, 16, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7);
+  doc.setFontSize(6.8);
   doc.setTextColor(0, 0, 0);
-  doc.text('ANNÉE SCOLAIRE', pageW - 45, 27.5, { align: 'center' });
+  doc.text('ANNÉE SCOLAIRE', pageW - 45, 26.8, { align: 'center' });
   doc.setFontSize(9.5);
-  doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.text(options.anneeScolaire || '—', pageW - 45, 34, { align: 'center' });
+  doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+  doc.text(options.anneeScolaire || '—', pageW - 45, 33.2, { align: 'center' });
 
   // Horizontal divider under header
   doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.setLineWidth(0.8);
-  doc.line(30, 47, pageW - 30, 47);
+  doc.setLineWidth(isMono ? 0.6 : 0.8);
+  doc.line(isModern ? 28 : 30, 46.5, pageW - 24, 46.5);
 
-  // Main certificate title ribbon
+  // Main certificate title
   const titleText = (options.customTitle && options.customTitle.trim())
     ? options.customTitle.trim().toUpperCase()
-    : pal.defaultTitle;
+    : rawPal.defaultTitle;
 
-  doc.setFillColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.roundedRect(cx - 102, 53, 204, 16, 2.5, 2.5, 'F');
-  doc.setFont('times', 'bold');
-  doc.setFontSize(effectiveType === 'both' ? 16.5 : 20);
-  doc.setTextColor(255, 255, 255);
-  doc.text(titleText, cx, 63.5, { align: 'center', maxWidth: 196 });
+  if (isMono) {
+    // Print-eco outlined black box (zero solid fill)
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(1.0);
+    doc.rect(contentCx - 102, 52, 204, 16, 'S');
+    doc.setLineWidth(0.35);
+    doc.rect(contentCx - 100.5, 53.5, 201, 13, 'S');
+    doc.setFont('times', 'bold');
+    doc.setFontSize(effectiveType === 'both' ? 16.5 : 20);
+    doc.setTextColor(0, 0, 0);
+    doc.text(titleText, contentCx, 62.8, { align: 'center', maxWidth: 194 });
+  } else if (isModern) {
+    // Minimal left-aligned accent underline heading
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(effectiveType === 'both' ? 18 : 21.5);
+    doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.text(titleText, contentCx, 62.5, { align: 'center', maxWidth: 220 });
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(1.2);
+    doc.line(contentCx - 48, 66.5, contentCx + 48, 66.5);
+  } else if (isLaurel) {
+    // Refined double-ruled title band on light tint
+    doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
+    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setLineWidth(0.8);
+    doc.rect(contentCx - 104, 52, 208, 16, 'FD');
+    doc.setLineWidth(0.35);
+    doc.line(contentCx - 104, 54, contentCx + 104, 54);
+    doc.line(contentCx - 104, 66, contentCx + 104, 66);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(effectiveType === 'both' ? 16.5 : 20);
+    doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.text(titleText, contentCx, 62.5, { align: 'center', maxWidth: 196 });
+  } else {
+    // classique_royal & officiel_ruban solid ribbon
+    doc.setFillColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.roundedRect(contentCx - 102, 52.5, 204, 16, isAcademic ? 0.8 : 2.5, isAcademic ? 0.8 : 2.5, 'F');
+    if (isAcademic) {
+      doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+      doc.setLineWidth(0.5);
+      doc.rect(contentCx - 100.2, 54.3, 200.4, 12.4, 'S');
+    }
+    doc.setFont('times', 'bold');
+    doc.setFontSize(effectiveType === 'both' ? 16.5 : 20);
+    doc.setTextColor(255, 255, 255);
+    doc.text(titleText, contentCx, 63, { align: 'center', maxWidth: 196 });
+  }
 
   // Subtitle + Period
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.setTextColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.text(pal.defaultSubtitle, cx, 75.5, { align: 'center' });
+  doc.setTextColor(isMono ? 0 : pal.accent[0], isMono ? 0 : pal.accent[1], isMono ? 0 : pal.accent[2]);
+  doc.text(rawPal.defaultSubtitle, contentCx, 75, { align: 'center' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(0, 0, 0);
   const scopeLabel = entry.scopeLabel || options.scopeTitle;
-  doc.text(`${options.periodeLabel}  •  ${scopeLabel}`, cx, 82.5, { align: 'center', maxWidth: 230 });
+  doc.text(`${options.periodeLabel}  •  ${scopeLabel}`, contentCx, 82, { align: 'center', maxWidth: 230 });
 
   // Lead-in sentence
-  doc.setFont('times', 'italic');
-  doc.setFontSize(12);
+  doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
+  doc.setFontSize(11.5);
   doc.setTextColor(0, 0, 0);
-  doc.text('La Direction et le Conseil de Classe décernent la présente distinction à :', cx, 94, { align: 'center' });
+  doc.text('La Direction et le Conseil de Classe décernent la présente distinction à :', contentCx, 93, { align: 'center' });
 
-  // Student Name centerpiece
+  // Student Name centerpiece (with optional laurel sprigs on laurier_prestige)
   const fullName = `${(entry.nom || '').toUpperCase()} ${entry.prenom || ''}`.trim();
-  doc.setFont('times', 'bold');
-  doc.setFontSize(26);
+  const nameY = 107.5;
+  if (isLaurel) {
+    const spread = Math.min(108, Math.max(76, fullName.length * 3.5 + 18));
+    drawLaurelSprig(doc, contentCx - spread, nameY - 3, -1, pal.primary);
+    drawLaurelSprig(doc, contentCx + spread, nameY - 3, 1, pal.primary);
+  }
+  doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
+  doc.setFontSize(isModern ? 24 : 26);
   doc.setTextColor(0, 0, 0);
-  doc.text(fullName, cx, 108, { align: 'center', maxWidth: 240 });
+  doc.text(fullName, contentCx, nameY, { align: 'center', maxWidth: 220 });
 
   // Crisp underline beneath student name
-  const nameLineHalf = Math.min(100, Math.max(55, fullName.length * 3.1));
-  doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.setLineWidth(1.0);
-  doc.line(cx - nameLineHalf, 111.5, cx + nameLineHalf, 111.5);
+  const nameLineHalf = Math.min(98, Math.max(55, fullName.length * 3.0));
+  doc.setDrawColor(isMono ? 0 : pal.accent[0], isMono ? 0 : pal.accent[1], isMono ? 0 : pal.accent[2]);
+  doc.setLineWidth(isAcademic ? 0.5 : 1.0);
+  doc.line(contentCx - nameLineHalf, 111, contentCx + nameLineHalf, 111);
+  if (isAcademic) {
+    doc.line(contentCx - nameLineHalf + 10, 112.5, contentCx + nameLineHalf - 10, 112.5);
+  }
 
-  // Student meta line (Classe / Niveau / Matricule)
+  // Student meta line
   const metaParts: string[] = [];
   if (entry.classe_nom) metaParts.push(`Classe : ${entry.classe_nom}`);
   if (entry.niveau && !entry.classe_nom?.toLowerCase().includes(entry.niveau.toLowerCase())) {
@@ -294,60 +546,83 @@ const drawSingleCertificatePage = (
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(0, 0, 0);
-  doc.text(metaParts.join('   |   '), cx, 119.5, { align: 'center' });
+  doc.text(metaParts.join('   |   '), contentCx, 119.5, { align: 'center' });
 
-  // Stats pills row (Rank, Average, and Seuil for Maternelle/Primaire OR Subject for matiere)
+  // Stats row
   const showSeuilBox = Boolean(entry.isPrimaryCycle && entry.seuilLabel && effectiveType !== 'matiere');
   const boxCount = showSeuilBox ? 3 : 2;
   const boxW = showSeuilBox ? 64 : 78;
   const boxGap = 10;
   const totalBoxesW = boxCount * boxW + (boxCount - 1) * boxGap;
-  let bx = cx - totalBoxesW / 2;
+  let bx = contentCx - totalBoxesW / 2;
   const by = 126;
   const bh = 20;
 
-  // Box 1: Rank
-  doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
-  doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  doc.setLineWidth(0.5);
-  doc.roundedRect(bx, by, boxW, bh, 2, 2, 'FD');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(0, 0, 0);
-  doc.text('CLASSEMENT', bx + boxW / 2, by + 6, { align: 'center' });
-  doc.setFont('times', 'bold');
-  doc.setFontSize(14);
-  doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-  const rankText = `${formatRank(entry.rang, entry.sexe)}${entry.effectif ? ` / ${entry.effectif}` : ''}`;
-  doc.text(rankText, bx + boxW / 2, by + 14.5, { align: 'center' });
-  bx += boxW + boxGap;
+  if (isAcademic) {
+    // Circular medallion on the left for rank + clean rectangle stats
+    const medX = contentCx - 80;
+    const medY = by + 10;
+    doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setLineWidth(0.9);
+    doc.circle(medX, medY, 12.5, 'FD');
+    doc.setLineWidth(0.35);
+    doc.circle(medX, medY, 10.5, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.setTextColor(0, 0, 0);
+    doc.text('RANG', medX, medY - 4, { align: 'center' });
+    doc.setFont('times', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.text(`${formatRank(entry.rang, entry.sexe)}${entry.effectif ? `/${entry.effectif}` : ''}`, medX, medY + 3.5, { align: 'center' });
+
+    bx = contentCx - 52;
+  } else {
+    // Box 1: Rank
+    doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
+    doc.setDrawColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(bx, by, boxW, bh, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text('CLASSEMENT', bx + boxW / 2, by + 6, { align: 'center' });
+    doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+    const rankText = `${formatRank(entry.rang, entry.sexe)}${entry.effectif ? ` / ${entry.effectif}` : ''}`;
+    doc.text(rankText, bx + boxW / 2, by + 14.5, { align: 'center' });
+    bx += boxW + boxGap;
+  }
 
   // Box 2: Moyenne
   doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
-  doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.roundedRect(bx, by, boxW, bh, 2, 2, 'FD');
+  doc.setDrawColor(isMono ? 0 : pal.accent[0], isMono ? 0 : pal.accent[1], isMono ? 0 : pal.accent[2]);
+  doc.setLineWidth(0.5);
+  doc.roundedRect(bx, by, boxW, bh, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(0, 0, 0);
   doc.text(effectiveType === 'matiere' ? 'NOTE / MOYENNE' : 'MOYENNE GÉNÉRALE', bx + boxW / 2, by + 6, { align: 'center' });
-  doc.setFont('times', 'bold');
+  doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
   doc.setFontSize(14);
-  doc.setTextColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+  doc.setTextColor(isMono ? 0 : pal.accent[0], isMono ? 0 : pal.accent[1], isMono ? 0 : pal.accent[2]);
   doc.text(formatScore(entry.moyenne, scale), bx + boxW / 2, by + 14.5, { align: 'center' });
   bx += boxW + boxGap;
 
   // Box 3 (Maternelle & Primaire only): Seuil de réussite
   if (showSeuilBox) {
     doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
-    doc.setDrawColor(pal.primary[0], pal.primary[1], pal.primary[2]);
-    doc.roundedRect(bx, by, boxW, bh, 2, 2, 'FD');
+    doc.setDrawColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+    doc.roundedRect(bx, by, boxW, bh, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(0, 0, 0);
     doc.text('SEUIL DE RÉUSSITE', bx + boxW / 2, by + 6, { align: 'center' });
-    doc.setFont('times', 'bold');
+    doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
     doc.setFontSize(12.5);
-    doc.setTextColor(pal.primary[0], pal.primary[1], pal.primary[2]);
+    doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
     doc.text(`${entry.seuilLabel} (${entry.seuilAtteint ? 'Atteint' : 'Non atteint'})`, bx + boxW / 2, by + 14.5, { align: 'center' });
   }
 
@@ -365,30 +640,28 @@ const drawSingleCertificatePage = (
     ? options.customCitation.trim()
     : defaultCitation;
 
-  doc.setFont('times', 'italic');
+  doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
   doc.setFontSize(11);
   doc.setTextColor(0, 0, 0);
-  doc.text(`« ${citation} »`, cx, 156, { align: 'center', maxWidth: 230 });
+  doc.text(`« ${citation} »`, contentCx, 156, { align: 'center', maxWidth: 225 });
 
   // Footer: date left, stamp center, signature right
   const issueDate = options.issueDate || new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Délivré le ${issueDate}`, 26, 174);
+  doc.text(`Délivré le ${issueDate}`, isModern ? 28 : 26, 174);
   if (options.schoolMotto) {
-    doc.setFont('times', 'italic');
+    doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
     doc.setFontSize(8.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(options.schoolMotto, 26, 181, { maxWidth: 95 });
+    doc.text(options.schoolMotto, isModern ? 28 : 26, 181, { maxWidth: 95 });
   }
 
-  // Optional electronic stamp
   if (options.stampDataUrl) {
-    tryAddImage(doc, options.stampDataUrl, cx - 18, 162, 36, 36);
+    tryAddImage(doc, options.stampDataUrl, contentCx - 18, 162, 36, 36);
   }
 
-  // Signatory block
   const sigTitle = (options.signatoryTitle && options.signatoryTitle.trim()) || 'Le Chef d’Établissement';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
@@ -397,13 +670,17 @@ const drawSingleCertificatePage = (
 
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.35);
-  doc.line(pageW - 88, 185, pageW - 28, 185);
+  doc.line(pageW - 88, 184.5, pageW - 28, 184.5);
+  if (isAcademic) {
+    doc.setLineWidth(0.2);
+    doc.line(pageW - 84, 186, pageW - 32, 186);
+  }
 
   if (options.signatoryName && options.signatoryName.trim()) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(options.signatoryName.trim(), pageW - 58, 190.5, { align: 'center' });
+    doc.text(options.signatoryName.trim(), pageW - 58, 191, { align: 'center' });
   }
 };
 
@@ -480,6 +757,18 @@ export const generateHonorRollCertificatesPdf = (
   } else {
     doc.save(filename);
   }
+};
+
+export const generateHonorRollPreviewBlobUrl = (
+  entry: HonorStudentEntry,
+  options: HonorCertificateOptions
+): string => {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const effectiveType: 'tableau_honneur' | 'felicitations' | 'both' | 'matiere' =
+    options.awardType === 'separate_both' ? 'tableau_honneur' : options.awardType;
+  drawSingleCertificatePage(doc, entry, options, effectiveType);
+  const blob = doc.output('blob');
+  return URL.createObjectURL(blob);
 };
 
 export const generatePalmaresSummaryPdf = (

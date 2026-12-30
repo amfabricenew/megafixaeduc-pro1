@@ -24,12 +24,14 @@ import {
   Mail,
   Receipt,
   Download,
-  Info
+  Info,
+  Trophy
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import { apiFetch } from '../utils/api';
+import { downloadReceiptPDF } from '../utils/receipt';
 import toast from 'react-hot-toast';
 
 export default function HomeParent() {
@@ -40,6 +42,39 @@ export default function HomeParent() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedChildIndex, setSelectedChildIndex] = useState(0);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
+
+  const handleDownloadReceipt = async (paymentId: number) => {
+    setDownloadingReceiptId(paymentId);
+    try {
+      const res = await apiFetch(`/api/paiements/${paymentId}/receipt-download`, { method: 'POST' });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || 'Téléchargement impossible');
+      await downloadReceiptPDF(payload.payment, payload.schoolInfo, undefined, {
+        stampImage: payload.stampImage || null,
+        downloadCount: payload.downloadCount
+      });
+      setData((prev: any) => {
+        if (!prev?.children) return prev;
+        return {
+          ...prev,
+          children: prev.children.map((ch: any) => ({
+            ...ch,
+            payments: (ch.payments || []).map((p: any) =>
+              Number(p.id) === Number(paymentId)
+                ? { ...p, receipt_download_count: payload.downloadCount, last_receipt_download_at: payload.lastDownloadAt }
+                : p
+            )
+          }))
+        };
+      });
+      toast.success(`Reçu téléchargé (n° ${payload.downloadCount})`);
+    } catch (err: any) {
+      toast.error(err.message || 'Erreur lors du téléchargement du reçu');
+    } finally {
+      setDownloadingReceiptId(null);
+    }
+  };
 
   const fetchDashboardData = async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -73,19 +108,27 @@ export default function HomeParent() {
   const quickActions = [
     {
       title: 'Notes & Bulletins',
-      desc: 'Consulter les notes détaillées, résultats et demander le bulletin de l\'élève',
+      desc: 'Consulter les vraies notes, moyennes et télécharger le bulletin officiel',
       icon: ClipboardList,
-      path: '/notes-eleve',
+      path: '/mon-enfant?tab=grades',
       color: 'from-blue-600 to-indigo-600',
       badge: 'Académique'
     },
     {
       title: 'Paiement de la Scolarité',
-      desc: 'Règlement sécurisé en ligne (Mobile Money, Carte, FedaPay)',
+      desc: 'Règlement en ligne (FedaPay, KKiaPay, MoMo Pay) et reçus PDF',
       icon: CreditCard,
-      path: '/mon-enfant',
+      path: '/mon-enfant?tab=payments',
       color: 'from-emerald-600 to-teal-600',
       badge: selectedChild?.resteAPayer > 0 ? `Reste: ${selectedChild.resteAPayer.toLocaleString()} FCFA` : 'À jour'
+    },
+    {
+      title: 'Dossier de mon enfant',
+      desc: 'Pièces d\'inscription, certificat de scolarité et tableau d\'honneur',
+      icon: FileText,
+      path: '/mon-enfant?tab=dossier',
+      color: 'from-slate-700 to-slate-800',
+      badge: selectedChild?.honorRollCount > 0 ? `${selectedChild.honorRollCount} distinction(s)` : 'Dossier'
     },
     {
       title: 'Emploi du Temps',
@@ -110,14 +153,6 @@ export default function HomeParent() {
       path: '/alertes',
       color: 'from-amber-600 to-orange-600',
       badge: `${selectedChild?.totalAbsences || 0} absence(s)`
-    },
-    {
-      title: 'Demande de Documents',
-      desc: 'Certificat de scolarité, fiche d\'inscription, bulletin et autorisation d\'absence',
-      icon: FileText,
-      path: '/documents-demandes',
-      color: 'from-slate-700 to-slate-800',
-      badge: 'Secrétariat'
     }
   ];
 
@@ -228,17 +263,40 @@ export default function HomeParent() {
             <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Moyenne Actuelle</p>
-                <div className="flex items-baseline gap-2 mt-1">
+                <div className="flex items-baseline gap-2 mt-1 flex-wrap">
                   <span className="text-2xl font-extrabold text-slate-900">
-                    {selectedChild.moyenneActuelle !== null ? `${selectedChild.moyenneActuelle}/20` : '—'}
+                    {selectedChild.moyenneActuelle !== null && selectedChild.moyenneActuelle !== undefined
+                      ? `${Number(selectedChild.moyenneActuelle).toFixed(2)}/${selectedChild.gradingScale || 20}`
+                      : '—'}
                   </span>
-                  {selectedChild.moyenneActuelle >= 10 && (
+                  {selectedChild.moyenneActuelle !== null && Number(selectedChild.moyenneActuelle) >= Number(selectedChild.passingScore || 10) && (
                     <span className="text-xs font-bold text-emerald-600">Favorable</span>
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   T1: {selectedChild.moyT1 ?? '—'} | T2: {selectedChild.moyT2 ?? '—'} | T3: {selectedChild.moyT3 ?? '—'}
                 </p>
+                <div className="flex items-center gap-2 mt-1 flex-wrap">
+                  {selectedChild.isPrimary ? (
+                    selectedChild.seuilActuel && selectedChild.seuilActuel !== '-' && (
+                      <span className="text-[10px] font-bold text-blue-700">Seuil : {selectedChild.seuilActuel}</span>
+                    )
+                  ) : (
+                    selectedChild.rangActuel > 0 && (
+                      <span className="text-[10px] font-bold text-blue-700">
+                        Rang : {selectedChild.rangActuel === 1 ? '1er' : `${selectedChild.rangActuel}ème`}{selectedChild.effectif ? ` / ${selectedChild.effectif}` : ''}
+                      </span>
+                    )
+                  )}
+                  {selectedChild.honorRollCount > 0 && (
+                    <Link
+                      to="/mon-enfant?tab=dossier"
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 hover:underline"
+                    >
+                      <Trophy className="w-3 h-3" /> Honoré(e)
+                    </Link>
+                  )}
+                </div>
               </div>
               <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                 <TrendingUp className="w-6 h-6" />
@@ -369,25 +427,30 @@ export default function HomeParent() {
 
               {Array.isArray(selectedChild?.recentNotes) && selectedChild.recentNotes.length > 0 ? (
                 <div className="space-y-2.5">
-                  {selectedChild.recentNotes.map((note: any) => (
-                    <div key={note.id} className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl flex items-center justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-bold text-slate-800">{note.matiere_nom || 'Matière'}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {note.type_evaluation || 'Évaluation'} • Trimestre {note.trimestre || 1} • Coef: {note.coefficient || 1}
-                        </p>
+                  {selectedChild.recentNotes.map((note: any) => {
+                    const noteVal = parseFloat(note.valeur ?? note.note ?? 0);
+                    const scale = selectedChild.gradingScale || 20;
+                    const pass = selectedChild.passingScore || 10;
+                    return (
+                      <div key={note.id} className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">{note.matiere_nom || 'Matière'}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {note.type_evaluation || 'Évaluation'} • Trimestre {note.trimestre || 1} • Coef: {note.coefficient || 1}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <span className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                            noteVal >= pass
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {note.valeur ?? note.note}/{scale}
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <span className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
-                          parseFloat(note.valeur || note.note || 0) >= 10
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-rose-100 text-rose-800'
-                        }`}>
-                          {note.valeur || note.note}/20
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200">
@@ -405,29 +468,50 @@ export default function HomeParent() {
                   <CreditCard className="w-4 h-4 text-emerald-600" />
                   <h3 className="text-sm font-bold text-slate-900">Historique des Règlements</h3>
                 </div>
-                <Link to="/mon-enfant" className="text-xs font-semibold text-emerald-600 hover:text-emerald-700">
+                <Link to="/mon-enfant?tab=payments" className="text-xs font-semibold text-emerald-600 hover:text-emerald-700">
                   Payer en ligne
                 </Link>
               </div>
 
               {Array.isArray(selectedChild?.payments) && selectedChild.payments.length > 0 ? (
                 <div className="space-y-2.5">
-                  {(selectedChild.payments || []).slice(0, 4).map((pay: any) => (
-                    <div key={pay.id} className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl flex items-center justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-bold text-slate-800">{pay.type_paiement || 'Frais de scolarité'}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {pay.date_paiement ? new Date(pay.date_paiement).toLocaleDateString('fr-FR') : '—'} • Réf: {pay.reference || `PAY-${pay.id}`}
-                        </p>
+                  {(selectedChild.payments || []).slice(0, 4).map((pay: any) => {
+                    const st = String(pay.status || '').toLowerCase();
+                    const isPaid = !st || st === 'terminé' || st === 'termine' || st === 'completed' || st === 'validé' || st === 'valide' || st === 'payé' || st === 'paye';
+                    const dlCount = Number(pay.receipt_download_count || 0);
+                    return (
+                      <div key={pay.id} className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-800 truncate">{pay.type_paiement || 'Frais de scolarité'}</p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {pay.date_paiement ? new Date(pay.date_paiement).toLocaleDateString('fr-FR') : '—'} • Réf: {pay.reference_transaction || pay.reference || `PAY-${pay.id}`}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <span className="font-extrabold text-xs text-emerald-700">
+                              +{parseFloat(pay.montant).toLocaleString()} FCFA
+                            </span>
+                            <p className={`text-[10px] font-semibold ${isPaid ? 'text-emerald-600' : 'text-amber-600'}`}>
+                              {isPaid ? 'Validé' : (pay.status || 'En attente')}
+                            </p>
+                          </div>
+                          {isPaid && (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadReceipt(pay.id)}
+                              disabled={downloadingReceiptId === pay.id}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold transition disabled:opacity-50"
+                              title="Télécharger le reçu PDF"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>{downloadingReceiptId === pay.id ? '...' : (dlCount > 0 ? `Reçu (${dlCount}×)` : 'Reçu PDF')}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <span className="font-extrabold text-xs text-emerald-700">
-                          +{parseFloat(pay.montant).toLocaleString()} FCFA
-                        </span>
-                        <p className="text-[10px] text-emerald-600 font-semibold">Validé ✓</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200">
@@ -435,7 +519,7 @@ export default function HomeParent() {
                   <p className="text-xs font-bold text-slate-600">Aucun paiement enregistré</p>
                   <p className="text-[11px] text-slate-400 mt-0.5">Effectuez votre premier règlement sécurisé en ligne.</p>
                   <Link
-                    to="/mon-enfant"
+                    to="/mon-enfant?tab=payments"
                     className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition"
                   >
                     <span>Régler la scolarité</span>
@@ -446,15 +530,28 @@ export default function HomeParent() {
             </div>
           </div>
         </>
+      ) : loading ? (
+        <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center max-w-lg mx-auto shadow-xs">
+          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin mx-auto mb-3" />
+          <p className="text-sm font-bold text-slate-700">Chargement du dossier de votre enfant...</p>
+        </div>
       ) : (
-        /* Empty State if no child found */
         <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center max-w-lg mx-auto shadow-xs">
           <GraduationCap className="w-12 h-12 text-slate-300 mx-auto mb-3" />
           <h3 className="text-base font-bold text-slate-900">Aucun élève rattaché</h3>
           <p className="text-xs text-slate-500 mt-1">
-            Votre compte parent n'est pas encore associé à un élève inscrit. Veuillez contacter le secrétariat de l'école pour finaliser la liaison de votre dossier.
+            Votre compte parent n'est pas encore associé à un élève inscrit. Si votre dossier vient d'être mis à jour, cliquez sur Actualiser ou contactez le secrétariat.
           </p>
           <div className="mt-4 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => fetchDashboardData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </button>
             <Link
               to="/messagerie"
               className="px-4 py-2 bg-emerald-600 text-white font-bold text-xs rounded-xl hover:bg-emerald-700 transition"
