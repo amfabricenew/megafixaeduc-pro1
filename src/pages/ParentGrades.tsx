@@ -25,7 +25,6 @@ import {
 import toast from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
 import {
-  calculateStudentGradesExact,
   downloadOfficialBulletinPdf,
   getAppreciation
 } from '../utils/officialBulletinPdf';
@@ -151,17 +150,8 @@ export default function ParentGrades() {
     if (metrics?.trimesters?.[selectedTrimester]) {
       return metrics.trimesters[selectedTrimester];
     }
-    if (!student || !bulletinPayload?.classeDetails) return null;
-    return calculateStudentGradesExact(
-      student.id,
-      data?.notes || [],
-      bulletinPayload.classeDetails.matieres || [],
-      selectedTrimester,
-      bulletinPayload.classeDetails,
-      isPrimary ? selectedEval || undefined : undefined,
-      gradingScale
-    );
-  }, [isPrimary, selectedEval, selectedTrimester, metrics, student, bulletinPayload, data?.notes, gradingScale]);
+    return null;
+  }, [isPrimary, selectedEval, selectedTrimester, metrics]);
 
   const isPublishedForCurrentSelection = useMemo(() => {
     const pubs: any[] = data?.publications || [];
@@ -708,6 +698,17 @@ export default function ParentGrades() {
                       </tr>
                     ))}
                   </tbody>
+                  {activeTrimesterMetrics?.hasData && (
+                    <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
+                      <tr>
+                        <td className="px-4 py-2.5" colSpan={3}>Total (somme des moyennes coefficiées) / Moyenne Générale</td>
+                        <td className="px-3 py-2.5 text-center text-indigo-800">{Number(activeTrimesterMetrics.totalMoyCoef || 0).toFixed(2)}</td>
+                        <td className="px-3 py-2.5 text-center">{activeTrimesterMetrics.seuil || '—'}</td>
+                        <td className="px-3 py-2.5 text-center">{activeTrimesterMetrics.seuilAtteint || '—'}</td>
+                        <td className="px-4 py-2.5 text-center text-emerald-800">Moy. {Number(activeTrimesterMetrics.globalMoy || 0).toFixed(2)}/{gradingScale}</td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               ) : (
                 <table className="w-full text-xs text-left">
@@ -723,6 +724,7 @@ export default function ParentGrades() {
                       <th className="px-2 py-3 text-center font-bold">DEV 2</th>
                       <th className="px-2 py-3 text-center font-bold">MOY.</th>
                       <th className="px-2 py-3 text-center font-bold">COEF.</th>
+                      <th className="px-2 py-3 text-center font-bold">MOY. C.</th>
                       <th className="px-2 py-3 text-center font-bold">MOY. CL.</th>
                       <th className="px-2 py-3 text-center font-bold">RANG</th>
                       <th className="px-3 py-3 text-center font-bold">APPRÉCIATION</th>
@@ -743,12 +745,28 @@ export default function ParentGrades() {
                           {sg.moy !== null && sg.moy !== undefined ? Number(sg.moy).toFixed(2) : '—'}
                         </td>
                         <td className="px-2 py-2.5 text-center">{sg.coef || 1}</td>
+                        <td className="px-2 py-2.5 text-center font-bold text-indigo-800">
+                          {sg.moyCoef !== null && sg.moyCoef !== undefined ? Number(sg.moyCoef).toFixed(2) : '—'}
+                        </td>
                         <td className="px-2 py-2.5 text-center text-slate-600">{sg.moyenneClasse ? Number(sg.moyenneClasse).toFixed(2) : '—'}</td>
                         <td className="px-2 py-2.5 text-center font-bold">{sg.rank ? (sg.rank === 1 ? '1er' : `${sg.rank}e`) : '—'}</td>
                         <td className="px-3 py-2.5 text-center">{sg.appreciation || '—'}</td>
                       </tr>
                     ))}
                   </tbody>
+                  {activeTrimesterMetrics?.hasData && (
+                    <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
+                      <tr>
+                        <td className="px-4 py-2.5" colSpan={8}>TOTAL (somme des moyennes coefficiées)</td>
+                        <td className="px-2 py-2.5 text-center text-emerald-800">{Number(activeTrimesterMetrics.globalMoy || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2.5 text-center">{activeTrimesterMetrics.totalCoef || 0}</td>
+                        <td className="px-2 py-2.5 text-center text-indigo-800">{Number(activeTrimesterMetrics.totalMoyCoef || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2.5 text-center text-slate-600">{activeTrimesterMetrics.moyenneClasse ? Number(activeTrimesterMetrics.moyenneClasse).toFixed(2) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{activeTrimesterMetrics.rank ? (activeTrimesterMetrics.rank === 1 ? '1er' : `${activeTrimesterMetrics.rank}e`) : '—'}</td>
+                        <td className="px-3 py-2.5 text-center">{getAppreciation(activeTrimesterMetrics.globalMoy, gradingScale)}</td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               )}
             </div>

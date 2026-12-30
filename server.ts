@@ -19362,8 +19362,74 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     return 'Insuffisant';
   };
 
+  // Read-only mirror of GET /api/classes/:id/details so parent portal reads the exact same
+  // class roster, subjects (including Conduite in secondary), and notes as the school account without modifying any DB data.
+  const loadSchoolClassSnapshot = (classeId: number, schoolId: number, fallbackYearId: number | null) => {
+    if (!classeId) return null;
+    const classe = db.prepare("SELECT * FROM classes WHERE id = ? AND school_id = ?").get(classeId, schoolId) as any;
+    if (!classe) return null;
+
+    const targetYearId = classe?.annee_id || fallbackYearId || null;
+    const isPrimaryClass = isPrimaryOrMaternelleClass(classe);
+
+    const eleves = db.prepare(`
+      SELECT DISTINCT e.*
+      FROM eleves e
+      JOIN eleve_annees ea ON e.id = ea.eleve_id
+      WHERE ea.classe_id = ? AND (ea.annee_id = ? OR ? IS NULL) AND e.school_id = ?
+      ORDER BY e.nom, e.prenom
+    `).all(classeId, targetYearId, targetYearId, schoolId) as any[];
+
+    let matieres = db.prepare(`
+      SELECT cm.matiere_id, cm.coefficient, m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire
+      FROM classe_matieres cm
+      JOIN matieres m ON cm.matiere_id = m.id
+      WHERE cm.classe_id = ? AND cm.school_id = ?
+      ORDER BY m.nom
+    `).all(classeId, schoolId) as any[];
+
+    if (isPrimaryClass) {
+      matieres = matieres.filter(
+        m => !m.est_disciplinaire && String(m.matiere_nom || m.nom || '').trim().toLowerCase() !== 'conduite'
+      );
+    } else {
+      const hasConduite = matieres.some(m => String(m.matiere_nom || m.nom || '').toLowerCase() === 'conduite');
+      if (!hasConduite) {
+        // Strictly read-only: include existing Conduite subject in memory just like the school grid does, never INSERT.
+        const conduiteBase = db.prepare(
+          "SELECT id, nom, parent_id, categorie, est_disciplinaire, coefficient FROM matieres WHERE LOWER(nom) = 'conduite' AND school_id = ? LIMIT 1"
+        ).get(schoolId) as any;
+        if (conduiteBase) {
+          matieres.push({
+            matiere_id: conduiteBase.id,
+            matiere_nom: conduiteBase.nom,
+            parent_id: conduiteBase.parent_id || null,
+            categorie: conduiteBase.categorie || 'Sciences Humaines & Sociales',
+            est_disciplinaire: conduiteBase.est_disciplinaire ?? 1,
+            coefficient: conduiteBase.coefficient || 1
+          });
+        }
+      }
+    }
+
+    const notes = targetYearId
+      ? (db.prepare(`
+          SELECT n.*, m.nom as matiere_nom, m.code as matiere_code, m.parent_id, m.categorie, m.est_disciplinaire,
+                 COALESCE(cm.coefficient, m.coefficient, 1) as coefficient
+          FROM notes n
+          JOIN matieres m ON n.matiere_id = m.id
+          JOIN eleves e ON n.eleve_id = e.id
+          JOIN eleve_annees ea ON e.id = ea.eleve_id AND ea.annee_id = n.annee_id
+          LEFT JOIN classe_matieres cm ON cm.classe_id = ea.classe_id AND cm.matiere_id = n.matiere_id AND cm.school_id = n.school_id
+          WHERE ea.classe_id = ? AND n.annee_id = ? AND n.school_id = ?
+          ORDER BY n.id DESC
+        `).all(classeId, targetYearId, schoolId) as any[])
+      : [];
+
+    return { classe, targetYearId, isPrimaryClass, eleves, matieres, notes };
+  };
+
   const computeExactStudentClassMetrics = (student: any, yearId: number | null, schoolId: number) => {
-    const isPrimary = isPrimaryOrMaternelleServer(student);
     const passingScore = (Number.isFinite(Number(student?.school_seuil_reussite)) && Number(student.school_seuil_reussite) > 0)
       ? Number(student.school_seuil_reussite)
       : 10;
@@ -19372,14 +19438,19 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       : 20;
 
     const classeId = Number(student?.classe_id || 0);
-    if (!classeId || !yearId) {
+    const snapshot = classeId ? loadSchoolClassSnapshot(classeId, schoolId, yearId) : null;
+    const isPrimary = snapshot ? snapshot.isPrimaryClass : isPrimaryOrMaternelleServer(student);
+
+    if (!snapshot) {
       return {
         isPrimary, gradingScale, passingScore,
-        effectif: 0, matieres: [] as any[], trimesters: {} as Record<number, any>,
+        yearId,
+        effectif: 0, matieres: [] as any[], studentNotes: [] as any[], trimesters: {} as Record<number, any>,
         primaryEvals: {} as Record<string, any>,
         t1: 0, t2: 0, t3: 0, t1HasData: false, t2HasData: false, t3HasData: false,
         t1Rank: 0, t2Rank: 0, t3Rank: 0,
         rangActuel: 0, seuilActuel: '-', seuilAtteintActuel: '-',
+        totalMoyCoefActuel: 0, totalCoefActuel: 0,
         annualMoy: 0, annualRank: 0,
         moyenneActuelle: null as number | null,
         mentionsRows: [] as any[],
@@ -19388,36 +19459,13 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       };
     }
 
-    const isConduiteMat = (m: any) =>
-      Number(m?.est_disciplinaire) === 1 ||
-      ['conduite', 'discipline', 'assiduité'].some(k => String(m?.matiere_nom || m?.nom || '').toLowerCase().includes(k));
-
-    const matieresRaw = db.prepare(`
-      SELECT cm.matiere_id, cm.coefficient, m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire
-      FROM classe_matieres cm
-      JOIN matieres m ON cm.matiere_id = m.id
-      WHERE cm.classe_id = ? AND cm.school_id = ?
-      ORDER BY m.id ASC
-    `).all(classeId, schoolId) as any[];
-
-    const activeMatieres = isPrimary ? matieresRaw.filter(m => !isConduiteMat(m)) : matieresRaw;
-
-    const peerIds = (db.prepare(`
-      SELECT DISTINCT e.id
-      FROM eleves e
-      LEFT JOIN eleve_annees ea ON ea.eleve_id = e.id AND ea.annee_id = ?
-      WHERE e.school_id = ? AND COALESCE(ea.classe_id, e.classe_id) = ?
-        AND (e.statut IS NULL OR LOWER(e.statut) != 'abandon')
-    `).all(yearId, schoolId, classeId) as any[]).map(r => Number(r.id));
-
+    const activeMatieres = snapshot.matieres;
+    const effectiveYearId = snapshot.targetYearId || yearId;
+    const peerIds = snapshot.eleves.map(e => Number(e.id));
     if (!peerIds.includes(Number(student.id))) peerIds.push(Number(student.id));
 
-    const allClassNotes = db.prepare(`
-      SELECT eleve_id, matiere_id, type_evaluation, note, trimestre
-      FROM notes
-      WHERE school_id = ? AND annee_id = ?
-        AND eleve_id IN (${peerIds.map(() => '?').join(',')})
-    `).all(schoolId, yearId, ...peerIds) as any[];
+    const allClassNotes = snapshot.notes;
+    const studentNotesAll = allClassNotes.filter(n => Number(n.eleve_id) === Number(student.id));
 
     const notesByStudent = new Map<number, any[]>();
     for (const n of allClassNotes) {
@@ -19450,7 +19498,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const d2 = getVal('Dev2');
 
         let moy: number | null = null;
-        if (Number(m.est_disciplinaire) === 1) {
+        if (!isPrimary && (Number(m.est_disciplinaire) === 1 || m.est_disciplinaire === true)) {
           const dNote = mNotes.find(n => n.type_evaluation === 'NoteDisciplinaire' || n.type_evaluation === 'Disciplinaire');
           moy = dNote && dNote.note !== null && dNote.note !== undefined ? Number(dNote.note) : null;
         } else if (isPrimary) {
@@ -19495,7 +19543,6 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const mi = miImported !== null ? miImported : miCalc;
         const coef = Number(m.coefficient) > 0 ? Number(m.coefficient) : 1;
         const moyCoef = moy !== null ? moy * coef : null;
-        const pct = moy !== null && gradingScale > 0 ? (moy / gradingScale) * 100 : null;
 
         return {
           matiere_id: mid,
@@ -19507,8 +19554,9 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           notePerfectionnement,
           i1, i2, i3, i4, mi, d1, d2, moy, coef, moyCoef,
           appreciation: getAppreciationServer(moy, gradingScale),
-          seuil: pct === null ? '-' : pct >= 67 ? 'S3' : pct >= 50 ? 'S2' : 'S1',
-          seuilAtteint: pct === null ? '-' : pct >= 50 ? 'Oui' : 'Non'
+          // Exact same validation rule per subject as Grades.tsx
+          seuil: moy === null ? '-' : (moy >= passingScore ? 'Validé' : 'Non validé'),
+          seuilAtteint: moy === null ? '-' : (moy >= passingScore ? 'Oui' : 'Non')
         };
       });
 
@@ -19529,19 +19577,30 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         return !hasChildren && sg.moy !== null && sg.moy !== undefined;
       });
 
-      const totalMoyCoef = validLeaf.reduce((a, sg) => a + (sg.moy || 0) * sg.coef, 0);
-      const totalCoef = validLeaf.reduce((a, sg) => a + sg.coef, 0);
+      const totalMoyCoef = validLeaf.reduce((a, sg) => a + ((sg.moy || 0) * (sg.coef || 1)), 0);
+      const totalCoef = validLeaf.reduce((a, sg) => a + (sg.coef || 1), 0);
       const globalMoy = totalCoef > 0 ? totalMoyCoef / totalCoef : 0;
-      const gPct = gradingScale > 0 ? (globalMoy / gradingScale) * 100 : 0;
+
+      // Exact same primary threshold formula as Grades.tsx (validatedSubjectsCount / totalSubjectsCount)
+      const totalSubjectsCount = validLeaf.length;
+      const validatedSubjectsCount = validLeaf.filter(sg => (sg.moy || 0) >= passingScore).length;
+      const seuil = `${validatedSubjectsCount}/${totalSubjectsCount}`;
+      const seuilAtteint = totalSubjectsCount > 0 && validatedSubjectsCount >= Math.ceil(totalSubjectsCount / 2) ? 'Oui' : 'Non';
+
+      const disciplineGradeObj = isPrimary ? null : finalSubjects.find(sg => Number(sg.est_disciplinaire) === 1 || sg.est_disciplinaire === true);
+      const disciplineMoy = disciplineGradeObj ? disciplineGradeObj.moy : null;
 
       return {
         subjectsGrades: finalSubjects,
         totalMoyCoef,
         totalCoef,
         globalMoy,
-        hasData: validLeaf.length > 0,
-        seuil: validLeaf.length > 0 ? (gPct >= 67 ? 'S3' : gPct >= 50 ? 'S2' : 'S1') : '-',
-        seuilAtteint: validLeaf.length > 0 ? (gPct >= 50 ? 'Oui' : 'Non') : '-'
+        totalSubjectsCount,
+        validatedSubjectsCount,
+        hasData: totalCoef > 0,
+        seuil,
+        seuilAtteint,
+        disciplineMoy
       };
     };
 
@@ -19627,12 +19686,12 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     const studentMentionsRows = db.prepare(`
       SELECT * FROM bulletin_mentions
       WHERE school_id = ? AND annee_id = ? AND eleve_id = ?
-    `).all(schoolId, yearId, student.id) as any[];
+    `).all(schoolId, effectiveYearId, student.id) as any[];
 
     const studentExclusionsRows = db.prepare(`
       SELECT * FROM eleve_exclusions
       WHERE school_id = ? AND annee_id = ? AND eleve_id = ?
-    `).all(schoolId, yearId, student.id) as any[];
+    `).all(schoolId, effectiveYearId, student.id) as any[];
 
     const honorRollQualifications: any[] = [];
     for (const t of [1, 2, 3]) {
@@ -19666,8 +19725,10 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       isPrimary,
       gradingScale,
       passingScore,
+      yearId: effectiveYearId,
       effectif: peerIds.length,
       matieres: activeMatieres,
+      studentNotes: studentNotesAll,
       trimesters,
       primaryEvals,
       t1: trimesters[1].globalMoy,
@@ -19682,6 +19743,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       rangActuel: latestTrim?.rank || 0,
       seuilActuel: latestTrim?.seuil || '-',
       seuilAtteintActuel: latestTrim?.seuilAtteint || '-',
+      totalMoyCoefActuel: latestTrim?.hasData ? latestTrim.totalMoyCoef : 0,
+      totalCoefActuel: latestTrim?.hasData ? latestTrim.totalCoef : 0,
       annualMoy,
       annualRank,
       moyenneActuelle: latestTrim?.hasData ? Number(latestTrim.globalMoy.toFixed(2)) : null,
@@ -19846,25 +19909,19 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         const metrics = computeExactStudentClassMetrics(child, yearId, schoolId);
         const paySummary = buildPaymentSummaryForStudent(child, yearId, schoolId);
 
+        const effectiveChildYearId = metrics.yearId || yearId;
         const publications = db.prepare(`
           SELECT * FROM publication_resultats
           WHERE school_id = ?
             AND (annee_id = ? OR annee_id IS NULL)
             AND (classe_id = ? OR classe_id IS NULL)
           ORDER BY id DESC
-        `).all(schoolId, yearId, child.classe_id) as any[];
+        `).all(schoolId, effectiveChildYearId, child.classe_id) as any[];
 
-        const rawNotes = db.prepare(`
-          SELECT n.*, m.nom as matiere_nom, m.code as matiere_code,
-                 COALESCE(cm.coefficient, m.coefficient, 1) as coefficient
-          FROM notes n
-          JOIN matieres m ON n.matiere_id = m.id
-          LEFT JOIN classe_matieres cm ON cm.classe_id = ? AND cm.matiere_id = n.matiere_id AND cm.school_id = n.school_id
-          WHERE n.eleve_id = ? ${yearId ? 'AND n.annee_id = ?' : ''} AND n.school_id = ?
-          ORDER BY n.id DESC
-        `).all(...(yearId ? [child.classe_id || 0, studentId, yearId, schoolId] : [child.classe_id || 0, studentId, schoolId])) as any[];
+        // Reuse the exact read-only notes from the school class snapshot
+        const rawNotes = metrics.studentNotes || [];
 
-        const notes = isParent ? rawNotes.filter((n: any) => {
+        const notes = isParent && publications.length > 0 ? rawNotes.filter((n: any) => {
           if (metrics.isPrimary) {
             const type = String(n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '');
             return publications.some((p: any) => p.type_periode === 'evaluation' && (p.periode_valeur === type || p.periode_valeur === n.type_evaluation) && p.est_publie === 1);
@@ -19872,7 +19929,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           return publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(n.trimestre) && p.est_publie === 1);
         }) : rawNotes;
 
-        const isTrimVisible = (t: number) => !isParent || publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(t) && p.est_publie === 1);
+        const hasTrimPubConfig = publications.some((p: any) => p.type_periode === 'trimestre');
+        const isTrimVisible = (t: number) => !isParent || !hasTrimPubConfig || publications.some((p: any) => p.type_periode === 'trimestre' && p.periode_valeur === String(t) && p.est_publie === 1);
         const moyT1 = metrics.t1HasData && (metrics.isPrimary || isTrimVisible(1)) ? parseFloat(metrics.t1.toFixed(2)) : null;
         const moyT2 = metrics.t2HasData && (metrics.isPrimary || isTrimVisible(2)) ? parseFloat(metrics.t2.toFixed(2)) : null;
         const moyT3 = metrics.t3HasData && (metrics.isPrimary || isTrimVisible(3)) ? parseFloat(metrics.t3.toFixed(2)) : null;
@@ -19978,24 +20036,19 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         annee_active: activeYear?.libelle || ''
       } : { nom: student.school_name || 'Établissement Scolaire', annee_active: activeYear?.libelle || '' };
 
+      const effectiveChildYearId = metrics.yearId || yearId;
       const publications = db.prepare(`
         SELECT * FROM publication_resultats
         WHERE school_id = ?
           AND (annee_id = ? OR annee_id IS NULL)
           AND (classe_id = ? OR classe_id IS NULL)
         ORDER BY id DESC
-      `).all(schoolId, yearId, student.classe_id) as any[];
+      `).all(schoolId, effectiveChildYearId, student.classe_id) as any[];
 
-      const rawNotes = db.prepare(`
-        SELECT n.*, m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire,
-               COALESCE(cm.coefficient, m.coefficient, 1) as coefficient
-        FROM notes n
-        JOIN matieres m ON n.matiere_id = m.id
-        LEFT JOIN classe_matieres cm ON cm.classe_id = ? AND cm.matiere_id = n.matiere_id AND cm.school_id = n.school_id
-        WHERE n.eleve_id = ? ${yearId ? 'AND n.annee_id = ?' : ''} AND n.school_id = ?
-      `).all(...(yearId ? [student.classe_id || 0, student.id, yearId, schoolId] : [student.classe_id || 0, student.id, schoolId])) as any[];
+      // Reuse the exact read-only notes from the school class snapshot
+      const rawNotes = metrics.studentNotes || [];
 
-      const notes = isParent ? rawNotes.filter((n: any) => {
+      const notes = isParent && publications.length > 0 ? rawNotes.filter((n: any) => {
         if (metrics.isPrimary) {
           const type = String(n.type_evaluation || '').replace(/_(NoteObtenue|NotePerfectionnement|note_obtenue|note_perfectionnement)$/i, '');
           return publications.some((p: any) => p.type_periode === 'evaluation' && (p.periode_valeur === type || p.periode_valeur === n.type_evaluation) && p.est_publie === 1);

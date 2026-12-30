@@ -6212,10 +6212,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           </div>
                         </div>
                       )}
-                      <table className="w-full border-collapse text-sm">
-                      <thead className="sticky top-0 bg-white z-10">
+                      <table className="w-full border-separate border-spacing-0 text-sm">
+                      <thead className="sticky top-0 bg-slate-100 z-20">
                         <tr className="bg-slate-100">
-                          <th className="border border-slate-200 p-3 text-left sticky left-0 bg-slate-100 z-20 min-w-[200px]">Élève</th>
+                          <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
                           <th className="border border-slate-200 p-3 text-center w-24">Plafond</th>
                           <th className="border border-slate-200 p-3 text-center w-24">Moins (-)</th>
                           <th className="border border-slate-200 p-3 text-center w-24">Plus (+)</th>
@@ -6307,10 +6307,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                 if (isRapidPrimary) {
                   return (
-                    <table className="w-full border-collapse text-sm">
-                      <thead className="sticky top-0 bg-white z-10">
+                    <table className="w-full border-separate border-spacing-0 text-sm">
+                      <thead className="sticky top-0 bg-slate-100 z-20">
                         <tr className="bg-slate-100">
-                          <th className="border border-slate-200 p-3 text-left sticky left-0 bg-slate-100 z-20 min-w-[200px]">Élève</th>
+                          <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
                           <th className="border border-slate-200 p-3 text-center min-w-[150px]">Note obtenue (00 à 20)</th>
                           <th className="border border-slate-200 p-3 text-center min-w-[170px]">Note perfectionnement (00 à 02)</th>
                           <th className="border border-slate-200 p-3 text-center min-w-[130px] bg-primary-50 font-bold text-primary-700">Note Finale (/20)</th>
@@ -6360,10 +6360,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                 }
 
                 return (
-                  <table className="w-full border-collapse text-sm">
-                    <thead className="sticky top-0 bg-white z-10">
+                  <table className="w-full border-separate border-spacing-0 text-sm">
+                    <thead className="sticky top-0 bg-slate-100 z-20">
                       <tr className="bg-slate-100">
-                        <th className="border border-slate-200 p-3 text-left sticky left-0 bg-slate-100 z-20 min-w-[200px]">Élève</th>
+                        <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
                         {['I1', 'I2', 'I3', 'I4', 'Dev1', 'Dev2', 'Composition', 'Examen'].map(type => (
                           <th key={type} className="border border-slate-200 p-3 text-center w-24">{type}</th>
                         ))}
@@ -6816,10 +6816,11 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               )}
 
               {viewMode === 'grid' ? (
-                <table className="w-full border-collapse border border-slate-200 text-xs">
-                  <thead>
+                <div className="max-h-[calc(100vh-220px)] overflow-auto rounded-xl border border-slate-200 bg-white shadow-xs relative">
+                <table className="w-full border-separate border-spacing-0 text-xs">
+                  <thead className="sticky top-0 z-30 bg-slate-100 shadow-xs">
                     <tr>
-                      <th rowSpan={2} className="border border-slate-200 bg-slate-100 p-2 sticky left-0 z-20 min-w-[240px]">
+                      <th rowSpan={2} className="border border-slate-200 border-r-[3px] border-r-slate-400 bg-slate-100 p-2 sticky left-0 top-0 z-40 min-w-[240px]">
                         <div className="flex items-center gap-3">
                           <input 
                             type="checkbox"
@@ -6927,6 +6928,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                       {isPrimary(classeDetails) && (
                         <>
+                          <th rowSpan={2} className="border border-slate-200 bg-indigo-700 text-white p-2 min-w-[90px]" title="Somme des moyennes coefficiées">Total</th>
                           <th rowSpan={2} className="border border-slate-200 bg-primary-600 text-white p-2 min-w-[90px]">Moy. Gén.</th>
                           <th rowSpan={2} className="border border-slate-200 bg-emerald-600 text-white p-2 min-w-[80px]">Seuil</th>
                           <th rowSpan={2} className="border border-slate-200 bg-teal-600 text-white p-2 min-w-[90px]">Seuil Atteint</th>
@@ -6947,6 +6949,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                       )}
                       {!isPrimary(classeDetails) && (
                         <>
+                          <th rowSpan={2} className="border border-slate-200 bg-indigo-700 text-white p-2 min-w-[90px]" title="Somme des moyennes coefficiées">Total</th>
                           <th rowSpan={2} className="border border-slate-200 bg-primary-600 text-white p-2 min-w-[90px]">Moy. Gén.</th>
                           <th rowSpan={2} className="border border-slate-200 bg-amber-600 text-white p-2 min-w-[70px]">Rang</th>
                           {selectedTrimestre === 3 && (
@@ -7113,8 +7116,8 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                   </thead>
                   <tbody>
                     {(Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : []).slice().sort((a: any, b: any) => (a?.nom || '').localeCompare(b?.nom || '')).map((e: any) => (
-                      <tr key={e.id} className={`hover:bg-slate-50 transition-colors ${selectedStudentIds.has(e.id) ? 'bg-indigo-50/50' : ''}`}>
-                        <td className="border border-slate-200 p-2 font-medium sticky left-0 bg-inherit z-10 border-r-[3px] border-r-slate-400">
+                      <tr key={e.id} className={`group hover:bg-slate-50 transition-colors ${selectedStudentIds.has(e.id) ? 'bg-indigo-50/60' : 'bg-white'}`}>
+                        <td className={`border border-slate-200 p-2 font-medium sticky left-0 z-10 border-r-[3px] border-r-slate-400 ${selectedStudentIds.has(e.id) ? 'bg-indigo-50' : 'bg-white group-hover:bg-slate-50'}`}>
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <input 
@@ -7248,11 +7251,14 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                         {isPrimary(classeDetails) && (() => {
                           const studentData = allStudentsGrades.get(e.id);
-                          const studentGrades = studentData?.grades || { globalMoy: 0, seuil: '0/0', seuilAtteint: 'Non', disciplineMoy: null };
+                          const studentGrades = studentData?.grades || { globalMoy: 0, totalMoyCoef: 0, totalCoef: 0, hasData: false, seuil: '0/0', seuilAtteint: 'Non', disciplineMoy: null };
                           const annualBilan = studentData?.annualBilan || { seuilRatio: '0/0', seuilAtteint: 'Non', decision: 'Redouble', annualMoy: 0 };
 
                           return (
                             <>
+                              <td className="border border-slate-200 p-2 bg-indigo-50 font-bold text-indigo-800 text-center" title={`Somme des moyennes coefficiées (Total coef: ${studentGrades.totalCoef || 0})`}>
+                                {studentGrades.hasData ? studentGrades.totalMoyCoef.toFixed(2) : '-'}
+                              </td>
                               <td className="border border-slate-200 p-2 bg-primary-50 font-bold text-primary-700 text-center">
                                 {studentGrades.globalMoy.toFixed(2)}
                               </td>
@@ -7312,7 +7318,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                         {!isPrimary(classeDetails) && (() => {
                           const studentData = allStudentsGrades.get(e.id);
-                          const studentGrades = studentData?.grades || { globalMoy: 0, t1: 0, t2: 0, t3: 0, annualMoy: 0, t1HasData: false, t2HasData: false, disciplineMoy: null };
+                          const studentGrades = studentData?.grades || { globalMoy: 0, totalMoyCoef: 0, totalCoef: 0, hasData: false, t1: 0, t2: 0, t3: 0, annualMoy: 0, t1HasData: false, t2HasData: false, disciplineMoy: null };
                           const annualBilan = studentData?.annualBilan || { decision: 'Redouble' };
                           
                           const disciplineMoy = studentGrades.disciplineMoy;
@@ -7333,6 +7339,9 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                           return (
                             <>
+                              <td className="border border-slate-200 p-2 bg-indigo-50 font-bold text-indigo-800 text-center" title={`Somme des moyennes coefficiées (Total coef: ${studentGrades.totalCoef || 0})`}>
+                                {studentGrades.hasData ? studentGrades.totalMoyCoef.toFixed(2) : '-'}
+                              </td>
                               <td className="border border-slate-200 p-2 bg-primary-50 font-bold text-primary-700 text-center">
                                 {studentGrades.globalMoy.toFixed(2)}
                               </td>
@@ -7438,6 +7447,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     ))}
                   </tbody>
                 </table>
+                </div>
               ) : (() => {
                 // Calculate Statistics
                 const elevesStatsList = Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : [];
