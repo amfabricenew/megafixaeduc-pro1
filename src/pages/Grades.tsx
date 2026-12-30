@@ -3183,17 +3183,17 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
     const grades = calculateStudentGrades(student.id, classeDetails?.notes || [], classeDetails?.matieres || [], selectedTrimestre, evalType);
     const subjects = grades.subjectsGrades;
     const missingCount = subjects.filter(s => s.moy === null).length;
-    const totalCount = subjects.length;
 
-    if (missingCount === totalCount) {
-      setBulletinWarningData({ eleve: student, type: 'none', preview, evalType });
-      setShowBulletinWarningModal(true);
-    } else if (missingCount > 0) {
-      setBulletinWarningData({ eleve: student, type: 'partial', preview, evalType });
-      setShowBulletinWarningModal(true);
-    } else {
-      generateBulletin(student, preview, evalType);
+    if (missingCount > 0) {
+      toast(
+        missingCount === subjects.length
+          ? "Aperçu généré sans notes importées (les cases vides apparaissent avec « - »)."
+          : `Aperçu généré (${missingCount} matière(s) sans note importée).`,
+        { icon: 'ℹ️' }
+      );
     }
+
+    generateBulletin(student, preview, evalType);
   };
 
   const generateStatsPDF = () => {

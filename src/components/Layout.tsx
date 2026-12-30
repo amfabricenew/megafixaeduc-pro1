@@ -444,12 +444,15 @@ export default function Layout() {
 
   const itemsParent = [
     { group: 'Tableau de Bord', icon: HomeIcon, label: 'Accueil Espace Parent', path: '/accueil' },
-    { group: 'Pédagogie', icon: User, label: 'Dossier Mon Enfant', path: '/mon-enfant' },
-    { group: 'Pédagogie', icon: ClipboardList, label: 'Notes & Bulletin', path: '/notes-eleve' },
+    { group: 'Pédagogie', icon: ClipboardList, label: 'Notes & Bulletin', path: '/mon-enfant?tab=grades' },
+    { group: 'Pédagogie', icon: User, label: 'Dossier de mon enfant', path: '/mon-enfant?tab=dossier' },
+    { group: 'Pédagogie', icon: BookOpen, label: 'Examens Blancs', path: '/mon-enfant?tab=exams' },
     { group: 'Pédagogie', icon: Calendar, label: 'Emploi du temps', path: '/emploi-du-temps' },
+    { group: 'Finance', icon: Receipt, label: 'Scolarité & Paiements', path: '/mon-enfant?tab=payments' },
     { group: 'Communication', icon: MessageSquare, label: 'Messagerie & SMS', path: '/messagerie' },
     { group: 'Communication', icon: BellRing, label: 'Alertes', path: '/alertes' },
     { group: 'Communication', icon: FileStack, label: 'Documents & Demandes', path: '/documents-demandes' },
+    { group: 'Système', icon: UserCheck, label: 'Mon Compte', path: '/mon-compte' },
   ];
 
   const itemsStudent = [
@@ -799,9 +802,22 @@ export default function Layout() {
                 </h3>
                 <div className="space-y-1">
                   {groupedSidebarItems[groupName].map((item: any) => {
-                    const isActive = item.path.includes('?')
-                      ? `${location.pathname}${location.search}` === item.path
-                      : location.pathname === item.path && !(item.path === '/ecole' && location.search.includes('tab=cachet'));
+                    const isActive = (() => {
+                      if (item.path.includes('?')) {
+                        const [itemBase, itemQuery] = item.path.split('?');
+                        const itemParams = new URLSearchParams(itemQuery);
+                        const curParams = new URLSearchParams(location.search);
+                        if (location.pathname === itemBase && Array.from(itemParams.entries()).every(([k, v]) => curParams.get(k) === v)) {
+                          return true;
+                        }
+                        if (item.path === '/mon-enfant?tab=grades') {
+                          return (location.pathname === '/mon-enfant' && !curParams.get('tab'))
+                            || location.pathname === '/notes-eleve';
+                        }
+                        return false;
+                      }
+                      return location.pathname === item.path && !(item.path === '/ecole' && location.search.includes('tab=cachet'));
+                    })();
                     const notifCount = getUnreadCountForPath(item.path);
                     const isReadOnly = item.accessMode === 'read_only' && localUser?.role !== 'admin' && localUser?.role !== 'super_admin' && localUser?.role !== 'fonde';
                     return (

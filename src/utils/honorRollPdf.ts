@@ -96,6 +96,11 @@ export interface HonorCertificateOptions {
   schoolMotto?: string;
   republique?: string;
   ministere?: string;
+  countryName?: string;
+  flagCode?: string;
+  flagImageDataUrl?: string | null;
+  showFlag?: boolean;
+  flagPosition?: 'top_right' | 'top_center';
   anneeScolaire: string;
   periodeLabel: string; // ex: "1er Trimestre" / "2e Semestre" / "Bilan Annuel"
   scopeTitle: string; // ex: "Classe de 6ème A" / "Promotion 6ème" / "Cycle Primaire"
@@ -105,6 +110,8 @@ export interface HonorCertificateOptions {
   customCitation?: string;
   signatoryTitle?: string;
   signatoryName?: string;
+  signatory2Title?: string;
+  signatory2Name?: string;
   issueDate?: string;
   stampDataUrl?: string | null;
   gradingScale?: number;
@@ -112,6 +119,320 @@ export interface HonorCertificateOptions {
   filename?: string;
   template?: HonorTemplateId;
 }
+
+export interface CountryFlagPreset {
+  code: string;
+  label: string;
+}
+
+export const COUNTRY_FLAG_PRESETS: CountryFlagPreset[] = [
+  { code: 'BJ', label: 'Bénin' },
+  { code: 'TG', label: 'Togo' },
+  { code: 'CI', label: "Côte d'Ivoire" },
+  { code: 'SN', label: 'Sénégal' },
+  { code: 'BF', label: 'Burkina Faso' },
+  { code: 'ML', label: 'Mali' },
+  { code: 'NE', label: 'Niger' },
+  { code: 'GN', label: 'Guinée' },
+  { code: 'CM', label: 'Cameroun' },
+  { code: 'GA', label: 'Gabon' },
+  { code: 'CG', label: 'Congo' },
+  { code: 'CD', label: 'RD Congo' },
+  { code: 'TD', label: 'Tchad' },
+  { code: 'MR', label: 'Mauritanie' },
+  { code: 'MG', label: 'Madagascar' },
+  { code: 'RW', label: 'Rwanda' },
+  { code: 'BI', label: 'Burundi' },
+  { code: 'MA', label: 'Maroc' },
+  { code: 'DZ', label: 'Algérie' },
+  { code: 'TN', label: 'Tunisie' },
+  { code: 'FR', label: 'France' },
+  { code: 'BE', label: 'Belgique' },
+  { code: 'CH', label: 'Suisse' },
+  { code: 'CA', label: 'Canada' },
+  { code: 'HT', label: 'Haïti' },
+];
+
+const CURRENCY_TOKENS = new Set([
+  'fcfa', 'cfa', 'xof', 'xaf', 'eur', 'euro', 'euros', 'usd', 'gbp', 'mad', 'gnf', 'ngn', 'ghs', 'cdf', 'mzn', 'f cfa',
+  '€', '$', '£',
+]);
+
+export const sanitizeHonorMotto = (raw?: string | null): string => {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (CURRENCY_TOKENS.has(val.toLowerCase())) return '';
+  return val;
+};
+
+export const detectCountryFlagCode = (text?: string | null): string => {
+  const norm = String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!norm) return '';
+  const matchers: Array<[string, RegExp]> = [
+    ['BJ', /\bbenin/],
+    ['TG', /\btogo/],
+    ['CI', /cote\s*d['’ ]?\s*ivoire|\bivoir/],
+    ['SN', /\bsenegal/],
+    ['BF', /\bburkina/],
+    ['ML', /\bmali\b|\brepublique du mali/],
+    ['NE', /\bniger\b(?!ia)/],
+    ['GN', /\bguinee/],
+    ['CM', /\bcameroun|\bcameroon/],
+    ['GA', /\bgabon/],
+    ['CD', /rd\s*congo|democratique du congo|\brdc\b/],
+    ['CG', /\bcongo/],
+    ['TD', /\btchad|\bchad/],
+    ['MR', /\bmauritani/],
+    ['MG', /\bmadagascar/],
+    ['RW', /\brwanda/],
+    ['BI', /\bburundi/],
+    ['MA', /\bmaroc|\bmorocco/],
+    ['DZ', /\balgeri/],
+    ['TN', /\btunisi/],
+    ['FR', /\bfrance|\bfrancaise/],
+    ['BE', /\bbelgiq|\bbelgium/],
+    ['CH', /\bsuisse|\bswitzerland/],
+    ['CA', /\bcanada/],
+    ['HT', /\bhaiti/],
+  ];
+  for (const [code, rx] of matchers) {
+    if (rx.test(norm)) return code;
+  }
+  return '';
+};
+
+const drawFivePointStar = (
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  color: [number, number, number]
+) => {
+  doc.setFillColor(color[0], color[1], color[2]);
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = (-90 + i * 36) * (Math.PI / 180);
+    pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+  }
+  // Draw filled star via triangles from center to keep compatibility across jsPDF builds
+  for (let i = 0; i < pts.length; i++) {
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % pts.length];
+    doc.triangle(cx, cy, p1[0], p1[1], p2[0], p2[1], 'F');
+  }
+};
+
+const drawCountryFlag = (
+  doc: jsPDF,
+  flagCode: string,
+  customFlagDataUrl: string | null | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): boolean => {
+  if (customFlagDataUrl && typeof customFlagDataUrl === 'string' && customFlagDataUrl.startsWith('data:image/')) {
+    const ok = tryAddImage(doc, customFlagDataUrl, x, y, w, h);
+    if (ok) {
+      doc.setDrawColor(60, 60, 60);
+      doc.setLineWidth(0.25);
+      doc.rect(x, y, w, h, 'S');
+      return true;
+    }
+  }
+  const code = String(flagCode || '').toUpperCase().trim();
+  if (!code) return false;
+
+  const rectFill = (rx: number, ry: number, rw: number, rh: number, c: [number, number, number]) => {
+    doc.setFillColor(c[0], c[1], c[2]);
+    doc.rect(rx, ry, rw, rh, 'F');
+  };
+
+  let drawn = true;
+  switch (code) {
+    case 'BJ': // Bénin
+      rectFill(x, y, w * 0.4, h, [0, 135, 81]);
+      rectFill(x + w * 0.4, y, w * 0.6, h * 0.5, [252, 209, 22]);
+      rectFill(x + w * 0.4, y + h * 0.5, w * 0.6, h * 0.5, [232, 17, 45]);
+      break;
+    case 'TG': // Togo
+      for (let i = 0; i < 5; i++) {
+        rectFill(x, y + (h / 5) * i, w, h / 5, i % 2 === 0 ? [0, 106, 78] : [255, 206, 0]);
+      }
+      rectFill(x, y, w * 0.42, (h / 5) * 3, [210, 16, 52]);
+      drawFivePointStar(doc, x + w * 0.21, y + (h / 5) * 1.5, h * 0.17, h * 0.07, [255, 255, 255]);
+      break;
+    case 'CI': // Côte d'Ivoire
+      rectFill(x, y, w / 3, h, [247, 127, 0]);
+      rectFill(x + w / 3, y, w / 3, h, [255, 255, 255]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [0, 158, 96]);
+      break;
+    case 'SN': // Sénégal
+      rectFill(x, y, w / 3, h, [0, 133, 63]);
+      rectFill(x + w / 3, y, w / 3, h, [253, 239, 66]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [227, 27, 35]);
+      drawFivePointStar(doc, x + w / 2, y + h / 2, h * 0.19, h * 0.08, [0, 133, 63]);
+      break;
+    case 'BF': // Burkina Faso
+      rectFill(x, y, w, h / 2, [239, 43, 45]);
+      rectFill(x, y + h / 2, w, h / 2, [0, 158, 73]);
+      drawFivePointStar(doc, x + w / 2, y + h / 2, h * 0.18, h * 0.075, [252, 209, 22]);
+      break;
+    case 'ML': // Mali
+      rectFill(x, y, w / 3, h, [20, 181, 58]);
+      rectFill(x + w / 3, y, w / 3, h, [252, 209, 22]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [206, 17, 38]);
+      break;
+    case 'NE': // Niger
+      rectFill(x, y, w, h / 3, [224, 82, 6]);
+      rectFill(x, y + h / 3, w, h / 3, [255, 255, 255]);
+      rectFill(x, y + (2 * h) / 3, w, h / 3, [13, 176, 43]);
+      doc.setFillColor(224, 82, 6);
+      doc.circle(x + w / 2, y + h / 2, h * 0.13, 'F');
+      break;
+    case 'GN': // Guinée
+      rectFill(x, y, w / 3, h, [206, 17, 38]);
+      rectFill(x + w / 3, y, w / 3, h, [252, 209, 22]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [0, 148, 96]);
+      break;
+    case 'CM': // Cameroun
+      rectFill(x, y, w / 3, h, [0, 122, 94]);
+      rectFill(x + w / 3, y, w / 3, h, [206, 17, 38]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [252, 209, 22]);
+      drawFivePointStar(doc, x + w / 2, y + h / 2, h * 0.18, h * 0.075, [252, 209, 22]);
+      break;
+    case 'GA': // Gabon
+      rectFill(x, y, w, h / 3, [0, 158, 96]);
+      rectFill(x, y + h / 3, w, h / 3, [252, 209, 22]);
+      rectFill(x, y + (2 * h) / 3, w, h / 3, [58, 117, 196]);
+      break;
+    case 'CG': // Congo
+      rectFill(x, y, w, h, [251, 222, 74]);
+      doc.setFillColor(0, 149, 67);
+      doc.triangle(x, y, x + w * 0.68, y, x, y + h, 'F');
+      doc.setFillColor(220, 36, 31);
+      doc.triangle(x + w, y + h, x + w * 0.32, y + h, x + w, y, 'F');
+      break;
+    case 'CD': // RD Congo
+      rectFill(x, y, w, h, [0, 127, 255]);
+      doc.setDrawColor(247, 214, 24);
+      doc.setLineWidth(h * 0.28);
+      doc.line(x + w * 0.06, y + h * 0.94, x + w * 0.94, y + h * 0.06);
+      doc.setDrawColor(206, 16, 33);
+      doc.setLineWidth(h * 0.18);
+      doc.line(x + w * 0.06, y + h * 0.94, x + w * 0.94, y + h * 0.06);
+      drawFivePointStar(doc, x + w * 0.22, y + h * 0.24, h * 0.16, h * 0.065, [247, 214, 24]);
+      break;
+    case 'TD': // Tchad
+      rectFill(x, y, w / 3, h, [0, 38, 100]);
+      rectFill(x + w / 3, y, w / 3, h, [254, 203, 0]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [198, 12, 48]);
+      break;
+    case 'MR': // Mauritanie
+      rectFill(x, y, w, h, [0, 98, 51]);
+      rectFill(x, y, w, h * 0.18, [208, 28, 31]);
+      rectFill(x, y + h * 0.82, w, h * 0.18, [208, 28, 31]);
+      doc.setFillColor(255, 196, 0);
+      doc.circle(x + w / 2, y + h * 0.52, h * 0.22, 'F');
+      doc.setFillColor(0, 98, 51);
+      doc.circle(x + w / 2, y + h * 0.45, h * 0.2, 'F');
+      drawFivePointStar(doc, x + w / 2, y + h * 0.42, h * 0.09, h * 0.038, [255, 196, 0]);
+      break;
+    case 'MG': // Madagascar
+      rectFill(x, y, w / 3, h, [255, 255, 255]);
+      rectFill(x + w / 3, y, (2 * w) / 3, h / 2, [252, 61, 50]);
+      rectFill(x + w / 3, y + h / 2, (2 * w) / 3, h / 2, [0, 126, 58]);
+      break;
+    case 'RW': // Rwanda
+      rectFill(x, y, w, h * 0.5, [0, 161, 222]);
+      rectFill(x, y + h * 0.5, w, h * 0.25, [250, 210, 1]);
+      rectFill(x, y + h * 0.75, w, h * 0.25, [32, 96, 61]);
+      doc.setFillColor(229, 190, 1);
+      doc.circle(x + w * 0.8, y + h * 0.24, h * 0.11, 'F');
+      break;
+    case 'BI': // Burundi
+      rectFill(x, y, w, h, [206, 17, 38]);
+      doc.setFillColor(30, 181, 58);
+      doc.triangle(x, y, x + w / 2, y + h / 2, x, y + h, 'F');
+      doc.triangle(x + w, y, x + w / 2, y + h / 2, x + w, y + h, 'F');
+      doc.setDrawColor(255, 255, 255);
+      doc.setLineWidth(h * 0.11);
+      doc.line(x, y, x + w, y + h);
+      doc.line(x + w, y, x, y + h);
+      doc.setFillColor(255, 255, 255);
+      doc.circle(x + w / 2, y + h / 2, h * 0.23, 'F');
+      drawFivePointStar(doc, x + w / 2, y + h * 0.39, h * 0.07, h * 0.03, [206, 17, 38]);
+      drawFivePointStar(doc, x + w / 2 - h * 0.1, y + h * 0.56, h * 0.07, h * 0.03, [206, 17, 38]);
+      drawFivePointStar(doc, x + w / 2 + h * 0.1, y + h * 0.56, h * 0.07, h * 0.03, [206, 17, 38]);
+      break;
+    case 'MA': // Maroc
+      rectFill(x, y, w, h, [193, 39, 45]);
+      drawFivePointStar(doc, x + w / 2, y + h / 2, h * 0.22, h * 0.09, [0, 98, 51]);
+      break;
+    case 'DZ': // Algérie
+      rectFill(x, y, w / 2, h, [0, 98, 51]);
+      rectFill(x + w / 2, y, w / 2, h, [255, 255, 255]);
+      doc.setFillColor(210, 16, 52);
+      doc.circle(x + w / 2, y + h / 2, h * 0.23, 'F');
+      doc.setFillColor(255, 255, 255);
+      doc.circle(x + w / 2 + h * 0.07, y + h / 2, h * 0.18, 'F');
+      drawFivePointStar(doc, x + w / 2 + h * 0.12, y + h / 2, h * 0.09, h * 0.04, [210, 16, 52]);
+      break;
+    case 'TN': // Tunisie
+      rectFill(x, y, w, h, [231, 0, 19]);
+      doc.setFillColor(255, 255, 255);
+      doc.circle(x + w / 2, y + h / 2, h * 0.25, 'F');
+      doc.setFillColor(231, 0, 19);
+      doc.circle(x + w / 2, y + h / 2, h * 0.17, 'F');
+      doc.setFillColor(255, 255, 255);
+      doc.circle(x + w / 2 + h * 0.05, y + h / 2, h * 0.135, 'F');
+      drawFivePointStar(doc, x + w / 2 + h * 0.08, y + h / 2, h * 0.08, h * 0.035, [231, 0, 19]);
+      break;
+    case 'FR': // France
+      rectFill(x, y, w / 3, h, [0, 85, 164]);
+      rectFill(x + w / 3, y, w / 3, h, [255, 255, 255]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [239, 65, 53]);
+      break;
+    case 'BE': // Belgique
+      rectFill(x, y, w / 3, h, [0, 0, 0]);
+      rectFill(x + w / 3, y, w / 3, h, [250, 224, 66]);
+      rectFill(x + (2 * w) / 3, y, w / 3, h, [237, 41, 57]);
+      break;
+    case 'CH': // Suisse
+      rectFill(x, y, w, h, [218, 41, 28]);
+      rectFill(x + w * 0.42, y + h * 0.18, w * 0.16, h * 0.64, [255, 255, 255]);
+      rectFill(x + w * 0.28, y + h * 0.4, w * 0.44, h * 0.2, [255, 255, 255]);
+      break;
+    case 'CA': // Canada
+      rectFill(x, y, w * 0.25, h, [216, 6, 33]);
+      rectFill(x + w * 0.25, y, w * 0.5, h, [255, 255, 255]);
+      rectFill(x + w * 0.75, y, w * 0.25, h, [216, 6, 33]);
+      doc.setFillColor(216, 6, 33);
+      doc.triangle(x + w / 2, y + h * 0.25, x + w * 0.4, y + h * 0.58, x + w * 0.6, y + h * 0.58, 'F');
+      rectFill(x + w * 0.48, y + h * 0.58, w * 0.04, h * 0.18, [216, 6, 33]);
+      break;
+    case 'HT': // Haïti
+      rectFill(x, y, w, h / 2, [0, 32, 159]);
+      rectFill(x, y + h / 2, w, h / 2, [210, 16, 52]);
+      rectFill(x + w * 0.43, y + h * 0.4, w * 0.14, h * 0.2, [255, 255, 255]);
+      break;
+    default:
+      drawn = false;
+  }
+
+  if (drawn) {
+    doc.setDrawColor(60, 60, 60);
+    doc.setLineWidth(0.25);
+    doc.rect(x, y, w, h, 'S');
+  }
+  return drawn;
+};
 
 export interface PalmaresSummarySection {
   title: string;
@@ -394,49 +715,76 @@ const drawSingleCertificatePage = (
     doc.text(initials || 'EP', logoX + 11, 33, { align: 'center' });
   }
 
-  let headerY = 24;
+  const showFlag = options.showFlag !== false;
+  const flagPos = options.flagPosition || 'top_right';
+  const resolvedFlagCode = (options.flagCode !== undefined ? options.flagCode : detectCountryFlagCode(`${options.republique || ''} ${options.countryName || ''}`));
+  const hasFlagToDraw = showFlag && (Boolean(options.flagImageDataUrl) || Boolean(resolvedFlagCode));
+
+  let headerY = hasFlagToDraw && flagPos === 'top_center' ? 28.5 : 24;
+  if (hasFlagToDraw && flagPos === 'top_center') {
+    drawCountryFlag(doc, resolvedFlagCode, options.flagImageDataUrl, contentCx - 7, 15.8, 14, 9.2);
+  }
   if (options.republique) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(0, 0, 0);
     doc.text(options.republique.toUpperCase(), contentCx, headerY, { align: 'center' });
-    headerY += 4.2;
+    headerY += hasFlagToDraw && flagPos === 'top_center' ? 3.8 : 4.2;
   }
   if (options.ministere) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.4);
     doc.setTextColor(0, 0, 0);
     doc.text(options.ministere, contentCx, headerY, { align: 'center', maxWidth: 175 });
-    headerY += 4.5;
+    headerY += hasFlagToDraw && flagPos === 'top_center' ? 3.8 : 4.5;
   }
 
   doc.setFont(isModern ? 'helvetica' : 'times', 'bold');
-  doc.setFontSize(isModern ? 15.5 : 17);
+  doc.setFontSize(hasFlagToDraw && flagPos === 'top_center' ? 14.5 : (isModern ? 15.5 : 17));
   doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
-  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), contentCx, headerY + 2, { align: 'center', maxWidth: 185 });
-  headerY += 7.5;
+  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), contentCx, headerY + (hasFlagToDraw && flagPos === 'top_center' ? 1.2 : 2), { align: 'center', maxWidth: 185 });
+  headerY += hasFlagToDraw && flagPos === 'top_center' ? 5.6 : 7.5;
 
   const contactBits = [options.schoolAddress, options.schoolPhone, options.schoolEmail].filter(Boolean);
   if (contactBits.length > 0) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.6);
     doc.setTextColor(0, 0, 0);
     doc.text(contactBits.join('  •  '), contentCx, headerY, { align: 'center', maxWidth: 195 });
     headerY += 4;
   }
 
-  // Academic year badge on top right
-  doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
-  doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
-  doc.setLineWidth(0.5);
-  doc.roundedRect(pageW - 66, 21, 42, 16, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(0, 0, 0);
-  doc.text('ANNÉE SCOLAIRE', pageW - 45, 26.8, { align: 'center' });
-  doc.setFontSize(9.5);
-  doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
-  doc.text(options.anneeScolaire || '—', pageW - 45, 33.2, { align: 'center' });
+  // Right header slot: crisp country flag above academic year badge (when top_right)
+  if (hasFlagToDraw && flagPos === 'top_right') {
+    const flagW = 16.5;
+    const flagH = 10.8;
+    const flagX = pageW - 45 - flagW / 2;
+    drawCountryFlag(doc, resolvedFlagCode, options.flagImageDataUrl, flagX, 16.8, flagW, flagH);
+
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(pageW - 66, 29.8, 42, 13.8, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text('ANNÉE SCOLAIRE', pageW - 45, 34.8, { align: 'center' });
+    doc.setFontSize(9.2);
+    doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+    doc.text(options.anneeScolaire || '—', pageW - 45, 40.8, { align: 'center' });
+  } else {
+    doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
+    doc.setFillColor(pal.lightTint[0], pal.lightTint[1], pal.lightTint[2]);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(pageW - 66, 21, 42, 16, isModern ? 0.5 : 2, isModern ? 0.5 : 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(0, 0, 0);
+    doc.text('ANNÉE SCOLAIRE', pageW - 45, 26.8, { align: 'center' });
+    doc.setFontSize(9.5);
+    doc.setTextColor(isMono ? 0 : pal.primary[0], isMono ? 0 : pal.primary[1], isMono ? 0 : pal.primary[2]);
+    doc.text(options.anneeScolaire || '—', pageW - 45, 33.2, { align: 'center' });
+  }
 
   // Horizontal divider under header
   doc.setDrawColor(pal.accent[0], pal.accent[1], pal.accent[2]);
@@ -643,44 +991,108 @@ const drawSingleCertificatePage = (
   doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
   doc.setFontSize(11);
   doc.setTextColor(0, 0, 0);
-  doc.text(`« ${citation} »`, contentCx, 156, { align: 'center', maxWidth: 225 });
+  doc.text(`« ${citation} »`, contentCx, 154, { align: 'center', maxWidth: 225 });
 
-  // Footer: date left, stamp center, signature right
+  // Footer: date, optional 2nd signatory (Censeur / Directeur des études...), stamp, primary signatory
   const issueDate = options.issueDate || new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(0, 0, 0);
-  doc.text(`Délivré le ${issueDate}`, isModern ? 28 : 26, 174);
-  if (options.schoolMotto) {
-    doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
-    doc.setFontSize(8.5);
-    doc.setTextColor(0, 0, 0);
-    doc.text(options.schoolMotto, isModern ? 28 : 26, 181, { maxWidth: 95 });
-  }
-
-  if (options.stampDataUrl) {
-    tryAddImage(doc, options.stampDataUrl, contentCx - 18, 162, 36, 36);
-  }
-
+  const cleanMotto = sanitizeHonorMotto(options.schoolMotto);
+  const sig2Title = (options.signatory2Title || '').trim();
+  const sig2Name = (options.signatory2Name || '').trim();
+  const hasSecondSignatory = Boolean(sig2Title || sig2Name);
   const sigTitle = (options.signatoryTitle && options.signatoryTitle.trim()) || 'Le Chef d’Établissement';
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(0, 0, 0);
-  doc.text(sigTitle, pageW - 58, 169, { align: 'center' });
+  const sigName = (options.signatoryName || '').trim();
 
-  doc.setDrawColor(0, 0, 0);
-  doc.setLineWidth(0.35);
-  doc.line(pageW - 88, 184.5, pageW - 28, 184.5);
-  if (isAcademic) {
-    doc.setLineWidth(0.2);
-    doc.line(pageW - 84, 186, pageW - 32, 186);
-  }
+  if (hasSecondSignatory) {
+    // Dual-signatory balanced footer:
+    // Left: 2nd signatory (e.g. Le Censeur / Le Directeur des Études)
+    // Center: issue date + stamp
+    // Right: primary signatory (e.g. Le Proviseur / Le Directeur)
+    const leftSigX = isModern ? 64 : 60;
+    const rightSigX = pageW - 60;
 
-  if (options.signatoryName && options.signatoryName.trim()) {
+    if (sig2Title) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(sig2Title, leftSigX, 170, { align: 'center', maxWidth: 74 });
+    }
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.line(leftSigX - 30, 185, leftSigX + 30, 185);
+    if (isAcademic) {
+      doc.setLineWidth(0.2);
+      doc.line(leftSigX - 26, 186.5, leftSigX + 26, 186.5);
+    }
+    if (sig2Name) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(0, 0, 0);
+      doc.text(sig2Name, leftSigX, 191, { align: 'center', maxWidth: 74 });
+    }
+
+    // Center: Issue date neatly above stamp (no currency)
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Délivré le ${issueDate}`, contentCx, 165, { align: 'center' });
+    if (options.stampDataUrl) {
+      tryAddImage(doc, options.stampDataUrl, contentCx - 13, 167, 26, 26);
+    }
+
+    // Right: Primary signatory
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(0, 0, 0);
-    doc.text(options.signatoryName.trim(), pageW - 58, 191, { align: 'center' });
+    doc.text(sigTitle, rightSigX, 170, { align: 'center', maxWidth: 74 });
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.line(rightSigX - 30, 185, rightSigX + 30, 185);
+    if (isAcademic) {
+      doc.setLineWidth(0.2);
+      doc.line(rightSigX - 26, 186.5, rightSigX + 26, 186.5);
+    }
+    if (sigName) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(0, 0, 0);
+      doc.text(sigName, rightSigX, 191, { align: 'center', maxWidth: 74 });
+    }
+  } else {
+    // Single-signatory footer: date left (with optional non-currency motto), stamp center, signatory right
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Délivré le ${issueDate}`, isModern ? 28 : 26, 174);
+    if (cleanMotto) {
+      doc.setFont(isModern ? 'helvetica' : 'times', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(cleanMotto, isModern ? 28 : 26, 181, { maxWidth: 95 });
+    }
+
+    if (options.stampDataUrl) {
+      tryAddImage(doc, options.stampDataUrl, contentCx - 16, 163, 32, 32);
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(0, 0, 0);
+    doc.text(sigTitle, pageW - 58, 170, { align: 'center', maxWidth: 76 });
+
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.line(pageW - 88, 185, pageW - 28, 185);
+    if (isAcademic) {
+      doc.setLineWidth(0.2);
+      doc.line(pageW - 84, 186.5, pageW - 32, 186.5);
+    }
+
+    if (sigName) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(sigName, pageW - 58, 191, { align: 'center', maxWidth: 76 });
+    }
   }
 };
 
@@ -783,10 +1195,15 @@ export const generatePalmaresSummaryPdf = (
 
   // Header
   tryAddImage(doc, options.schoolLogo, 14, 10, 18, 18);
+  const summaryShowFlag = options.showFlag !== false;
+  const summaryFlagCode = options.flagCode !== undefined ? options.flagCode : detectCountryFlagCode(`${options.republique || ''} ${options.countryName || ''}`);
+  if (summaryShowFlag && (options.flagImageDataUrl || summaryFlagCode)) {
+    drawCountryFlag(doc, summaryFlagCode, options.flagImageDataUrl, pageW - 30, 12, 16, 10.5);
+  }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(20, 42, 96);
-  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), cx, 16, { align: 'center', maxWidth: 145 });
+  doc.text((options.schoolName || 'ÉTABLISSEMENT SCOLAIRE').toUpperCase(), cx, 16, { align: 'center', maxWidth: 140 });
 
   const contact = [options.schoolAddress, options.schoolPhone].filter(Boolean).join(' • ');
   if (contact) {
@@ -888,20 +1305,38 @@ export const generatePalmaresSummaryPdf = (
     currentY = 24;
   }
   const issueDate = options.issueDate || new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
+  const sig2Title = (options.signatory2Title || '').trim();
+  const sig2Name = (options.signatory2Name || '').trim();
+  const hasSig2 = Boolean(sig2Title || sig2Name);
+
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Fait le ${issueDate}`, 14, currentY + 4);
+  if (hasSig2) {
+    doc.text(`Fait le ${issueDate}`, cx, currentY + 2, { align: 'center' });
+    if (options.stampDataUrl) {
+      tryAddImage(doc, options.stampDataUrl, cx - 13, currentY + 4, 26, 26);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    if (sig2Title) doc.text(sig2Title, 42, currentY + 9, { align: 'center', maxWidth: 68 });
+    if (sig2Name) doc.text(sig2Name, 42, currentY + 26, { align: 'center', maxWidth: 68 });
 
-  if (options.stampDataUrl) {
-    tryAddImage(doc, options.stampDataUrl, cx - 15, currentY - 2, 30, 30);
-  }
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.text(options.signatoryTitle || 'Le Chef d’Établissement', pageW - 42, currentY + 4, { align: 'center' });
-  if (options.signatoryName) {
-    doc.text(options.signatoryName, pageW - 42, currentY + 22, { align: 'center' });
+    doc.text(options.signatoryTitle || 'Le Chef d’Établissement', pageW - 42, currentY + 9, { align: 'center', maxWidth: 68 });
+    if (options.signatoryName) {
+      doc.text(options.signatoryName, pageW - 42, currentY + 26, { align: 'center', maxWidth: 68 });
+    }
+  } else {
+    doc.text(`Fait le ${issueDate}`, 14, currentY + 4);
+    if (options.stampDataUrl) {
+      tryAddImage(doc, options.stampDataUrl, cx - 15, currentY - 2, 30, 30);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text(options.signatoryTitle || 'Le Chef d’Établissement', pageW - 42, currentY + 4, { align: 'center' });
+    if (options.signatoryName) {
+      doc.text(options.signatoryName, pageW - 42, currentY + 22, { align: 'center' });
+    }
   }
 
   const filename = options.filename || `palmares_${options.anneeScolaire.replace(/[^0-9-]/g, '') || 'annee'}.pdf`;

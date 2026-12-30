@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import { useSearchParams, useLocation, Link } from 'react-router-dom';
 import {
   Award,
   BookOpen,
@@ -10,6 +10,7 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   FileCheck2,
   FileText,
   FolderOpen,
@@ -26,7 +27,9 @@ import toast from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
 import {
   downloadOfficialBulletinPdf,
-  getAppreciation
+  generateOfficialBulletinPreviewBlobUrl,
+  getAppreciation,
+  StudentTrimesterResult
 } from '../utils/officialBulletinPdf';
 import { downloadReceiptPDF } from '../utils/receipt';
 import { generateHonorRollCertificatesPdf, HonorStudentEntry } from '../utils/honorRollPdf';
@@ -52,6 +55,7 @@ const DOC_LABELS: Record<string, string> = {
 
 export default function ParentGrades() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const [activeTab, setActiveTab] = useState<TabKey>(() => normalizeTab(searchParams.get('tab')));
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -59,6 +63,8 @@ export default function ParentGrades() {
   const [selectedTrimester, setSelectedTrimester] = useState<number>(1);
   const [selectedEval, setSelectedEval] = useState<string>('');
   const [downloadingBulletin, setDownloadingBulletin] = useState(false);
+  const [previewingBulletin, setPreviewingBulletin] = useState(false);
+  const [bulletinPreviewUrl, setBulletinPreviewUrl] = useState<string | null>(null);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
   const [requestingDoc, setRequestingDoc] = useState<string | null>(null);
   const [docMotif, setDocMotif] = useState('');
@@ -76,8 +82,16 @@ export default function ParentGrades() {
 
   useEffect(() => {
     const t = searchParams.get('tab');
-    if (t) setActiveTab(normalizeTab(t));
-  }, [searchParams]);
+    setActiveTab(normalizeTab(t));
+  }, [searchParams, location.pathname]);
+
+  useEffect(() => {
+    return () => {
+      if (bulletinPreviewUrl) {
+        URL.revokeObjectURL(bulletinPreviewUrl);
+      }
+    };
+  }, [bulletinPreviewUrl]);
 
   const changeTab = (tab: TabKey) => {
     setActiveTab(tab);
@@ -167,25 +181,94 @@ export default function ParentGrades() {
   const kkiaMethod = paymentMethods.find(m => String(m.provider || '').toLowerCase() === 'kkiapay');
   const momoMethods = paymentMethods.filter(m => !['fedapay', 'kkiapay'].includes(String(m.provider || '').toLowerCase()));
 
+  const effectiveBulletinMetrics = useMemo<StudentTrimesterResult>(() => {
+    if (activeTrimesterMetrics) return activeTrimesterMetrics;
+    const rawMatieres = Array.isArray(bulletinPayload?.classeDetails?.matieres)
+      ? bulletinPayload.classeDetails.matieres
+      : [];
+    return {
+      subjectsGrades: rawMatieres.map((m: any) => ({
+        matiere_id: Number(m.matiere_id || m.id),
+        matiere_nom: m.matiere_nom || m.nom || 'Matière',
+        parent_id: m.parent_id || null,
+        categorie: m.categorie || null,
+        est_disciplinaire: m.est_disciplinaire,
+        base_sur: m.base_sur || m.sur || gradingScale,
+        sur: m.sur || m.base_sur || gradingScale,
+        noteObtenue: null,
+        notePerfectionnement: null,
+        mi: null,
+        d1: null,
+        d2: null,
+        moy: null,
+        coef: Number(m.coefficient) > 0 ? Number(m.coefficient) : 1,
+        moyCoef: null,
+        appreciation: '-'
+      })),
+      globalMoy: 0,
+      totalMoyCoef: 0,
+      totalCoef: 0,
+      hasData: false,
+      rank: 0,
+      effectif: Number(metrics?.effectif || bulletinPayload?.classeDetails?.effectif || 0),
+      forteMoyenne: 0,
+      faibleMoyenne: 0,
+      moyenneClasse: 0,
+      seuil: '-',
+      seuilAtteint: '-',
+      disciplineMoy: null
+    };
+  }, [activeTrimesterMetrics, bulletinPayload?.classeDetails, gradingScale, metrics?.effectif]);
+
+  const buildBulletinParams = () => ({
+    eleve: student,
+    classeDetails: bulletinPayload.classeDetails || { nom: student.classe_nom, niveau: student.niveau, cycle: student.classe_cycle },
+    schoolInfo,
+    bulletinHeaderData: bulletinPayload.bulletinHeaderData || null,
+    trimestre: selectedTrimester,
+    evalType: isPrimary ? selectedEval || undefined : undefined,
+    trimesterMetrics: effectiveBulletinMetrics,
+    allTrimesters: metrics?.trimesters || undefined,
+    mentions: bulletinPayload?.mentions || [],
+    exclusions: bulletinPayload?.exclusions || [],
+    selectedBulletinStamp: bulletinPayload?.selectedBulletinStamp || null,
+    gradingScale,
+    passingScore
+  });
+
+  const handleClosePreviewModal = () => {
+    if (bulletinPreviewUrl) {
+      URL.revokeObjectURL(bulletinPreviewUrl);
+    }
+    setBulletinPreviewUrl(null);
+  };
+
+  const handlePreviewBulletin = async () => {
+    if (!student) return;
+    setPreviewingBulletin(true);
+    try {
+      const hasMissing = !effectiveBulletinMetrics.hasData ||
+        (effectiveBulletinMetrics.subjectsGrades || []).some((sg: any) => !sg.hasChildren && (sg.moy === null || sg.moy === undefined));
+      if (hasMissing) {
+        toast('Aperçu généré avec des notes manquantes ou non encore importées.', { icon: 'ℹ️' });
+      }
+      if (bulletinPreviewUrl) {
+        URL.revokeObjectURL(bulletinPreviewUrl);
+      }
+      const url = await generateOfficialBulletinPreviewBlobUrl(buildBulletinParams());
+      setBulletinPreviewUrl(url);
+    } catch (err: any) {
+      toast.error(err.message || "Erreur lors de l'aperçu du bulletin PDF");
+    } finally {
+      setPreviewingBulletin(false);
+    }
+  };
+
   const handleDownloadBulletin = async () => {
-    if (!student || !activeTrimesterMetrics) return;
+    if (!student) return;
     setDownloadingBulletin(true);
     try {
-      await downloadOfficialBulletinPdf({
-        eleve: student,
-        classeDetails: bulletinPayload.classeDetails || { nom: student.classe_nom, niveau: student.niveau, cycle: student.classe_cycle },
-        schoolInfo,
-        bulletinHeaderData: bulletinPayload.bulletinHeaderData || null,
-        trimestre: selectedTrimester,
-        evalType: isPrimary ? selectedEval || undefined : undefined,
-        trimesterMetrics: activeTrimesterMetrics,
-        allTrimesters: metrics?.trimesters || undefined,
-        mentions: bulletinPayload?.mentions || [],
-        exclusions: bulletinPayload?.exclusions || [],
-        selectedBulletinStamp: bulletinPayload?.selectedBulletinStamp || null,
-        gradingScale,
-        passingScore
-      });
+      await downloadOfficialBulletinPdf(buildBulletinParams());
       toast.success('Bulletin officiel téléchargé !');
     } catch (err: any) {
       toast.error(err.message || 'Erreur lors de la génération du bulletin PDF');
@@ -276,6 +359,10 @@ export default function ParentGrades() {
         schoolPhone: schoolInfo?.telephone || '',
         schoolEmail: schoolInfo?.email || '',
         schoolMotto: schoolInfo?.slogan || '',
+        republique: bulletinPayload?.bulletinHeaderData?.republique || bulletinPayload?.bulletinHeaderData?.nom_pays || '',
+        ministere: bulletinPayload?.bulletinHeaderData?.ministere || bulletinPayload?.bulletinHeaderData?.ministere_tutelle || '',
+        countryName: schoolInfo?.pays || '',
+        showFlag: true,
         anneeScolaire: schoolInfo?.annee_active || data?.activeYear?.libelle || '',
         periodeLabel: q.periodeLabel || `Trimestre ${q.trimestre}`,
         scopeTitle: `Classe de ${entry.classe_nom}`,
@@ -600,15 +687,26 @@ export default function ParentGrades() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleDownloadBulletin}
-              disabled={downloadingBulletin || !activeTrimesterMetrics?.hasData}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition disabled:opacity-50"
-            >
-              <Download className="w-4 h-4" />
-              <span>{downloadingBulletin ? 'Génération...' : 'Télécharger le Bulletin Officiel (PDF)'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePreviewBulletin}
+                disabled={previewingBulletin}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                <Eye className="w-4 h-4" />
+                <span>{previewingBulletin ? 'Chargement...' : 'Aperçu du Bulletin (PDF)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadBulletin}
+                disabled={downloadingBulletin}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" />
+                <span>{downloadingBulletin ? 'Génération...' : 'Télécharger le Bulletin (PDF)'}</span>
+              </button>
+            </div>
           </div>
 
           {/* KPI Summary */}
@@ -1283,6 +1381,52 @@ export default function ParentGrades() {
                 </button>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Bulletin Official PDF Preview Modal */}
+      {bulletinPreviewUrl && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl h-[90vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                  Aperçu du Bulletin Officiel — {student.prenom} {student.nom} ({selectedTrimester === 1 ? '1er Trimestre' : selectedTrimester === 2 ? '2ème Trimestre' : '3ème Trimestre'})
+                </h3>
+                {!effectiveBulletinMetrics.hasData && (
+                  <p className="text-[11px] text-amber-700 font-semibold">
+                    Certaines notes ne sont pas encore importées (« - »).
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadBulletin}
+                  disabled={downloadingBulletin}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingBulletin ? 'Génération...' : 'Télécharger'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClosePreviewModal}
+                  className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 transition"
+                  aria-label="Fermer l'aperçu"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-200">
+              <iframe
+                src={bulletinPreviewUrl}
+                title="Aperçu du Bulletin Officiel PDF"
+                className="w-full h-full border-0"
+              />
+            </div>
           </div>
         </div>
       )}

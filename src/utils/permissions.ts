@@ -365,20 +365,22 @@ export function accessModeToBooleans(mode: AccessMode): { can_read: boolean; can
  * If user has no access, returns false (page is strictly hidden).
  */
 export function hasPageAccess(permissions: any[] | undefined, targetPath: string, userRole?: string): boolean {
+  const cleanPath = String(targetPath || '').split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
+
   // Mon compte is accessible to all authenticated users
-  if (targetPath === '/mon-compte' || targetPath.startsWith('/mon-compte/')) {
+  if (cleanPath === '/mon-compte' || cleanPath.startsWith('/mon-compte/')) {
     return true;
   }
 
   // CRITICAL REQUIREMENT: "Mon enfant" is strictly and exclusively reserved for the parent account
-  if (targetPath === '/mon-enfant' || targetPath.startsWith('/mon-enfant/')) {
+  if (cleanPath === '/mon-enfant' || cleanPath.startsWith('/mon-enfant/')) {
     return userRole === 'parent';
   }
 
   // Parent special portal: only has access to accueil, alertes and mon-enfant (STRICTLY NO ACCESS TO EPREUVES)
   if (userRole === 'parent') {
-    if (targetPath.startsWith('/epreuves')) return false;
-    return ['/accueil', '/accueil-primaire', '/accueil-secondaire', '/alertes', '/mon-enfant', '/notes-eleve', '/mon-compte', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/emploi-du-temps', '/messagerie', '/documents-demandes'].includes(targetPath);
+    if (cleanPath.startsWith('/epreuves')) return false;
+    return ['/accueil', '/accueil-primaire', '/accueil-secondaire', '/alertes', '/mon-enfant', '/notes-eleve', '/mon-compte', '/bibliotheque', '/bibliotheque-primaire', '/bibliotheque-secondaire', '/emploi-du-temps', '/messagerie', '/documents-demandes'].includes(cleanPath);
   }
 
   // Student (eleve) portal access
