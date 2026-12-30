@@ -18,7 +18,8 @@ import {
   ChevronRight,
   Wallet,
   Sparkles,
-  LayoutDashboard
+  LayoutDashboard,
+  Trophy
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -249,6 +250,15 @@ export default function Dashboard({ cycle = 'all' }: DashboardProps) {
           </p>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+          <Link
+            to={cycle === 'primaire' ? '/notes-primaire?tab=palmares' : cycle === 'secondaire' ? '/notes-secondaire?tab=palmares' : '/notes?tab=palmares'}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors shadow-2xs"
+          >
+            <Trophy size={15} className="text-amber-600" />
+            <span>Tableau d'Honneur &amp; Palmarès</span>
+          </Link>
+
         {/* Quick Cycle Navigation Tabs (Visible only in General view so Primaire/Secondaire remain strictly isolated) */}
         {cycle === 'all' && (
           <div className="flex items-center bg-slate-100/80 p-1.5 rounded-2xl shrink-0 gap-1 self-start md:self-auto">
@@ -277,6 +287,7 @@ export default function Dashboard({ cycle = 'all' }: DashboardProps) {
             </Link>
           </div>
         )}
+        </div>
       </div>
 
       {/* Stats Grid */}

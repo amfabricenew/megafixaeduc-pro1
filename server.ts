@@ -10559,6 +10559,816 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     res.json(months);
   });
 
+  app.get("/api/statistiques/palmares", authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = req.schoolId;
+      const topRaw = parseInt(String(req.query.top || '3'), 10);
+      const topN = topRaw === 5 ? 5 : 3;
+      const trimestreParam = String(req.query.trimestre || '1').toLowerCase();
+      const isAnnual = trimestreParam === 'annuel' || trimestreParam === 'annual' || trimestreParam === '0';
+      const targetTrimestre = isAnnual ? 0 : ([1, 2, 3].includes(parseInt(trimestreParam, 10)) ? parseInt(trimestreParam, 10) : 1);
+      const cycleFilterParam = String(req.query.cycle || 'all').toLowerCase().trim();
+      const niveauFilterParam = String(req.query.niveau || '').trim();
+      const classeIdParam = req.query.classe_id ? parseInt(String(req.query.classe_id), 10) : null;
+
+      const school = db.prepare("SELECT * FROM school_info WHERE id = ?").get(schoolId) as any;
+      const passingScore = (school && Number.isFinite(Number(school.seuil_reussite)) && Number(school.seuil_reussite) > 0)
+        ? Number(school.seuil_reussite)
+        : 10;
+      const gradingScale = (school && Number.isFinite(Number(school.echelle_notation)) && Number(school.echelle_notation) > 0)
+        ? Number(school.echelle_notation)
+        : 20;
+
+      const annees = db.prepare(`
+        SELECT id, libelle, est_active, date_debut, date_fin
+        FROM annees_scolaires
+        WHERE school_id = ?
+        ORDER BY est_active DESC, date_debut DESC, id DESC
+      `).all(schoolId) as any[];
+
+      const requestedAnneeId = req.query.annee_id ? parseInt(String(req.query.annee_id), 10) : null;
+      const selectedAnnee =
+        (requestedAnneeId ? annees.find(a => Number(a.id) === requestedAnneeId) : null) ||
+        (req.anneeId ? annees.find(a => Number(a.id) === Number(req.anneeId)) : null) ||
+        annees.find(a => Number(a.est_active) === 1) ||
+        annees[0] ||
+        null;
+
+      if (!selectedAnnee) {
+        return res.json({
+          annees: [],
+          selectedAnneeId: null,
+          selectedAnneeLibelle: '',
+          trimestre: isAnnual ? 'annuel' : String(targetTrimestre),
+          top: topN,
+          passingScore,
+          gradingScale,
+          school: school ? {
+            id: school.id,
+            nom: school.nom,
+            logo: school.logo,
+            adresse: school.adresse,
+            telephone: school.telephone,
+            email: school.email,
+            pays: school.pays,
+            cachet: school.cachet,
+            cachet_config: school.cachet_config,
+            devise: school.devise || '',
+          } : null,
+          classes: [],
+          niveaux: [],
+          classRankings: [],
+          promotionRankings: [],
+          cycleRankings: [],
+          subjectRankings: [],
+          studentSubjectPerformances: [],
+          bulletinHeaders: [],
+        });
+      }
+
+      const yearId = selectedAnnee.id;
+
+      // Load all classes for this academic year
+      const allClassesRaw = db.prepare(`
+        SELECT c.id, c.nom, c.niveau, c.cycle, c.annee_id,
+          e.nom as titulaire_nom, e.prenom as titulaire_prenom,
+          pp.nom as pp_nom, pp.prenom as pp_prenom
+        FROM classes c
+        LEFT JOIN enseignants e ON c.enseignant_id = e.id
+        LEFT JOIN enseignants pp ON c.professeur_principal_id = pp.id
+        WHERE c.school_id = ? AND c.annee_id = ?
+        ORDER BY c.cycle, c.niveau, c.nom
+      `).all(schoolId, yearId) as any[];
+
+      const classifyCycleKey = (c: any): 'maternelle' | 'primaire' | 'secondaire' => {
+        const rawCycle = String(c?.cycle || '').toLowerCase();
+        const rawLevel = String(c?.niveau || '').toLowerCase();
+        const rawNom = String(c?.nom || '').toLowerCase();
+        if (isPrimaryOrMaternelleClass(c)) {
+          const isMat = ['maternelle', 'gs', 'ms', 'ps', 'petite', 'moyenne', 'grande', 'creche', 'crèche', 'prescolaire', 'préscolaire'].some(
+            k => rawCycle.includes(k) || rawLevel.includes(k) || rawNom.includes(k)
+          );
+          return isMat ? 'maternelle' : 'primaire';
+        }
+        return 'secondaire';
+      };
+
+      const allClasses = allClassesRaw.map(c => ({
+        ...c,
+        cycleKey: classifyCycleKey(c),
+        isPrimaryCycle: isPrimaryOrMaternelleClass(c),
+        responsable: [c.pp_prenom || c.titulaire_prenom, c.pp_nom || c.titulaire_nom].filter(Boolean).join(' ').trim(),
+      }));
+
+      // Filter classes according to cycle/niveau/classe_id
+      const matchesCycleFilter = (c: any) => {
+        if (!cycleFilterParam || cycleFilterParam === 'all' || cycleFilterParam === 'tous') return true;
+        if (cycleFilterParam === 'primaire_maternelle' || cycleFilterParam === 'primaire') {
+          return c.isPrimaryCycle;
+        }
+        if (cycleFilterParam === 'maternelle') {
+          return c.cycleKey === 'maternelle';
+        }
+        if (cycleFilterParam === 'primaire_only') {
+          return c.cycleKey === 'primaire';
+        }
+        if (cycleFilterParam === 'secondaire') {
+          return !c.isPrimaryCycle;
+        }
+        return c.cycleKey === cycleFilterParam;
+      };
+
+      const cycleFilteredClasses = allClasses.filter(matchesCycleFilter);
+      const niveaux = Array.from(new Set(cycleFilteredClasses.map(c => String(c.niveau || '').trim()).filter(Boolean)));
+
+      const scopedClasses = cycleFilteredClasses.filter(c => {
+        if (classeIdParam && Number.isFinite(classeIdParam)) {
+          return Number(c.id) === classeIdParam;
+        }
+        if (niveauFilterParam) {
+          return String(c.niveau || '').trim().toLowerCase() === niveauFilterParam.toLowerCase();
+        }
+        return true;
+      });
+
+      const scopedClassIds = scopedClasses.map(c => c.id);
+
+      // Load bulletin headers for default signatory info
+      const bulletinHeaders = db.prepare(`
+        SELECT cycle, titre_directeur, nom_directeur, republique, ministere, devise_pays, signature_url
+        FROM bulletin_headers
+        WHERE school_id = ?
+      `).all(schoolId) as any[];
+
+      if (scopedClassIds.length === 0) {
+        return res.json({
+          annees,
+          selectedAnneeId: yearId,
+          selectedAnneeLibelle: selectedAnnee.libelle,
+          trimestre: isAnnual ? 'annuel' : String(targetTrimestre),
+          top: topN,
+          passingScore,
+          gradingScale,
+          school: school ? {
+            id: school.id,
+            nom: school.nom,
+            logo: school.logo,
+            adresse: school.adresse,
+            telephone: school.telephone,
+            email: school.email,
+            pays: school.pays,
+            cachet: school.cachet,
+            cachet_config: school.cachet_config,
+            devise: school.devise || '',
+          } : null,
+          classes: cycleFilteredClasses,
+          niveaux,
+          classRankings: [],
+          promotionRankings: [],
+          cycleRankings: [],
+          subjectRankings: [],
+          studentSubjectPerformances: [],
+          bulletinHeaders,
+        });
+      }
+
+      const placeholders = scopedClassIds.map(() => '?').join(',');
+
+      const students = db.prepare(`
+        SELECT DISTINCT e.id, e.matricule, e.nom, e.prenom, e.sexe, e.photo, e.date_naissance, ea.classe_id
+        FROM eleves e
+        JOIN eleve_annees ea ON e.id = ea.eleve_id
+        WHERE ea.classe_id IN (${placeholders}) AND ea.annee_id = ? AND e.school_id = ?
+          AND COALESCE(e.est_abandonne, 0) = 0
+        ORDER BY e.nom, e.prenom
+      `).all(...scopedClassIds, yearId, schoolId) as any[];
+
+      const classSubjects = db.prepare(`
+        SELECT cm.classe_id, cm.matiere_id, cm.coefficient,
+          m.nom as matiere_nom, m.parent_id, m.categorie, m.est_disciplinaire
+        FROM classe_matieres cm
+        JOIN matieres m ON cm.matiere_id = m.id
+        WHERE cm.classe_id IN (${placeholders}) AND cm.school_id = ?
+        ORDER BY m.nom
+      `).all(...scopedClassIds, schoolId) as any[];
+
+      const studentIds = Array.from(new Set(students.map(s => s.id)));
+      let allNotes: any[] = [];
+      if (studentIds.length > 0) {
+        const noteStmt = db.prepare(`
+          SELECT n.eleve_id, n.matiere_id, n.type_evaluation, n.note, n.trimestre
+          FROM notes n
+          WHERE n.annee_id = ? AND n.school_id = ? AND n.trimestre IN (1, 2, 3)
+        `);
+        const studentIdSet = new Set(studentIds);
+        allNotes = (noteStmt.all(yearId, schoolId) as any[]).filter(n => studentIdSet.has(n.eleve_id));
+      }
+
+      const existingMentions = db.prepare(`
+        SELECT eleve_id, trimestre, tableau_honneur, felicitations, encouragements
+        FROM bulletin_mentions
+        WHERE school_id = ? AND annee_id = ?
+      `).all(schoolId, yearId) as any[];
+
+      const mentionMap = new Map<string, any>();
+      existingMentions.forEach(m => {
+        mentionMap.set(`${m.eleve_id}_${m.trimestre}`, m);
+      });
+
+      const notesByStudent = new Map<number, any[]>();
+      allNotes.forEach(n => {
+        if (!notesByStudent.has(n.eleve_id)) notesByStudent.set(n.eleve_id, []);
+        notesByStudent.get(n.eleve_id)!.push(n);
+      });
+
+      const subjectsByClass = new Map<number, any[]>();
+      classSubjects.forEach(cs => {
+        if (!subjectsByClass.has(cs.classe_id)) subjectsByClass.set(cs.classe_id, []);
+        subjectsByClass.get(cs.classe_id)!.push(cs);
+      });
+
+      const studentsByClass = new Map<number, any[]>();
+      students.forEach(st => {
+        if (!studentsByClass.has(st.classe_id)) studentsByClass.set(st.classe_id, []);
+        studentsByClass.get(st.classe_id)!.push(st);
+      });
+
+      const isConduiteMat = (m: any) => {
+        return Boolean(m?.est_disciplinaire) || String(m?.matiere_nom || m?.nom || '').trim().toLowerCase() === 'conduite';
+      };
+
+      const computeSubjectScoresForTrimestre = (studentNotes: any[], matieres: any[], isPrimaryClass: boolean, t: number) => {
+        const trimNotes = studentNotes.filter(n => Number(n.trimestre) === t);
+        const activeMatieres = isPrimaryClass ? matieres.filter(m => !isConduiteMat(m)) : matieres;
+
+        const raw = activeMatieres.map(m => {
+          const coef = Number(m.coefficient) > 0 ? Number(m.coefficient) : 1;
+          let moy: number | null = null;
+
+          if (isConduiteMat(m)) {
+            const disc = trimNotes.find(n => n.matiere_id === m.matiere_id && (n.type_evaluation === 'NoteDisciplinaire' || n.type_evaluation === 'Disciplinaire'));
+            moy = disc && disc.note !== null && disc.note !== undefined ? Number(disc.note) : null;
+          } else if (isPrimaryClass) {
+            const sNotes = trimNotes.filter(n => n.matiere_id === m.matiere_id && n.note !== null && n.note !== undefined);
+            const evalMap = new Map<string, { noteObt?: number; notePerf?: number; singleNote?: number }>();
+            sNotes.forEach(n => {
+              const rawType = String(n.type_evaluation || '');
+              const evalBase = rawType.replace(/_(NoteObtenue|NotePerfectionnement)$/, '');
+              if (!evalMap.has(evalBase)) evalMap.set(evalBase, {});
+              const entry = evalMap.get(evalBase)!;
+              if (rawType.endsWith('NoteObtenue') || rawType === 'NoteObtenue') {
+                entry.noteObt = Number(n.note);
+              } else if (rawType.endsWith('NotePerfectionnement') || rawType === 'NotePerfectionnement') {
+                entry.notePerf = Number(n.note);
+              } else {
+                entry.singleNote = Number(n.note);
+              }
+            });
+            const scores: number[] = [];
+            evalMap.forEach(item => {
+              if (item.noteObt !== undefined || item.notePerf !== undefined) {
+                scores.push(Math.min(gradingScale, Math.max(0, (item.noteObt || 0) + (item.notePerf || 0))));
+              } else if (item.singleNote !== undefined && Number.isFinite(item.singleNote)) {
+                scores.push(item.singleNote);
+              }
+            });
+            if (scores.length > 0) {
+              moy = scores.reduce((a, b) => a + b, 0) / scores.length;
+            }
+          } else {
+            const getNote = (type: string) => {
+              const obj = trimNotes.find(n => n.matiere_id === m.matiere_id && (n.type_evaluation === type || String(n.type_evaluation || '').endsWith(`_${type}`)));
+              return obj && obj.note !== null && obj.note !== undefined ? Number(obj.note) : null;
+            };
+            const interrogations = [getNote('I1'), getNote('I2'), getNote('I3'), getNote('I4')].filter((v): v is number => v !== null && Number.isFinite(v));
+            const miImported = getNote('MI');
+            const mi = miImported !== null && Number.isFinite(miImported)
+              ? miImported
+              : (interrogations.length > 0 ? interrogations.reduce((a, b) => a + b, 0) / interrogations.length : null);
+            const d1 = getNote('Dev1');
+            const d2 = getNote('Dev2');
+            const comps = [mi, d1, d2].filter((v): v is number => v !== null && Number.isFinite(v));
+            moy = comps.length > 0 ? comps.reduce((a, b) => a + b, 0) / comps.length : null;
+          }
+
+          return {
+            matiere_id: m.matiere_id,
+            matiere_nom: m.matiere_nom,
+            parent_id: m.parent_id,
+            est_disciplinaire: Boolean(isConduiteMat(m)),
+            coef,
+            moy,
+          };
+        });
+
+        const parentIds = new Set(raw.filter(r => r.parent_id).map(r => r.parent_id));
+        const leafGrades = raw.filter(r => !parentIds.has(r.matiere_id) && r.moy !== null && Number.isFinite(r.moy));
+
+        const totalMoyCoef = leafGrades.reduce((acc, g) => acc + ((g.moy as number) * g.coef), 0);
+        const totalCoef = leafGrades.reduce((acc, g) => acc + g.coef, 0);
+        const globalMoy = totalCoef > 0 ? totalMoyCoef / totalCoef : 0;
+
+        const academicLeaves = leafGrades.filter(g => !g.est_disciplinaire);
+        const seuilTotal = academicLeaves.length;
+        const seuilValidated = academicLeaves.filter(g => (g.moy as number) >= passingScore).length;
+        const seuilAtteint = seuilTotal > 0 && seuilValidated >= Math.ceil(seuilTotal / 2);
+
+        return {
+          leafGrades,
+          globalMoy,
+          hasData: totalCoef > 0,
+          seuilValidated,
+          seuilTotal,
+          seuilAtteint,
+          seuilRatio: seuilTotal > 0 ? seuilValidated / seuilTotal : 0,
+          seuilLabel: `${seuilValidated}/${seuilTotal}`,
+        };
+      };
+
+      const computeAnnualSeuilForPrimary = (studentNotes: any[], tResults: any[]) => {
+        const evalGroups = new Map<string, { noteObt?: number; notePerf?: number; singleNote?: number }>();
+        studentNotes.filter(n => [1, 2, 3].includes(Number(n.trimestre)) && n.note !== null && n.note !== undefined).forEach(n => {
+          const rawType = String(n.type_evaluation || '');
+          const evalBase = rawType.replace(/_(NoteObtenue|NotePerfectionnement)$/, '');
+          const key = `${n.trimestre}_${n.matiere_id}_${evalBase}`;
+          if (!evalGroups.has(key)) evalGroups.set(key, {});
+          const entry = evalGroups.get(key)!;
+          if (rawType.endsWith('NoteObtenue') || rawType === 'NoteObtenue') {
+            entry.noteObt = Number(n.note);
+          } else if (rawType.endsWith('NotePerfectionnement') || rawType === 'NotePerfectionnement') {
+            entry.notePerf = Number(n.note);
+          } else {
+            entry.singleNote = Number(n.note);
+          }
+        });
+        let evalsDone = 0;
+        let evalsValidated = 0;
+        evalGroups.forEach(group => {
+          let score: number | null = null;
+          if (group.noteObt !== undefined || group.notePerf !== undefined) {
+            score = Math.min(gradingScale, (group.noteObt || 0) + (group.notePerf || 0));
+          } else if (group.singleNote !== undefined && Number.isFinite(group.singleNote)) {
+            score = group.singleNote;
+          }
+          if (score !== null) {
+            evalsDone++;
+            if (score >= passingScore) evalsValidated++;
+          }
+        });
+        if (evalsDone === 0) {
+          tResults.forEach(tr => {
+            evalsDone += tr.seuilTotal;
+            evalsValidated += tr.seuilValidated;
+          });
+        }
+        return {
+          seuilValidated: evalsValidated,
+          seuilTotal: evalsDone,
+          seuilAtteint: evalsDone > 0 && evalsValidated >= Math.ceil(evalsDone / 2),
+          seuilRatio: evalsDone > 0 ? evalsValidated / evalsDone : 0,
+          seuilLabel: `${evalsValidated}/${evalsDone}`,
+        };
+      };
+
+      const sortStudentsForRanking = (list: any[], useSeuil: boolean) => {
+        return [...list].sort((a, b) => {
+          if (a.hasData !== b.hasData) return a.hasData ? -1 : 1;
+          if (useSeuil) {
+            if (a.seuilAtteint !== b.seuilAtteint) return a.seuilAtteint ? -1 : 1;
+            if (Math.abs((b.seuilRatio || 0) - (a.seuilRatio || 0)) > 1e-6) {
+              return (b.seuilRatio || 0) - (a.seuilRatio || 0);
+            }
+          }
+          if (Math.abs((b.moyenne || 0) - (a.moyenne || 0)) > 1e-6) {
+            return (b.moyenne || 0) - (a.moyenne || 0);
+          }
+          const cmpNom = String(a.nom || '').localeCompare(String(b.nom || ''), 'fr');
+          if (cmpNom !== 0) return cmpNom;
+          return String(a.prenom || '').localeCompare(String(b.prenom || ''), 'fr');
+        });
+      };
+
+      const assignRanks = (sorted: any[]) => {
+        return sorted.map((item, idx) => ({
+          ...item,
+          rang: idx + 1,
+          effectif: sorted.length,
+        }));
+      };
+
+      const getMentionAuto = (moy: number, seuilAtteint: boolean, isPrimaryClass: boolean) => {
+        const ratio = gradingScale > 0 ? moy / gradingScale : 0;
+        if (isPrimaryClass && !seuilAtteint) return 'Efforts à poursuivre';
+        if (ratio >= 0.8) return 'Félicitations & Très Bien';
+        if (ratio >= 0.7) return "Tableau d'Honneur — Bien";
+        if (ratio >= 0.6) return "Tableau d'Honneur — Assez Bien";
+        if (ratio >= passingScore / gradingScale) return 'Passable';
+        return 'Insuffisant';
+      };
+
+      // Evaluate every student across scoped classes
+      const allEvaluatedStudents: any[] = [];
+      const classRankings: any[] = [];
+
+      scopedClasses.forEach(classe => {
+        const clsStudents = studentsByClass.get(classe.id) || [];
+        const clsMatieres = subjectsByClass.get(classe.id) || [];
+        const isPrimaryClass = classe.isPrimaryCycle;
+
+        const evaluated = clsStudents.map(st => {
+          const stNotes = notesByStudent.get(st.id) || [];
+          const t1 = computeSubjectScoresForTrimestre(stNotes, clsMatieres, isPrimaryClass, 1);
+          const t2 = computeSubjectScoresForTrimestre(stNotes, clsMatieres, isPrimaryClass, 2);
+          const t3 = computeSubjectScoresForTrimestre(stNotes, clsMatieres, isPrimaryClass, 3);
+          const tList = [t1, t2, t3];
+
+          let moyenne = 0;
+          let hasData = false;
+          let seuilValidated = 0;
+          let seuilTotal = 0;
+          let seuilAtteint = false;
+          let seuilRatio = 0;
+          let seuilLabel = '0/0';
+          const subjectMap = new Map<number, { matiere_id: number; matiere_nom: string; moy: number; coef: number; est_disciplinaire: boolean }>();
+
+          if (isAnnual) {
+            const withData = tList.filter(tr => tr.hasData);
+            hasData = withData.length > 0;
+            moyenne = hasData ? withData.reduce((acc, tr) => acc + tr.globalMoy, 0) / withData.length : 0;
+
+            if (isPrimaryClass) {
+              const annSeuil = computeAnnualSeuilForPrimary(stNotes, withData);
+              seuilValidated = annSeuil.seuilValidated;
+              seuilTotal = annSeuil.seuilTotal;
+              seuilAtteint = annSeuil.seuilAtteint;
+              seuilRatio = annSeuil.seuilRatio;
+              seuilLabel = annSeuil.seuilLabel;
+            } else {
+              // Average validated subjects across trimesters
+              const totalSub = withData.reduce((acc, tr) => acc + tr.seuilTotal, 0);
+              const valSub = withData.reduce((acc, tr) => acc + tr.seuilValidated, 0);
+              seuilTotal = totalSub;
+              seuilValidated = valSub;
+              seuilAtteint = totalSub > 0 && valSub >= Math.ceil(totalSub / 2);
+              seuilRatio = totalSub > 0 ? valSub / totalSub : 0;
+              seuilLabel = `${valSub}/${totalSub}`;
+            }
+
+            // Annual per-subject averages
+            const matBuckets = new Map<number, { matiere_id: number; matiere_nom: string; values: number[]; coef: number; est_disciplinaire: boolean }>();
+            withData.forEach(tr => {
+              tr.leafGrades.forEach(lg => {
+                if (lg.moy === null || !Number.isFinite(lg.moy)) return;
+                if (!matBuckets.has(lg.matiere_id)) {
+                  matBuckets.set(lg.matiere_id, {
+                    matiere_id: lg.matiere_id,
+                    matiere_nom: lg.matiere_nom,
+                    values: [],
+                    coef: lg.coef,
+                    est_disciplinaire: lg.est_disciplinaire,
+                  });
+                }
+                matBuckets.get(lg.matiere_id)!.values.push(lg.moy);
+              });
+            });
+            matBuckets.forEach((b, mid) => {
+              subjectMap.set(mid, {
+                matiere_id: b.matiere_id,
+                matiere_nom: b.matiere_nom,
+                moy: b.values.reduce((a, v) => a + v, 0) / b.values.length,
+                coef: b.coef,
+                est_disciplinaire: b.est_disciplinaire,
+              });
+            });
+          } else {
+            const tr = tList[targetTrimestre - 1];
+            hasData = tr.hasData;
+            moyenne = tr.globalMoy;
+            seuilValidated = tr.seuilValidated;
+            seuilTotal = tr.seuilTotal;
+            seuilAtteint = tr.seuilAtteint;
+            seuilRatio = tr.seuilRatio;
+            seuilLabel = tr.seuilLabel;
+            tr.leafGrades.forEach(lg => {
+              if (lg.moy !== null && Number.isFinite(lg.moy)) {
+                subjectMap.set(lg.matiere_id, {
+                  matiere_id: lg.matiere_id,
+                  matiere_nom: lg.matiere_nom,
+                  moy: lg.moy,
+                  coef: lg.coef,
+                  est_disciplinaire: lg.est_disciplinaire,
+                });
+              }
+            });
+          }
+
+          const mentionKey = `${st.id}_${isAnnual ? 3 : targetTrimestre}`;
+          const savedMention = mentionMap.get(mentionKey);
+
+          return {
+            id: st.id,
+            matricule: st.matricule,
+            nom: st.nom,
+            prenom: st.prenom,
+            sexe: st.sexe,
+            photo: st.photo,
+            classe_id: classe.id,
+            classe_nom: classe.nom,
+            niveau: classe.niveau,
+            cycle: classe.cycle,
+            cycleKey: classe.cycleKey,
+            isPrimaryCycle: isPrimaryClass,
+            hasData,
+            moyenne: Number(moyenne.toFixed(2)),
+            seuilValidated,
+            seuilTotal,
+            seuilRatio: Number(seuilRatio.toFixed(4)),
+            seuilAtteint,
+            seuilLabel,
+            mentionAuto: getMentionAuto(moyenne, seuilAtteint, isPrimaryClass),
+            savedTableauHonneur: Boolean(savedMention?.tableau_honneur),
+            savedFelicitations: Boolean(savedMention?.felicitations),
+            subjects: Array.from(subjectMap.values()).map(s => ({
+              ...s,
+              moy: Number(s.moy.toFixed(2)),
+            })),
+          };
+        });
+
+        const withGrades = evaluated.filter(s => s.hasData);
+        const ranked = assignRanks(sortStudentsForRanking(withGrades, isPrimaryClass));
+        allEvaluatedStudents.push(...ranked);
+
+        const classAvg = ranked.length > 0
+          ? Number((ranked.reduce((acc, s) => acc + s.moyenne, 0) / ranked.length).toFixed(2))
+          : 0;
+        const passCount = ranked.filter(s => isPrimaryClass ? s.seuilAtteint : s.moyenne >= passingScore).length;
+
+        classRankings.push({
+          classe_id: classe.id,
+          classe_nom: classe.nom,
+          niveau: classe.niveau,
+          cycle: classe.cycle,
+          cycleKey: classe.cycleKey,
+          isPrimaryCycle: isPrimaryClass,
+          responsable: classe.responsable,
+          totalEleves: clsStudents.length,
+          evaluatedCount: ranked.length,
+          moyenneClasse: classAvg,
+          tauxReussite: ranked.length > 0 ? Number(((passCount / ranked.length) * 100).toFixed(1)) : 0,
+          honorees: ranked.slice(0, topN),
+          allRankedCount: ranked.length,
+        });
+      });
+
+      // Promotion (niveau + cycleKey) rankings
+      const promoGroups = new Map<string, { key: string; niveau: string; cycleKey: string; isPrimaryCycle: boolean; classes: Set<string>; students: any[] }>();
+      allEvaluatedStudents.forEach(s => {
+        const key = `${s.cycleKey}::${s.niveau}`;
+        if (!promoGroups.has(key)) {
+          promoGroups.set(key, {
+            key,
+            niveau: s.niveau,
+            cycleKey: s.cycleKey,
+            isPrimaryCycle: s.isPrimaryCycle,
+            classes: new Set(),
+            students: [],
+          });
+        }
+        const g = promoGroups.get(key)!;
+        g.classes.add(s.classe_nom);
+        g.students.push(s);
+      });
+
+      const promotionRankings = Array.from(promoGroups.values()).map(g => {
+        const ranked = assignRanks(sortStudentsForRanking(g.students, g.isPrimaryCycle));
+        const avg = ranked.length > 0 ? Number((ranked.reduce((a, s) => a + s.moyenne, 0) / ranked.length).toFixed(2)) : 0;
+        const passCount = ranked.filter(s => g.isPrimaryCycle ? s.seuilAtteint : s.moyenne >= passingScore).length;
+        return {
+          key: g.key,
+          niveau: g.niveau,
+          cycleKey: g.cycleKey,
+          isPrimaryCycle: g.isPrimaryCycle,
+          classesNames: Array.from(g.classes),
+          evaluatedCount: ranked.length,
+          moyennePromotion: avg,
+          tauxReussite: ranked.length > 0 ? Number(((passCount / ranked.length) * 100).toFixed(1)) : 0,
+          honorees: ranked.slice(0, topN),
+        };
+      });
+
+      // Cycle rankings
+      const cycleGroups = new Map<string, { cycleKey: string; label: string; isPrimaryCycle: boolean; classes: Set<string>; students: any[] }>();
+      const cycleLabels: Record<string, string> = {
+        maternelle: 'Maternelle',
+        primaire: 'Primaire',
+        secondaire: 'Secondaire',
+      };
+      allEvaluatedStudents.forEach(s => {
+        if (!cycleGroups.has(s.cycleKey)) {
+          cycleGroups.set(s.cycleKey, {
+            cycleKey: s.cycleKey,
+            label: cycleLabels[s.cycleKey] || s.cycleKey,
+            isPrimaryCycle: s.isPrimaryCycle,
+            classes: new Set(),
+            students: [],
+          });
+        }
+        const g = cycleGroups.get(s.cycleKey)!;
+        g.classes.add(s.classe_nom);
+        g.students.push(s);
+      });
+
+      const cycleRankings = Array.from(cycleGroups.values()).map(g => {
+        const ranked = assignRanks(sortStudentsForRanking(g.students, g.isPrimaryCycle));
+        const avg = ranked.length > 0 ? Number((ranked.reduce((a, s) => a + s.moyenne, 0) / ranked.length).toFixed(2)) : 0;
+        const passCount = ranked.filter(s => g.isPrimaryCycle ? s.seuilAtteint : s.moyenne >= passingScore).length;
+        return {
+          cycleKey: g.cycleKey,
+          label: g.label,
+          isPrimaryCycle: g.isPrimaryCycle,
+          classesNames: Array.from(g.classes),
+          evaluatedCount: ranked.length,
+          moyenneCycle: avg,
+          tauxReussite: ranked.length > 0 ? Number(((passCount / ranked.length) * 100).toFixed(1)) : 0,
+          honorees: ranked.slice(0, topN),
+        };
+      });
+
+      // Per-subject best students across the selected scope (excluding disciplinary subjects)
+      const subjectBuckets = new Map<number, { matiere_id: number; matiere_nom: string; entries: any[] }>();
+      allEvaluatedStudents.forEach(s => {
+        s.subjects.forEach((subj: any) => {
+          if (subj.est_disciplinaire) return;
+          if (!subjectBuckets.has(subj.matiere_id)) {
+            subjectBuckets.set(subj.matiere_id, {
+              matiere_id: subj.matiere_id,
+              matiere_nom: subj.matiere_nom,
+              entries: [],
+            });
+          }
+          subjectBuckets.get(subj.matiere_id)!.entries.push({
+            id: s.id,
+            matricule: s.matricule,
+            nom: s.nom,
+            prenom: s.prenom,
+            sexe: s.sexe,
+            photo: s.photo,
+            classe_id: s.classe_id,
+            classe_nom: s.classe_nom,
+            niveau: s.niveau,
+            cycleKey: s.cycleKey,
+            isPrimaryCycle: s.isPrimaryCycle,
+            moyenne: subj.moy,
+            coef: subj.coef,
+            seuilAtteint: subj.moy >= passingScore,
+            seuilLabel: s.seuilLabel,
+            globalMoy: s.moyenne,
+          });
+        });
+      });
+
+      const studentSubjectRankMap = new Map<string, number>();
+
+      const subjectRankings = Array.from(subjectBuckets.values())
+        .map(b => {
+          const sorted = [...b.entries].sort((a, c) => {
+            if (Math.abs(c.moyenne - a.moyenne) > 1e-6) return c.moyenne - a.moyenne;
+            return String(a.nom || '').localeCompare(String(c.nom || ''), 'fr');
+          });
+          const ranked = sorted.map((entry, idx) => {
+            studentSubjectRankMap.set(`${entry.id}_${b.matiere_id}`, idx + 1);
+            return { ...entry, rang: idx + 1, effectif: sorted.length };
+          });
+          const avg = ranked.length > 0 ? Number((ranked.reduce((a, r) => a + r.moyenne, 0) / ranked.length).toFixed(2)) : 0;
+          const passCount = ranked.filter(r => r.moyenne >= passingScore).length;
+          return {
+            matiere_id: b.matiere_id,
+            matiere_nom: b.matiere_nom,
+            evaluatedCount: ranked.length,
+            moyenneMatiere: avg,
+            tauxReussite: ranked.length > 0 ? Number(((passCount / ranked.length) * 100).toFixed(1)) : 0,
+            meilleureNote: ranked.length > 0 ? ranked[0].moyenne : 0,
+            plusFaibleNote: ranked.length > 0 ? ranked[ranked.length - 1].moyenne : 0,
+            topStudents: ranked.slice(0, topN),
+          };
+        })
+        .sort((a, b) => a.matiere_nom.localeCompare(b.matiere_nom, 'fr'));
+
+      // Per-student subject performances (so each student's breakdown & top-subject honors are visible)
+      const studentSubjectPerformances = assignRanks(
+        sortStudentsForRanking(
+          allEvaluatedStudents,
+          scopedClasses.length > 0 && scopedClasses.every(c => c.isPrimaryCycle)
+        )
+      ).map(s => {
+        const enrichedSubjects = s.subjects
+          .filter((subj: any) => !subj.est_disciplinaire)
+          .map((subj: any) => ({
+            ...subj,
+            rangMatiere: studentSubjectRankMap.get(`${s.id}_${subj.matiere_id}`) || null,
+          }))
+          .sort((a: any, b: any) => b.moy - a.moy);
+        return {
+          id: s.id,
+          matricule: s.matricule,
+          nom: s.nom,
+          prenom: s.prenom,
+          classe_id: s.classe_id,
+          classe_nom: s.classe_nom,
+          niveau: s.niveau,
+          cycleKey: s.cycleKey,
+          isPrimaryCycle: s.isPrimaryCycle,
+          rangGlobal: s.rang,
+          moyenneGlobale: s.moyenne,
+          seuilLabel: s.seuilLabel,
+          seuilAtteint: s.seuilAtteint,
+          meilleureMatiere: enrichedSubjects[0] || null,
+          subjects: enrichedSubjects,
+        };
+      });
+
+      res.json({
+        annees,
+        selectedAnneeId: yearId,
+        selectedAnneeLibelle: selectedAnnee.libelle,
+        trimestre: isAnnual ? 'annuel' : String(targetTrimestre),
+        top: topN,
+        passingScore,
+        gradingScale,
+        school: school ? {
+          id: school.id,
+          nom: school.nom,
+          logo: school.logo,
+          adresse: school.adresse,
+          telephone: school.telephone,
+          email: school.email,
+          pays: school.pays,
+          cachet: school.cachet,
+          cachet_config: school.cachet_config,
+          devise: school.devise || '',
+        } : null,
+        classes: cycleFilteredClasses,
+        niveaux,
+        classRankings,
+        promotionRankings,
+        cycleRankings,
+        subjectRankings,
+        studentSubjectPerformances,
+        bulletinHeaders,
+      });
+    } catch (error: any) {
+      console.error('Error in /api/statistiques/palmares:', error);
+      res.status(500).json({ error: error.message || 'Erreur lors du calcul du palmarès' });
+    }
+  });
+
+  app.post("/api/statistiques/palmares/apply-mentions", authenticateToken, (req: any, res) => {
+    try {
+      const { eleve_ids, annee_id, trimestre, type } = req.body || {};
+      const yearId = annee_id ? parseInt(String(annee_id), 10) : req.anneeId;
+      const trim = parseInt(String(trimestre || '1'), 10);
+      if (!yearId || !Array.isArray(eleve_ids) || eleve_ids.length === 0) {
+        return res.status(400).json({ error: "Paramètres invalides" });
+      }
+      const targetTrim = [1, 2, 3].includes(trim) ? trim : 3;
+      const markHonneur = type === 'tableau_honneur' || type === 'both';
+      const markFelicitations = type === 'felicitations' || type === 'both';
+      if (!markHonneur && !markFelicitations) {
+        return res.status(400).json({ error: "Type de distinction invalide" });
+      }
+
+      const selectStmt = db.prepare("SELECT id FROM bulletin_mentions WHERE eleve_id = ? AND trimestre = ? AND annee_id = ? AND school_id = ?");
+      const updateBoth = db.prepare("UPDATE bulletin_mentions SET tableau_honneur = 1, felicitations = 1 WHERE id = ? AND school_id = ?");
+      const updateHonneur = db.prepare("UPDATE bulletin_mentions SET tableau_honneur = 1 WHERE id = ? AND school_id = ?");
+      const updateFelic = db.prepare("UPDATE bulletin_mentions SET felicitations = 1 WHERE id = ? AND school_id = ?");
+      const insertStmt = db.prepare("INSERT INTO bulletin_mentions (eleve_id, trimestre, annee_id, school_id, tableau_honneur, felicitations) VALUES (?, ?, ?, ?, ?, ?)");
+
+      const tx = db.transaction((ids: any[]) => {
+        let updated = 0;
+        for (const rawId of ids) {
+          const eid = parseInt(String(rawId), 10);
+          if (!Number.isFinite(eid)) continue;
+          const existing = selectStmt.get(eid, targetTrim, yearId, req.schoolId) as any;
+          if (existing) {
+            if (markHonneur && markFelicitations) updateBoth.run(existing.id, req.schoolId);
+            else if (markHonneur) updateHonneur.run(existing.id, req.schoolId);
+            else updateFelic.run(existing.id, req.schoolId);
+          } else {
+            insertStmt.run(eid, targetTrim, yearId, req.schoolId, markHonneur ? 1 : 0, markFelicitations ? 1 : 0);
+          }
+          updated++;
+        }
+        return updated;
+      });
+
+      const count = tx(eleve_ids);
+      res.json({ success: true, count });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Erreur lors de l'enregistrement des mentions" });
+    }
+  });
+
   app.get("/api/stats/paiements-par-classe", authenticateToken, (req: any, res) => {
     try {
       const yearId = req.anneeId;

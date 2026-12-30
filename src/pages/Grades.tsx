@@ -2,7 +2,7 @@ import { apiFetch, useAppSync } from '../utils/api';
 import React from 'react';
 import { motion } from 'framer-motion';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Plus, Download, Search, ClipboardList, User, BookOpen, X, Loader2, FileText, Archive, Eye, EyeOff, Globe, Share2, Printer, BarChart3, PieChart as PieChartIcon, TrendingUp, Users, Save, Info, Upload, Sliders, Settings, CheckCircle2, Filter, ShieldCheck, Sparkles, Send, AlertCircle, Edit, Lock, Unlock, GraduationCap } from 'lucide-react';
+import { Plus, Download, Search, ClipboardList, User, BookOpen, X, Loader2, FileText, Archive, Eye, EyeOff, Globe, Share2, Printer, BarChart3, PieChart as PieChartIcon, TrendingUp, Users, Save, Info, Upload, Sliders, Settings, CheckCircle2, Filter, ShieldCheck, Sparkles, Send, AlertCircle, Edit, Lock, Unlock, GraduationCap, Trophy } from 'lucide-react';
 import { jsPDF } from '@/src/utils/compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
@@ -14,6 +14,7 @@ import { toast } from 'react-hot-toast';
 import { useConfirm } from '../contexts/ConfirmContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import BulletinHeaderModal from '../components/BulletinHeaderModal';
+import HonorRollPanel from '../components/HonorRollPanel';
 import StampPicker from '../components/StampPicker';
 import { generateQRCodeDataUrl } from '../utils/qrAuth';
 import { matchesCycleClass, matchesCycleSubject, matchesCycleTeacher, withCycleQuery } from '../utils/cycleScope';
@@ -138,10 +139,17 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [classes, setClasses] = React.useState([]);
   const [selectedClasse, setSelectedClasse] = React.useState('');
 
+  const [showHonorRollModal, setShowHonorRollModal] = React.useState(false);
+
   React.useEffect(() => {
     const classeId = searchParams.get('classeId');
     if (classeId) {
       setSelectedClasse(classeId);
+    }
+    const tabParam = searchParams.get('tab');
+    const openHonor = searchParams.get('openHonorRoll');
+    if (tabParam === 'palmares' || tabParam === 'honneur' || openHonor === '1') {
+      setShowHonorRollModal(true);
     }
   }, [searchParams]);
   const [matieres, setMatieres] = React.useState([]);
@@ -4616,6 +4624,17 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {user?.role !== 'parent' && user?.role !== 'eleve' && (
+            <button
+              type="button"
+              onClick={() => setShowHonorRollModal(true)}
+              className="bg-amber-50 text-amber-900 border border-amber-300 px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-amber-100 transition-colors text-sm shadow-2xs"
+              title="Classement des meilleurs élèves, Tableau d'Honneur, Félicitations et meilleurs par matière"
+            >
+              <Trophy size={18} className="text-amber-600" />
+              <span>Tableau d'Honneur &amp; Palmarès</span>
+            </button>
+          )}
           {user?.role === 'enseignant' && (
             <Link
               to="/emploi-du-temps-requests?tab=notes"
@@ -7657,6 +7676,26 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         </table>
                       </div>
                     </div>
+
+                    {/* Honor Roll, Congratulations & Subject Excellence inside Statistics */}
+                    <div className="pt-2">
+                      <HonorRollPanel
+                        defaultCycle={cycle}
+                        defaultClasseId={selectedClasse || null}
+                        defaultTrimestre={showAnnualStats && selectedTrimestre === 3 ? 'annuel' : (selectedTrimestre || 1)}
+                        lockCycle={cycle !== 'all'}
+                        onMentionsApplied={() => {
+                          if (selectedClasse) {
+                            apiFetch(`/api/bulletin-mentions?classeId=${selectedClasse}`)
+                              .then(res => res.json())
+                              .then(data => {
+                                if (Array.isArray(data)) setMentions(data);
+                              })
+                              .catch(() => {});
+                          }
+                        }}
+                      />
+                    </div>
                   </div>
                 );
               })()}
@@ -7665,6 +7704,53 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         </div>
         );
       })()}
+
+      {/* Modal autonome Tableau d'Honneur, Félicitations & Palmarès */}
+      {showHonorRollModal && (
+        <div className="fixed inset-0 z-[75] flex items-start justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
+          <div className="bg-slate-50 w-full max-w-7xl rounded-3xl shadow-2xl my-4 overflow-hidden border border-slate-200 flex flex-col max-h-[94vh]">
+            <div className="px-5 py-4 bg-white border-b border-slate-200 flex items-center justify-between gap-3 sticky top-0 z-10">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Trophy size={20} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-slate-900">Statistiques — Tableau d'Honneur &amp; Félicitations</h2>
+                  <p className="text-xs text-slate-500">
+                    Classement par classe, promotion (niveau) et cycle • Top 3 ou Top 5 • Meilleurs élèves par matière
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHonorRollModal(false)}
+                className="p-2 hover:bg-slate-100 rounded-full transition-colors text-slate-600"
+                title="Fermer"
+              >
+                <X size={22} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <HonorRollPanel
+                defaultCycle={cycle}
+                defaultClasseId={selectedClasse || null}
+                defaultTrimestre={selectedTrimestre || 1}
+                lockCycle={cycle !== 'all'}
+                onMentionsApplied={() => {
+                  if (selectedClasse) {
+                    apiFetch(`/api/bulletin-mentions?classeId=${selectedClasse}`)
+                      .then(res => res.json())
+                      .then(data => {
+                        if (Array.isArray(data)) setMentions(data);
+                      })
+                      .catch(() => {});
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de demande de permission pour la saisie des notes */}
       {showPermissionModal && (
