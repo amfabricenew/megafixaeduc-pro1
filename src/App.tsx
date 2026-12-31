@@ -200,6 +200,8 @@ const SuperAdminMarketing = lazyWithRetry(() => import('./pages/super-admin/Mark
 const SuperAdminSecurity = lazyWithRetry(() => import('./pages/super-admin/Security'));
 const SuperAdminTeam = lazyWithRetry(() => import('./pages/super-admin/Team'));
 const SuperAdminProfile = lazyWithRetry(() => import('./pages/super-admin/SuperAdminProfile'));
+const SuperAdminManual = lazyWithRetry(() => import('./pages/super-admin/PresentationManual'));
+const SuperAdminPromptGenerator = lazyWithRetry(() => import('./pages/super-admin/PromptGenerator'));
 
 const LoadingFallback = () => (
   <div className="h-screen w-screen flex items-center justify-center bg-slate-50">
@@ -350,6 +352,8 @@ export default function App() {
                     <Route path="team" element={<SuperAdminTeam />} />
                     <Route path="team/*" element={<SuperAdminTeam />} />
                     <Route path="profile" element={<SuperAdminProfile />} />
+                    <Route path="manuel" element={<SuperAdminManual />} />
+                    <Route path="prompt-ia" element={<SuperAdminPromptGenerator />} />
                     <Route path="settings" element={<SuperAdminSettings />} />
                     <Route path="settings/:tab" element={<SuperAdminSettings />} />
                     <Route path="*" element={<Navigate to="/super-admin" replace />} />

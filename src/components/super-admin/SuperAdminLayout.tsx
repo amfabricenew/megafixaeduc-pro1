@@ -27,7 +27,8 @@ import {
   Activity,
   Sparkles,
   School,
-  Check
+  Check,
+  BookOpen
 } from 'lucide-react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { clsx, type ClassValue } from 'clsx';
@@ -148,6 +149,14 @@ const MENU_ITEMS: MenuItem[] = [
       { title: 'Journal système', path: '/super-admin/logs/system' },
       { title: 'Journal financier', path: '/super-admin/logs/finance' },
       { title: 'Export de données', path: '/super-admin/logs/export' },
+    ]
+  },
+  {
+    title: 'Documentation & IA',
+    icon: BookOpen,
+    submenu: [
+      { title: 'Manuel de Présentation', path: '/super-admin/manuel' },
+      { title: 'Générateur de Prompts IA', path: '/super-admin/prompt-ia' },
     ]
   },
   {

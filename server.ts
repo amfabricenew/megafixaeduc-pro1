@@ -43449,6 +43449,265 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
   });
 
   // ==========================================
+  // SUPER ADMIN EXCLUSIF : GÉNÉRATEUR DE PROMPTS IA SUR L'APPLICATION
+  // ==========================================
+  app.post("/api/super-admin/ai/generate-prompt", authenticateToken, requireSuperAdmin, async (req: any, res) => {
+    try {
+      const body = req.body || {};
+      const topic = String(body.topic || '').trim().slice(0, 1200);
+      const category = String(body.category || 'Développement & Fonctionnalité').trim().slice(0, 120);
+      const moduleName = String(body.moduleName || "Toute l'application").trim().slice(0, 160);
+      const targetAudience = String(body.targetAudience || 'IA de développement / codage').trim().slice(0, 120);
+      const tone = String(body.tone || 'Professionnel & structuré').trim().slice(0, 80);
+      const language = String(body.language || 'Français').trim().slice(0, 40);
+      const detailLevel = String(body.detailLevel || 'Expert structuré').trim().slice(0, 60);
+      const extraContext = String(body.extraContext || '').trim().slice(0, 1500);
+      const countRaw = Number(body.count);
+      const count = Number.isFinite(countRaw) ? Math.min(3, Math.max(1, Math.round(countRaw))) : 2;
+
+      if (!topic) {
+        return res.status(400).json({ error: "Veuillez décrire votre besoin ou objectif pour générer le prompt." });
+      }
+
+      const appKnowledge = `
+APPLICATION : MégafixaEduc Pro (SaaS multi-établissements développé par MEGAFIXA Tech, React/TypeScript + Node.js Express + SQLite/PostgreSQL).
+CYCLES : Maternelle & Primaire (titulaire unique, Note Obtenue + Note de Perfectionnement, évaluation par seuil & moyenne) et Secondaire (professeurs spécialistes, coefficients, I1..I4/MI/Dev1/Dev2, conduite/plafond, rangs).
+MODULES CLÉS :
+- Tableaux de bord multi-cycles & multi-années scolaires avec archivage.
+- Classes, effectifs, échéanciers (tranches 1/2/3), passages & redoublements.
+- Élèves (matricule auto, import Excel massif, import photos par lot), enseignants (collecte publique), matières/sous-matières & coefficients.
+- Grille de notes (en-tête figé, colonne totale des moyennes coefficiées), saisie rapide, import Excel, verrouillage & demandes de révision.
+- Bulletins officiels PDF identiques école/parent (QR code vérifiable, cachet électronique, drapeau, aperçu autorisé même sans notes importées).
+- Statistiques PDF (taux de réussite, sexe, tranches, performance par matière avec coef/évalués/min/max/admis/échecs/taux, Top 3 par matière, détail par élève) & téléchargement fiabilisé par Blob URL.
+- Tableau d'honneur, félicitations & excellence par matière (Top 3 ou Top 5, classe/promotion/cycle, 6 modèles de diplômes PDF, double signataire configurable, drapeau pays vectoriel ou personnalisé, sans devise sous la date).
+- Espace Examens blancs & Banque d'épreuves / Compositions.
+- Emplois du temps interactifs, fusion verticale des cours, détection des conflits, demandes de modification.
+- Assiduité & suivi des élèves (table suivi_eleves : présent, absent justifié/injustifié, retard).
+- Bâtiments, salles, ressources matérielles, cartes scolaires & badges QR (85.6 x 54 mm).
+- Recrutement & inscriptions publiques en ligne avec code de suivi.
+- Personnel administratif, permissions granulaires RBAC, sessions actives, journal d'audit.
+- Documents administratifs (certificat de scolarité, attestations, transfert) avec QR code.
+- Finances : paiements de scolarité, paiement en ligne (FedaPay, KKiaPay, MoMo Pay si activés par l'école), reçus PDF A5 avec compteur officiel de téléchargements, salaires & paie enseignants, trésorerie & dépenses.
+- Espace Parent (/mon-enfant) : multi-enfants, vraies notes/moyennes/rangs fidèles au compte école sans recalcul altérant, dossier complet (pièces fournies/demandées, certificat de scolarité, tableau d'honneur), paiement en ligne et reçus PDF.
+- Bibliothèques numérique & physique, messagerie interne, SMS, WhatsApp, alertes, notifications temps réel.
+- Suite Google Workspace (Calendar, Tasks, Docs, Sheets, Gmail).
+- IA intégrée : MégafixaBot & Laboratoire IA (Gemini côté serveur).
+- Console Super Admin (/super-admin) : écoles clientes, demandes d'adhésion, utilisateurs, plans tarifaires, matrice de fonctionnalités, licences, analytics, support, marketing, sécurité, paramètres, manuel PDF exclusif et générateur de prompts IA.
+`;
+
+      const systemInstruction = `Tu es un Ingénieur en Prompt Engineering Senior et Architecte Produit spécialisé sur MégafixaEduc Pro.
+Ta mission est de générer EXACTEMENT ${count} prompt(s) ultra-efficace(s), précis, actionnable(s) et prêt(s) à copier-coller à propos de l'application MégafixaEduc Pro.
+
+${appKnowledge}
+
+CONSIGNES STRICTES :
+- Langue de rédaction : ${language}.
+- Catégorie demandée : ${category}.
+- Module ciblé : ${moduleName}.
+- Audience / Outil IA destinataire : ${targetAudience}.
+- Ton : ${tone}.
+- Niveau de détail : ${detailLevel}.
+- Chaque prompt doit inclure un rôle clair, le contexte exact MégafixaEduc Pro, les contraintes techniques/métier pertinentes, les étapes attendues et le format de sortie souhaité.
+- Ne jamais inventer de fausses clés API, mots de passe ou failles de sécurité.
+- Retourne UNIQUEMENT un objet JSON valide sans texte avant/après ni balises markdown, au format exact :
+{
+  "prompts": [
+    {
+      "title": "Titre court et percutant",
+      "angle": "Angle différenciant (ex: Technique, Stratégique, Compact...)",
+      "prompt": "Texte complet du prompt prêt à copier-coller",
+      "useCase": "Quand et comment utiliser ce prompt",
+      "tips": ["Conseil 1", "Conseil 2"],
+      "variables": ["[VARIABLE_1]", "[VARIABLE_2]"]
+    }
+  ]
+}`;
+
+      const userMessage = `Besoin du Super Admin : ${topic}${extraContext ? `\n\nContexte supplémentaire : ${extraContext}` : ''}\n\nGénère ${count} prompt(s) distinct(s) et complémentaires.`;
+
+      const extractJson = (rawText: string) => {
+        const cleaned = String(rawText || '')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        const firstBrace = cleaned.indexOf('{');
+        const lastBrace = cleaned.lastIndexOf('}');
+        const slice = firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned;
+        const parsed = JSON.parse(slice);
+        if (!parsed || !Array.isArray(parsed.prompts) || parsed.prompts.length === 0) return null;
+        return parsed.prompts
+          .slice(0, count)
+          .map((p: any, idx: number) => ({
+            title: String(p?.title || `Prompt #${idx + 1}`).trim(),
+            angle: String(p?.angle || category).trim(),
+            prompt: String(p?.prompt || '').trim(),
+            useCase: String(p?.useCase || '').trim(),
+            tips: Array.isArray(p?.tips) ? p.tips.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 4) : [],
+            variables: Array.isArray(p?.variables) ? p.variables.map((v: any) => String(v).trim()).filter(Boolean).slice(0, 6) : [],
+          }))
+          .filter((p: any) => p.prompt.length > 0);
+      };
+
+      const client = getGeminiClient();
+      let generatedText = '';
+      let usedModel = '';
+
+      if (client) {
+        try {
+          const interaction: any = await Promise.race([
+            client.interactions.create({
+              model: "gemini-3.5-flash-lite",
+              input: userMessage,
+              system_instruction: systemInstruction,
+              generation_config: { thinking_level: "minimal" },
+              store: false
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("GEMINI_TIMEOUT")), 18000))
+          ]);
+          if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+            generatedText = interaction.output_text.trim();
+            usedModel = 'gemini-3.5-flash-lite';
+          }
+        } catch (err1: any) {
+          console.warn("[SuperAdmin Prompt AI] gemini-3.5-flash-lite failed:", err1?.status || '', String(err1?.message || err1).slice(0, 180));
+        }
+
+        if (!generatedText) {
+          try {
+            const response = await Promise.race([
+              client.models.generateContent({
+                model: "gemini-3.1-flash-lite",
+                contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+                config: {
+                  systemInstruction,
+                  temperature: 0.65,
+                }
+              }),
+              new Promise<any>((_, reject) => setTimeout(() => reject(new Error("GEMINI_TIMEOUT")), 15000))
+            ]);
+            if (response?.text && response.text.trim()) {
+              generatedText = response.text.trim();
+              usedModel = 'gemini-3.1-flash-lite';
+            }
+          } catch (err2: any) {
+            console.warn("[SuperAdmin Prompt AI] gemini-3.1-flash-lite failed:", err2?.status || '', String(err2?.message || err2).slice(0, 180));
+          }
+        }
+      }
+
+      if (generatedText) {
+        try {
+          const prompts = extractJson(generatedText);
+          if (prompts && prompts.length > 0) {
+            try {
+              recordSaasLog(req.user.id, 'SUPER_ADMIN_GENERATE_AI_PROMPT', { category, moduleName, count: prompts.length, model: usedModel }, req);
+            } catch {}
+            return res.json({ prompts, source: 'gemini', model: usedModel });
+          }
+        } catch {
+          // If Gemini returned plain text instead of strict JSON, wrap cleanly so user still gets the real AI output!
+          try {
+            recordSaasLog(req.user.id, 'SUPER_ADMIN_GENERATE_AI_PROMPT', { category, moduleName, count: 1, model: usedModel }, req);
+          } catch {}
+          return res.json({
+            prompts: [
+              {
+                title: `${category} — ${moduleName}`,
+                angle: tone,
+                prompt: generatedText,
+                useCase: `Adapté pour : ${targetAudience}`,
+                tips: [
+                  "Personnalisez les éléments entre crochets selon votre établissement ou contexte.",
+                  "Ajoutez des exemples réels (sans données sensibles) pour affiner la réponse."
+                ],
+                variables: []
+              }
+            ],
+            source: 'gemini',
+            model: usedModel
+          });
+        }
+      }
+
+      // Structured fallback when GEMINI_API_KEY is missing, offline mode is active, or Gemini timed out
+      const fallbackTemplates = [
+        {
+          title: `${category} — Prompt Structuré Expert`,
+          angle: detailLevel,
+          prompt: `Tu agis en tant qu'expert ${targetAudience} spécialisé sur la plateforme SaaS de gestion scolaire **MégafixaEduc Pro** (multi-établissements, cycles Maternelle/Primaire et Secondaire, espace Super Admin, espace Parent, finances FedaPay/KKiaPay/MoMo Pay, bulletins et tableaux d'honneur PDF avec QR code).
+
+### Contexte & Module ciblé
+- **Domaine** : ${category}
+- **Module concerné** : ${moduleName}
+- **Objectif principal** : ${topic}${extraContext ? `\n- **Précisions supplémentaires** : ${extraContext}` : ''}
+
+### Consignes à respecter
+1. Respecte strictement la séparation entre les cycles (Primaire/Maternelle par seuil & perfectionnement vs Secondaire par moyennes pondérées & coefficients).
+2. Assure la fidélité des données entre l'espace école et l'espace parent, ainsi que le cloisonnement multi-tenant par \`school_id\`.
+3. Adopte un ton **${tone.toLowerCase()}** en **${language}**, sans jamais exposer de secret ou donnée sensible.
+4. Précise les risques, vérifications et cas limites à couvrir.
+
+### Format de sortie attendu
+- Un résumé exécutif concis
+- Le plan d'action détaillé étape par étape
+- Les critères de validation concrets pour vérifier le résultat.`,
+          useCase: `Idéal pour ${targetAudience} lorsque vous avez besoin d'une réponse complète et immédiatement exploitable.`,
+          tips: [
+            "Remplacez ou complétez la section Objectif avec un cas concret avant l'envoi.",
+            "Demandez en suivi des exemples de messages, tests ou écrans si nécessaire."
+          ],
+          variables: ['[NOM_ETABLISSEMENT]', '[CYCLE_CONCERNE]', '[PERIODE_TRIMESTRE]']
+        },
+        {
+          title: `${category} — Variante Directe & Actionnable`,
+          angle: 'Exécution rapide',
+          prompt: `Dans MégafixaEduc Pro (module : ${moduleName}), aide-moi à accomplir ceci : ${topic}.${extraContext ? ` Contexte : ${extraContext}.` : ''}
+
+Contraintes :
+- Cible : ${targetAudience}
+- Ton : ${tone}
+- Langue : ${language}
+- Format : liste d'actions concrètes, directement applicables, avec une check-list de vérification finale.`,
+          useCase: "Parfait pour une exécution rapide ou un affinement itératif en chat.",
+          tips: [
+            "Utilisez cette variante courte pour démarrer une discussion, puis demandez plus de détails sur un point précis."
+          ],
+          variables: ['[PRIORITE]', '[DELAI]']
+        },
+        {
+          title: `${category} — Variante Audit & Contrôle Qualité`,
+          angle: 'Vérification & Amélioration',
+          prompt: `Analyse de façon critique le sujet suivant sur MégafixaEduc Pro (${moduleName}) : « ${topic} ».${extraContext ? ` Détails : ${extraContext}.` : ''}
+
+Présente ta réponse en ${language} (${tone}) sous forme de tableau avec :
+1. Points forts actuels
+2. Points de friction ou risques (UX, données, sécurité, multi-tenant)
+3. Recommandations priorisées (Impact / Effort)
+4. Plan de test simple pour valider chaque correction.`,
+          useCase: "Recommandé pour auditer une fonctionnalité, un workflow ou une communication avant déploiement.",
+          tips: [
+            "Joignez un exemple d'écran ou de message d'erreur pour un diagnostic encore plus ciblé."
+          ],
+          variables: ['[VERSION_APP]', '[ROLE_UTILISATEUR]']
+        }
+      ].slice(0, count);
+
+      return res.json({
+        prompts: fallbackTemplates,
+        source: 'fallback',
+        model: 'local-template',
+        notice: client
+          ? "Le service IA distant est temporairement indisponible ; des modèles structurés locaux ont été générés."
+          : "Clé IA Gemini non configurée côté serveur (ou mode hors-ligne actif) : des modèles structurés locaux ont été générés."
+      });
+    } catch (error: any) {
+      console.error("[SuperAdmin Prompt AI] error:", error);
+      return res.status(500).json({ error: error?.message || "Erreur lors de la génération des prompts IA." });
+    }
+  });
+
+  // ==========================================
   // GESTION DE LA PUBLICATION DES RÉSULTATS (STRICTE SÉPARATION PAR CYCLE)
   // ==========================================
 
