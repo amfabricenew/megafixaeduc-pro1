@@ -46,7 +46,8 @@ const FR_MENTIONS_20: EducationMention[] = [
   { min: 14, label: 'Bien' },
   { min: 12, label: 'Assez Bien' },
   { min: 10, label: 'Passable' },
-  { min: 0, label: 'Insuffisant' },
+  { min: 5, label: 'Insuffisant' },
+  { min: 0, label: 'Très insuffisant' },
 ];
 
 const FR_MENTIONS_100: EducationMention[] = [
@@ -54,7 +55,8 @@ const FR_MENTIONS_100: EducationMention[] = [
   { min: 75, label: 'Très Bien' },
   { min: 65, label: 'Bien' },
   { min: 50, label: 'Passable' },
-  { min: 0, label: 'Insuffisant' },
+  { min: 25, label: 'Insuffisant' },
+  { min: 0, label: 'Très insuffisant' },
 ];
 
 const EN_MENTIONS_100: EducationMention[] = [

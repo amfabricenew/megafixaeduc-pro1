@@ -2,6 +2,7 @@ import { jsPDF } from './compressedPdf';
 import autoTable from 'jspdf-autotable';
 import { generateQRCodeDataUrl } from './qrAuth';
 import { formatClassName } from './format';
+import { AppreciationRule, formatAverage, getAppreciationFromRules } from './gradeAppreciations';
 
 export const isPrimaryOrMaternelleClass = (classe: any, fallbackCycle?: string): boolean => {
   const txt = `${classe?.cycle || ''} ${classe?.niveau || ''} ${classe?.nom || ''} ${fallbackCycle || ''}`.toLowerCase();
@@ -18,15 +19,12 @@ export const isConduiteSubject = (m: any): boolean => {
   return n.includes('conduite') || n.includes('discipline') || n.includes('assiduité');
 };
 
-export const getAppreciation = (moy: number | null, gradingScale = 20): string => {
-  if (moy === null || moy === undefined || !Number.isFinite(Number(moy))) return '-';
-  const ratio = gradingScale > 0 ? (Number(moy) / gradingScale) * 20 : Number(moy);
-  if (ratio >= 16) return 'Très Bien';
-  if (ratio >= 14) return 'Bien';
-  if (ratio >= 12) return 'Assez Bien';
-  if (ratio >= 10) return 'Passable';
-  if (ratio >= 8) return 'Médiocre';
-  return 'Insuffisant';
+export const getAppreciation = (
+  moy: number | null,
+  gradingScale = 20,
+  rules?: AppreciationRule[] | string | null
+): string => {
+  return getAppreciationFromRules(moy, rules, gradingScale);
 };
 
 export const getEvaluationTitleSuffix = (evalType: string | undefined, trimestre: number, isPrimaryDoc: boolean): string => {
@@ -386,7 +384,7 @@ const calculateCategoryAverage = (grades: SubjectGradeResult[], category: 'Litt�
   const sumMoyCoef = leafGrades.reduce((acc, g) => acc + (Number(g.moy) * (g.coef || 1)), 0);
   const sumCoef = leafGrades.reduce((acc, g) => acc + (g.coef || 1), 0);
 
-  return sumCoef > 0 ? (sumMoyCoef / sumCoef).toFixed(2) : '-';
+  return sumCoef > 0 ? formatAverage(sumMoyCoef / sumCoef) : '-';
 };
 
 export interface OfficialBulletinParams {
@@ -403,6 +401,7 @@ export interface OfficialBulletinParams {
   selectedBulletinStamp?: string | null;
   gradingScale?: number;
   passingScore?: number;
+  appreciationRules?: AppreciationRule[] | string | null;
 }
 
 /**
@@ -424,8 +423,10 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     exclusions = [],
     selectedBulletinStamp,
     gradingScale = 20,
-    passingScore = 10
+    passingScore = 10,
+    appreciationRules
   } = params;
+  const activeAppreciationRules = appreciationRules ?? schoolInfo?.appreciation_rules ?? null;
 
   const doc = new jsPDF() as any;
 
@@ -722,7 +723,7 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
       classe: studentClassName,
       anneeScolaire,
       trimestre,
-      moyenne: hasData ? globalMoy.toFixed(2) : '-',
+      moyenne: hasData ? formatAverage(globalMoy) : '-',
       rang: studentRankStr,
       dateEmission: new Date().toISOString().split('T')[0],
       signataire: directorNom || 'La Direction'
@@ -900,14 +901,16 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
         noteTotVal = (noteObtVal || 0) + (notePerfVal || 0);
       }
 
-      const noteObtStr = noteObtVal !== null && Number.isFinite(noteObtVal) ? noteObtVal.toFixed(2) : '-';
-      const notePerfStr = notePerfVal !== null && Number.isFinite(notePerfVal) ? notePerfVal.toFixed(2) : '-';
-      const noteTotStr = noteTotVal !== null && Number.isFinite(noteTotVal) ? noteTotVal.toFixed(2) : '-';
+      const noteObtStr = noteObtVal !== null && Number.isFinite(noteObtVal) ? formatAverage(noteObtVal) : '-';
+      const notePerfStr = notePerfVal !== null && Number.isFinite(notePerfVal) ? formatAverage(notePerfVal) : '-';
+      const noteTotStr = noteTotVal !== null && Number.isFinite(noteTotVal) ? formatAverage(noteTotVal) : '-';
       const baseSurStr = String(sg.base_sur || sg.sur || gradingScale);
       const validationStr = noteTotVal !== null && Number.isFinite(noteTotVal)
         ? (noteTotVal >= passingScore ? 'Validé' : 'Non validé')
         : '-';
-      const appreciationStr = sg.appreciation && sg.appreciation !== '-' ? sg.appreciation : getAppreciation(noteTotVal, gradingScale);
+      const appreciationStr = noteTotVal !== null && Number.isFinite(noteTotVal)
+        ? (activeAppreciationRules ? getAppreciation(noteTotVal, gradingScale, activeAppreciationRules) : (sg.appreciation && sg.appreciation !== '-' ? sg.appreciation : getAppreciation(noteTotVal, gradingScale, activeAppreciationRules)))
+        : '-';
 
       if (sg.isParent) {
         tableData.push([
@@ -978,13 +981,15 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
       const rankStr = sg.rank && Number(sg.rank) > 0
         ? formatRankShort(Number(sg.rank), eleve?.sexe)
         : '-';
-      const miStr = sg.mi !== null && sg.mi !== undefined && Number.isFinite(Number(sg.mi)) ? Number(sg.mi).toFixed(2) : '-';
-      const d1Str = sg.d1 !== null && sg.d1 !== undefined && Number.isFinite(Number(sg.d1)) ? Number(sg.d1).toFixed(2) : '-';
-      const d2Str = sg.d2 !== null && sg.d2 !== undefined && Number.isFinite(Number(sg.d2)) ? Number(sg.d2).toFixed(2) : '-';
-      const moyStr = sg.moy !== null && sg.moy !== undefined && Number.isFinite(Number(sg.moy)) ? Number(sg.moy).toFixed(2) : '-';
+      const miStr = sg.mi !== null && sg.mi !== undefined && Number.isFinite(Number(sg.mi)) ? formatAverage(sg.mi) : '-';
+      const d1Str = sg.d1 !== null && sg.d1 !== undefined && Number.isFinite(Number(sg.d1)) ? formatAverage(sg.d1) : '-';
+      const d2Str = sg.d2 !== null && sg.d2 !== undefined && Number.isFinite(Number(sg.d2)) ? formatAverage(sg.d2) : '-';
+      const moyStr = sg.moy !== null && sg.moy !== undefined && Number.isFinite(Number(sg.moy)) ? formatAverage(sg.moy) : '-';
       const coefStr = sg.coef !== undefined && sg.coef !== null ? String(sg.coef) : '-';
-      const moyCoefStr = sg.moyCoef !== null && sg.moyCoef !== undefined && Number.isFinite(Number(sg.moyCoef)) ? Number(sg.moyCoef).toFixed(2) : '-';
-      const appStr = sg.appreciation && sg.appreciation !== '-' ? sg.appreciation : getAppreciation(sg.moy, gradingScale);
+      const moyCoefStr = sg.moyCoef !== null && sg.moyCoef !== undefined && Number.isFinite(Number(sg.moyCoef)) ? formatAverage(sg.moyCoef) : '-';
+      const appStr = sg.moy !== null && sg.moy !== undefined && Number.isFinite(Number(sg.moy))
+        ? (activeAppreciationRules ? getAppreciation(sg.moy, gradingScale, activeAppreciationRules) : (sg.appreciation && sg.appreciation !== '-' ? sg.appreciation : getAppreciation(sg.moy, gradingScale, activeAppreciationRules)))
+        : '-';
 
       if (sg.isChild) {
         if (sg.isFirstChild) {
@@ -1050,9 +1055,9 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     tableData.push([
       { content: 'TOTAL :', colSpan: 2, styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
       { content: '', colSpan: 3, styles: { fillColor: [240, 245, 245] } },
-      { content: hasData ? totalMoyCoefNum.toFixed(2) : '-', styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
+      { content: hasData ? formatAverage(totalMoyCoefNum) : '-', styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
       { content: hasData ? totalCoefNum.toString() : '-', styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
-      { content: hasData ? totalMoyCoefNum.toFixed(2) : '-', styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
+      { content: hasData ? formatAverage(totalMoyCoefNum) : '-', styles: { fontStyle: 'bold', halign: 'center', fillColor: [240, 245, 245], textColor: [0, 0, 0] } },
       { content: '', colSpan: 2, styles: { fillColor: [240, 245, 245] } }
     ]);
 
@@ -1145,7 +1150,7 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     doc.setFont('helvetica', 'normal');
     doc.text('Moyenne :', 20, pointLine1Y);
     doc.setFont('helvetica', 'bold');
-    doc.text(hasData ? `${globalMoy.toFixed(2)}` : '-', 38, pointLine1Y);
+    doc.text(hasData ? `${formatAverage(globalMoy)}` : '-', 38, pointLine1Y);
     doc.setFont('helvetica', 'normal');
     doc.text(`sur ${gradingScale}`, 49, pointLine1Y);
 
@@ -1190,7 +1195,7 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     doc.setFont('helvetica', 'normal');
     doc.text('Appréciation :', 20, obsY + 8.8);
     doc.setFont('helvetica', 'bold');
-    doc.text(`${hasData ? getAppreciation(globalMoy, gradingScale) : '-'}`, 43, obsY + 8.8);
+    doc.text(`${hasData ? getAppreciation(globalMoy, gradingScale, activeAppreciationRules) : '-'}`, 43, obsY + 8.8);
 
     const obsDottedStart = obsY + 12.8;
     const obsLineStep = Math.max((obsH - 14.5) / 3.5, 3.2);
@@ -1320,42 +1325,42 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     if (trimestre === 1) {
       doc.text('1er Trimestre', rapportX + colW * 0.5, dataRowY, { align: 'center' });
       doc.setFont('helvetica', 'bold');
-      doc.text(hasData ? globalMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY, { align: 'center' });
+      doc.text(hasData ? formatAverage(globalMoy) : '-', rapportX + colW * 1.5, dataRowY, { align: 'center' });
       doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.text(hasData ? getAppreciation(globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY, { align: 'center' });
+      doc.text(hasData ? getAppreciation(globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY, { align: 'center' });
     } else if (trimestre === 2) {
       const t1Has = Boolean(t1?.hasData);
       doc.text('1er Trim.', rapportX + colW * 0.5, dataRowY - 1, { align: 'center' });
-      doc.text(t1Has ? Number(t1!.globalMoy).toFixed(2) : '-', rapportX + colW * 1.5, dataRowY - 1, { align: 'center' });
+      doc.text(t1Has ? formatAverage(t1!.globalMoy) : '-', rapportX + colW * 1.5, dataRowY - 1, { align: 'center' });
       doc.text(t1Has ? formatRankShort(t1!.rank, eleve?.sexe) : '-', rapportX + colW * 2.5, dataRowY - 1, { align: 'center' });
-      doc.text(t1Has ? getAppreciation(t1!.globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY - 1, { align: 'center' });
+      doc.text(t1Has ? getAppreciation(t1!.globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY - 1, { align: 'center' });
 
       doc.text('2ème Trim.', rapportX + colW * 0.5, dataRowY + 3.8, { align: 'center' });
       doc.setFont('helvetica', 'bold');
-      doc.text(hasData ? globalMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY + 3.8, { align: 'center' });
+      doc.text(hasData ? formatAverage(globalMoy) : '-', rapportX + colW * 1.5, dataRowY + 3.8, { align: 'center' });
       doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY + 3.8, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.text(hasData ? getAppreciation(globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY + 3.8, { align: 'center' });
+      doc.text(hasData ? getAppreciation(globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY + 3.8, { align: 'center' });
     } else {
       const t1Has = Boolean(t1?.hasData);
       const t2Has = Boolean(t2?.hasData);
       doc.text('1er Trim.', rapportX + colW * 0.5, dataRowY - 2.2, { align: 'center' });
-      doc.text(t1Has ? Number(t1!.globalMoy).toFixed(2) : '-', rapportX + colW * 1.5, dataRowY - 2.2, { align: 'center' });
+      doc.text(t1Has ? formatAverage(t1!.globalMoy) : '-', rapportX + colW * 1.5, dataRowY - 2.2, { align: 'center' });
       doc.text(t1Has ? formatRankShort(t1!.rank, eleve?.sexe) : '-', rapportX + colW * 2.5, dataRowY - 2.2, { align: 'center' });
-      doc.text(t1Has ? getAppreciation(t1!.globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY - 2.2, { align: 'center' });
+      doc.text(t1Has ? getAppreciation(t1!.globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY - 2.2, { align: 'center' });
 
       doc.text('2ème Trim.', rapportX + colW * 0.5, dataRowY + 1.8, { align: 'center' });
-      doc.text(t2Has ? Number(t2!.globalMoy).toFixed(2) : '-', rapportX + colW * 1.5, dataRowY + 1.8, { align: 'center' });
+      doc.text(t2Has ? formatAverage(t2!.globalMoy) : '-', rapportX + colW * 1.5, dataRowY + 1.8, { align: 'center' });
       doc.text(t2Has ? formatRankShort(t2!.rank, eleve?.sexe) : '-', rapportX + colW * 2.5, dataRowY + 1.8, { align: 'center' });
-      doc.text(t2Has ? getAppreciation(t2!.globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY + 1.8, { align: 'center' });
+      doc.text(t2Has ? getAppreciation(t2!.globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY + 1.8, { align: 'center' });
 
       doc.text('3ème Trim.', rapportX + colW * 0.5, dataRowY + 5.8, { align: 'center' });
       doc.setFont('helvetica', 'bold');
-      doc.text(hasData ? globalMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY + 5.8, { align: 'center' });
+      doc.text(hasData ? formatAverage(globalMoy) : '-', rapportX + colW * 1.5, dataRowY + 5.8, { align: 'center' });
       doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY + 5.8, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.text(hasData ? getAppreciation(globalMoy, gradingScale) : '-', rapportX + colW * 3.5, dataRowY + 5.8, { align: 'center' });
+      doc.text(hasData ? getAppreciation(globalMoy, gradingScale, activeAppreciationRules) : '-', rapportX + colW * 3.5, dataRowY + 5.8, { align: 'center' });
     }
 
     // Class Performance Bar at bottom of Rapport Trimestriel
@@ -1364,10 +1369,10 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
     doc.rect(rapportX + 1, row1Y + row1H - 5.5, rapportW - 2, 4.8, 'F');
     doc.setFontSize(7.2);
     doc.setFont('helvetica', 'normal');
-    doc.text(`Forte moy. : ${forteMoyenne > 0 ? forteMoyenne.toFixed(2) : '0.00'}`, rapportX + 5, classStatY);
-    doc.text(`Faible moy. : ${faibleMoyenne > 0 ? faibleMoyenne.toFixed(2) : '0.00'}`, rapportX + 46, classStatY);
+    doc.text(`Forte moy. : ${forteMoyenne > 0 ? formatAverage(forteMoyenne) : '0,00'}`, rapportX + 5, classStatY);
+    doc.text(`Faible moy. : ${faibleMoyenne > 0 ? formatAverage(faibleMoyenne) : '0,00'}`, rapportX + 46, classStatY);
     doc.setFont('helvetica', 'bold');
-    doc.text(`Moy. Classe : ${moyenneClasse > 0 ? moyenneClasse.toFixed(2) : '0.00'}`, rapportX + 86, classStatY);
+    doc.text(`Moy. Classe : ${moyenneClasse > 0 ? formatAverage(moyenneClasse) : '0,00'}`, rapportX + 86, classStatY);
 
     // BILAN CATÉGORIEL (Right: 57mm)
     const bilanX = rapportX + rapportW + 3;
@@ -1444,17 +1449,17 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
       doc.setFont('helvetica', 'normal');
       doc.text('Moy. T1 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 0.4);
       doc.setFont('helvetica', 'bold');
-      doc.text(t1Val !== null ? t1Val.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 0.4);
+      doc.text(t1Val !== null ? formatAverage(t1Val) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 0.4);
 
       doc.setFont('helvetica', 'normal');
       doc.text('Moy. T2 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 1.3);
       doc.setFont('helvetica', 'bold');
-      doc.text(t2Val !== null ? t2Val.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 1.3);
+      doc.text(t2Val !== null ? formatAverage(t2Val) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 1.3);
 
       doc.setFont('helvetica', 'normal');
       doc.text('Moy. T3 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 2.2);
       doc.setFont('helvetica', 'bold');
-      doc.text(t3Val !== null ? t3Val.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 2.2);
+      doc.text(t3Val !== null ? formatAverage(t3Val) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 2.2);
 
       doc.setDrawColor(220, 220, 220);
       doc.line(bilanAnnuelX + 38, row2Y + 5.5, bilanAnnuelX + 38, row2Y + row2H - 1.5);
@@ -1465,7 +1470,7 @@ export const generateOfficialBulletinPdf = async (params: OfficialBulletinParams
       doc.text('MOY. ANNUELLE :', bilanAnnuelX + 42, row2Y + 9.5);
       doc.setFontSize(10);
       doc.setTextColor(themeRgb[0], themeRgb[1], themeRgb[2]);
-      doc.text(validAnnuals.length > 0 ? `${annualMoy.toFixed(2)} / ${gradingScale}` : '-', bilanAnnuelX + bilanAnnuelW - 4, row2Y + 9.5, { align: 'right' });
+      doc.text(validAnnuals.length > 0 ? `${formatAverage(annualMoy)} / ${gradingScale}` : '-', bilanAnnuelX + bilanAnnuelW - 4, row2Y + 9.5, { align: 'right' });
 
       const decision = validAnnuals.length === 0 ? 'EN COURS' : (annualMoy >= passingScore ? 'ADMIS(E)' : 'REDOUBLE');
       const badgeW = 48;

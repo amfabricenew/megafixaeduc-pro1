@@ -629,7 +629,7 @@ const executeSingleFetch = async (
           new CustomEvent('megafixa-force-logout', {
             detail: {
               reason: 'revoked',
-              message: errBody?.error || "Votre session a expiré. Veuillez vous reconnecter.",
+              message: 'Votre session a expiré',
             },
           })
         );

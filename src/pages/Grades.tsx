@@ -22,6 +22,8 @@ import { findCatalogMatch, getCanonicalSubjectBase } from '../utils/subjectCatal
 import { useEducationSystem } from '../hooks/useEducationSystem';
 import { getPeriodLabel } from '../utils/educationSystems';
 import { downloadJsPdfDocument } from '../utils/honorRollPdf';
+import AppreciationRulesCard from '../components/settings/AppreciationRulesCard';
+import { AppreciationRule, formatAverage, getAppreciationFromRules, normalizeAppreciationRules } from '../utils/gradeAppreciations';
 
 interface GradesProps {
   cycle?: 'all' | 'primaire' | 'secondaire';
@@ -108,8 +110,7 @@ export const formatGrade = (val: any): string => {
   if (val === undefined || val === null || val === '' || isNaN(val)) return '-';
   const num = typeof val === 'number' ? val : parseFloat(String(val).replace(',', '.'));
   if (isNaN(num)) return '-';
-  const rounded = Math.round(num * 100) / 100;
-  return rounded.toString().replace('.', ',');
+  return num.toFixed(2).replace('.', ',');
 };
 
 export const parseGrade = (val: any): { valid: boolean; num: number | null; error?: string } => {
@@ -266,6 +267,8 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
   const [importEval, setImportEval] = React.useState<string>('EvalSommative1');
   const [showAnnualBilan, setShowAnnualBilan] = React.useState(false);
   const [showBulletinHeaderModal, setShowBulletinHeaderModal] = React.useState(false);
+  const [showAppreciationModal, setShowAppreciationModal] = React.useState(false);
+  const [appreciationRules, setAppreciationRules] = React.useState<AppreciationRule[] | null>(null);
   const [bulletinHeaderData, setBulletinHeaderData] = React.useState<any>(null);
   const [selectedBulletinStamp, setSelectedBulletinStamp] = React.useState<string | null>(null);
 
@@ -1089,14 +1092,13 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
     });
   };
 
+  const activeAppreciationRules = React.useMemo(
+    () => normalizeAppreciationRules(appreciationRules ?? schoolInfo?.appreciation_rules, Number(educationSystem?.gradingScale || 20)),
+    [appreciationRules, schoolInfo?.appreciation_rules, educationSystem?.gradingScale]
+  );
+
   const getAppreciation = (moy: number | null) => {
-    if (moy === null) return '-';
-    if (moy >= 16) return 'Très Bien';
-    if (moy >= 14) return 'Bien';
-    if (moy >= 12) return 'Assez Bien';
-    if (moy >= 10) return 'Passable';
-    if (moy >= 8) return 'Médiocre';
-    return 'Insuffisant';
+    return getAppreciationFromRules(moy, activeAppreciationRules, Number(educationSystem?.gradingScale || 20));
   };
 
   const calculateStudentGrades = (eleveId: number, notes: any[], matieres: any[], trimestre: number, targetEval?: string) => {
@@ -1886,7 +1888,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         classe: studentClassName,
         anneeScolaire: schoolInfo?.annee_active || '2025-2026',
         trimestre: trimestre,
-        moyenne: currentStudentGrades.globalMoy.toFixed(2),
+        moyenne: formatAverage(currentStudentGrades.globalMoy),
         rang: studentRankStr,
         dateEmission: new Date().toISOString().split('T')[0],
         signataire: directorNom || "La Direction"
@@ -2140,12 +2142,12 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           noteTotVal = (noteObtVal || 0) + (notePerfVal || 0);
         }
 
-        const noteObtStr = noteObtVal !== null ? noteObtVal.toFixed(2) : '-';
-        const notePerfStr = notePerfVal !== null ? notePerfVal.toFixed(2) : '-';
-        const noteTotStr = noteTotVal !== null ? noteTotVal.toFixed(2) : '-';
+        const noteObtStr = noteObtVal !== null ? formatAverage(noteObtVal) : '-';
+        const notePerfStr = notePerfVal !== null ? formatAverage(notePerfVal) : '-';
+        const noteTotStr = noteTotVal !== null ? formatAverage(noteTotVal) : '-';
         const baseSurStr = String(sg.base_sur || sg.sur || 20);
         const validationStr = noteTotVal !== null ? (noteTotVal >= 10 ? 'Validé' : 'Non validé') : '-';
-        const appreciationStr = sg.appreciation || getAppreciation(noteTotVal);
+        const appreciationStr = noteTotVal !== null ? getAppreciation(noteTotVal) : '-';
 
         if (sg.isParent) {
           tableData.push([
@@ -2218,13 +2220,13 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
           .findIndex(s => s.id === eleve.id) + 1;
 
         const rankStr = subjectRank > 0 ? (subjectRank === 1 ? (eleve.sexe === 'F' ? '1ère' : '1er') : `${subjectRank}e`) : '-';
-        const miStr = sg.mi !== null && sg.mi !== undefined ? Number(sg.mi).toFixed(2) : '-';
-        const d1Str = sg.d1 !== null && sg.d1 !== undefined ? Number(sg.d1).toFixed(2) : '-';
-        const d2Str = sg.d2 !== null && sg.d2 !== undefined ? Number(sg.d2).toFixed(2) : '-';
-        const moyStr = sg.moy !== null && sg.moy !== undefined ? Number(sg.moy).toFixed(2) : '-';
+        const miStr = sg.mi !== null && sg.mi !== undefined ? formatAverage(sg.mi) : '-';
+        const d1Str = sg.d1 !== null && sg.d1 !== undefined ? formatAverage(sg.d1) : '-';
+        const d2Str = sg.d2 !== null && sg.d2 !== undefined ? formatAverage(sg.d2) : '-';
+        const moyStr = sg.moy !== null && sg.moy !== undefined ? formatAverage(sg.moy) : '-';
         const coefStr = sg.coef !== undefined ? String(sg.coef) : '-';
-        const moyCoefStr = sg.moyCoef !== null && sg.moyCoef !== undefined ? Number(sg.moyCoef).toFixed(2) : '-';
-        const appStr = sg.appreciation || getAppreciation(sg.moy);
+        const moyCoefStr = sg.moyCoef !== null && sg.moyCoef !== undefined ? formatAverage(sg.moyCoef) : '-';
+        const appStr = sg.moy !== null && sg.moy !== undefined ? getAppreciation(sg.moy) : '-';
 
         if (sg.isChild) {
           if (sg.isFirstChild) {
@@ -2359,7 +2361,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       doc.setFont('helvetica', 'normal');
       doc.text("Moyenne :", 20, pointLine1Y);
       doc.setFont('helvetica', 'bold');
-      doc.text(`${currentStudentGrades.globalMoy.toFixed(2)}`, 38, pointLine1Y);
+      doc.text(`${formatAverage(currentStudentGrades.globalMoy)}`, 38, pointLine1Y);
       doc.setFont('helvetica', 'normal');
       doc.text("sur 20", 49, pointLine1Y);
 
@@ -2577,21 +2579,21 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       if (trimestre === 1) {
         doc.text('1er Trimestre', rapportX + colW * 0.5, dataRowY, { align: 'center' });
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.globalMoy.toFixed(2), rapportX + colW * 1.5, dataRowY, { align: 'center' });
+        doc.text(formatAverage(currentStudentGrades.globalMoy), rapportX + colW * 1.5, dataRowY, { align: 'center' });
         doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.text(getAppreciation(currentStudentGrades.globalMoy), rapportX + colW * 3.5, dataRowY, { align: 'center' });
       } else if (trimestre === 2) {
         // T1 Row
         doc.text('1er Trim.', rapportX + colW * 0.5, dataRowY - 1, { align: 'center' });
-        doc.text(prevMoy !== null ? prevMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY - 1, { align: 'center' });
+        doc.text(prevMoy !== null ? formatAverage(prevMoy) : '-', rapportX + colW * 1.5, dataRowY - 1, { align: 'center' });
         doc.text(prevRank !== null ? (prevRank === 1 ? (eleve.sexe === 'F' ? '1ère' : '1er') : `${prevRank}e`) : '-', rapportX + colW * 2.5, dataRowY - 1, { align: 'center' });
         doc.text(prevAppreciation || '-', rapportX + colW * 3.5, dataRowY - 1, { align: 'center' });
 
         // T2 Row
         doc.text('2ème Trim.', rapportX + colW * 0.5, dataRowY + 3.8, { align: 'center' });
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.globalMoy.toFixed(2), rapportX + colW * 1.5, dataRowY + 3.8, { align: 'center' });
+        doc.text(formatAverage(currentStudentGrades.globalMoy), rapportX + colW * 1.5, dataRowY + 3.8, { align: 'center' });
         doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY + 3.8, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.text(getAppreciation(currentStudentGrades.globalMoy), rapportX + colW * 3.5, dataRowY + 3.8, { align: 'center' });
@@ -2601,18 +2603,18 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         const t2Grades = calculateStudentGrades(eleve.id, classeDetails?.notes || [], classeDetails?.matieres || [], 2);
         
         doc.text('1er Trim.', rapportX + colW * 0.5, dataRowY - 2.2, { align: 'center' });
-        doc.text(t1Grades.hasData ? t1Grades.globalMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY - 2.2, { align: 'center' });
+        doc.text(t1Grades.hasData ? formatAverage(t1Grades.globalMoy) : '-', rapportX + colW * 1.5, dataRowY - 2.2, { align: 'center' });
         doc.text('-', rapportX + colW * 2.5, dataRowY - 2.2, { align: 'center' });
         doc.text(t1Grades.hasData ? getAppreciation(t1Grades.globalMoy) : '-', rapportX + colW * 3.5, dataRowY - 2.2, { align: 'center' });
 
         doc.text('2ème Trim.', rapportX + colW * 0.5, dataRowY + 1.8, { align: 'center' });
-        doc.text(t2Grades.hasData ? t2Grades.globalMoy.toFixed(2) : '-', rapportX + colW * 1.5, dataRowY + 1.8, { align: 'center' });
+        doc.text(t2Grades.hasData ? formatAverage(t2Grades.globalMoy) : '-', rapportX + colW * 1.5, dataRowY + 1.8, { align: 'center' });
         doc.text('-', rapportX + colW * 2.5, dataRowY + 1.8, { align: 'center' });
         doc.text(t2Grades.hasData ? getAppreciation(t2Grades.globalMoy) : '-', rapportX + colW * 3.5, dataRowY + 1.8, { align: 'center' });
 
         doc.text('3ème Trim.', rapportX + colW * 0.5, dataRowY + 5.8, { align: 'center' });
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.globalMoy.toFixed(2), rapportX + colW * 1.5, dataRowY + 5.8, { align: 'center' });
+        doc.text(formatAverage(currentStudentGrades.globalMoy), rapportX + colW * 1.5, dataRowY + 5.8, { align: 'center' });
         doc.text(studentRankStr, rapportX + colW * 2.5, dataRowY + 5.8, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.text(getAppreciation(currentStudentGrades.globalMoy), rapportX + colW * 3.5, dataRowY + 5.8, { align: 'center' });
@@ -2624,10 +2626,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       doc.rect(rapportX + 1, row1Y + row1H - 5.5, rapportW - 2, 4.8, 'F');
       doc.setFontSize(7.2);
       doc.setFont('helvetica', 'normal');
-      doc.text(`Forte moy. : ${forteMoyenne.toFixed(2)}`, rapportX + 5, classStatY);
-      doc.text(`Faible moy. : ${faibleMoyenne.toFixed(2)}`, rapportX + 46, classStatY);
+      doc.text(`Forte moy. : ${formatAverage(forteMoyenne)}`, rapportX + 5, classStatY);
+      doc.text(`Faible moy. : ${formatAverage(faibleMoyenne)}`, rapportX + 46, classStatY);
       doc.setFont('helvetica', 'bold');
-      doc.text(`Moy. Classe : ${moyenneClasse.toFixed(2)}`, rapportX + 86, classStatY);
+      doc.text(`Moy. Classe : ${formatAverage(moyenneClasse)}`, rapportX + 86, classStatY);
 
       // BILAN CATÉGORIEL (Right: 57mm)
       const bilanX = rapportX + rapportW + 3;
@@ -2693,7 +2695,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         const sumMoyCoef = leafGrades.reduce((acc, g) => acc + (Number(g.moy) * (g.coef || 1)), 0);
         const sumCoef = leafGrades.reduce((acc, g) => acc + (g.coef || 1), 0);
         
-        return sumCoef > 0 ? (sumMoyCoef / sumCoef).toFixed(2) : '-';
+        return sumCoef > 0 ? formatAverage(sumMoyCoef / sumCoef) : '-';
       };
 
       const litMoy = calculateCategoryAverage(currentStudentGrades.subjectsGrades, 'Littéraire');
@@ -2745,17 +2747,17 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         doc.setFont('helvetica', 'normal');
         doc.text('Moy. T1 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 0.4);
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.t1HasData ? currentStudentGrades.t1.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 0.4);
+        doc.text(currentStudentGrades.t1HasData ? formatAverage(currentStudentGrades.t1) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 0.4);
 
         doc.setFont('helvetica', 'normal');
         doc.text('Moy. T2 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 1.3);
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.t2HasData ? currentStudentGrades.t2.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 1.3);
+        doc.text(currentStudentGrades.t2HasData ? formatAverage(currentStudentGrades.t2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 1.3);
 
         doc.setFont('helvetica', 'normal');
         doc.text('Moy. T3 :', bilanAnnuelX + 4, row2Y + 7 + bStep * 2.2);
         doc.setFont('helvetica', 'bold');
-        doc.text(currentStudentGrades.t3HasData ? currentStudentGrades.t3.toFixed(2) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 2.2);
+        doc.text(currentStudentGrades.t3HasData ? formatAverage(currentStudentGrades.t3) : '-', bilanAnnuelX + 22, row2Y + 7 + bStep * 2.2);
 
         // Vertical divider inside Bilan Annuel
         doc.setDrawColor(220, 220, 220);
@@ -2768,7 +2770,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         doc.text('MOY. ANNUELLE :', bilanAnnuelX + 42, row2Y + 9.5);
         doc.setFontSize(10);
         doc.setTextColor(themeRgb[0], themeRgb[1], themeRgb[2]);
-        doc.text(`${currentStudentGrades.annualMoy.toFixed(2)} / 20`, bilanAnnuelX + bilanAnnuelW - 4, row2Y + 9.5, { align: 'right' });
+        doc.text(`${formatAverage(currentStudentGrades.annualMoy)} / 20`, bilanAnnuelX + bilanAnnuelW - 4, row2Y + 9.5, { align: 'right' });
 
         const decision = currentStudentGrades.annualMoy >= 10 ? 'ADMIS(E)' : 'REDOUBLE';
         const badgeW = 48;
@@ -3403,9 +3405,9 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               sd.matiere.matiere_nom || sd.matiere.nom || '—',
               String(sd.matiere.coefficient || 1),
               String(sd.count),
-              sd.count > 0 ? sd.avg.toFixed(2) : '-',
-              sd.maxVal !== null ? sd.maxVal.toFixed(2) : '-',
-              sd.minVal !== null ? sd.minVal.toFixed(2) : '-',
+              sd.count > 0 ? formatAverage(sd.avg) : '-',
+              sd.maxVal !== null ? formatAverage(sd.maxVal) : '-',
+              sd.minVal !== null ? formatAverage(sd.minVal) : '-',
               String(sd.pass),
               String(sd.fail),
               sd.count > 0 ? `${sd.rate.toFixed(1)}%` : '-',
@@ -3431,7 +3433,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         .filter(sd => sd.entries.length > 0)
         .map(sd => {
           const topList = sd.entries.slice(0, 3)
-            .map((e, idx) => `${idx === 0 ? '1er' : `${idx + 1}e`}: ${String(e.student.nom || '').toUpperCase()} ${e.student.prenom || ''} (${e.moy.toFixed(2)}/${scale})`)
+            .map((e, idx) => `${idx === 0 ? '1er' : `${idx + 1}e`}: ${String(e.student.nom || '').toUpperCase()} ${e.student.prenom || ''} (${formatAverage(e.moy)}/${scale})`)
             .join('\n');
           return [sd.matiere.matiere_nom || sd.matiere.nom || '—', topList];
         });
@@ -3463,14 +3465,14 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
             .map(m => {
               const sm = (st.subjectsGrades || []).find((x: any) => Number(x.matiere_id) === Number(m.matiere_id));
               if (!sm || sm.moy === null || sm.moy === undefined || !Number.isFinite(Number(sm.moy))) return null;
-              return `${m.matiere_nom || m.nom}: ${Number(sm.moy).toFixed(2)}`;
+              return `${m.matiere_nom || m.nom}: ${formatAverage(sm.moy)}`;
             })
             .filter(Boolean)
             .join('  •  ');
           return [
             idx === 0 ? '1er' : `${idx + 1}e`,
             `${String(st.nom || '').toUpperCase()} ${st.prenom || ''}`.trim(),
-            Number(st.globalMoy || 0) > 0 ? `${Number(st.globalMoy).toFixed(2)}/${scale}` : '-',
+            Number(st.globalMoy || 0) > 0 ? `${formatAverage(st.globalMoy)}/${scale}` : '-',
             perSubj || 'Aucune note saisie',
           ];
         });
@@ -4865,14 +4867,24 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                 className="hidden"
               />
               {user?.role !== 'enseignant' && (
-                <button 
-                  onClick={() => setShowBulletinHeaderModal(true)}
-                  className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-emerald-100 transition-colors shadow-2xs"
-                  title="Personnaliser l'en-tête officiel des bulletins de notes (armoiries, ministères, contacts, signatures)"
-                >
-                  <Sliders size={18} className="text-emerald-600" />
-                  <span>En-tête des Bulletins</span>
-                </button>
+                <>
+                  <button 
+                    onClick={() => setShowBulletinHeaderModal(true)}
+                    className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-emerald-100 transition-colors shadow-2xs"
+                    title="Personnaliser l'en-tête officiel des bulletins de notes (armoiries, ministères, contacts, signatures)"
+                  >
+                    <Sliders size={18} className="text-emerald-600" />
+                    <span>En-tête des Bulletins</span>
+                  </button>
+                  <button
+                    onClick={() => setShowAppreciationModal(true)}
+                    className="bg-indigo-50 text-indigo-700 border border-indigo-200 px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-indigo-100 transition-colors shadow-2xs"
+                    title="Définir les tranches d'appréciations appliquées aux moyennes"
+                  >
+                    <Trophy size={18} className="text-indigo-600" />
+                    <span>Appréciations</span>
+                  </button>
+                </>
               )}
               <button 
                 onClick={() => {
@@ -7431,10 +7443,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           return (
                             <>
                               <td className="border border-slate-200 p-2 bg-indigo-50 font-bold text-indigo-800 text-center" title={`Somme des moyennes coefficiées (Total coef: ${studentGrades.totalCoef || 0})`}>
-                                {studentGrades.hasData ? studentGrades.totalMoyCoef.toFixed(2) : '-'}
+                                {studentGrades.hasData ? formatAverage(studentGrades.totalMoyCoef) : '-'}
                               </td>
                               <td className="border border-slate-200 p-2 bg-primary-50 font-bold text-primary-700 text-center">
-                                {studentGrades.globalMoy.toFixed(2)}
+                                {formatAverage(studentGrades.globalMoy)}
                               </td>
                               <td className="border border-slate-200 p-2 bg-emerald-50 font-bold text-emerald-800 text-center">
                                 {studentGrades.seuil}
@@ -7514,10 +7526,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           return (
                             <>
                               <td className="border border-slate-200 p-2 bg-indigo-50 font-bold text-indigo-800 text-center" title={`Somme des moyennes coefficiées (Total coef: ${studentGrades.totalCoef || 0})`}>
-                                {studentGrades.hasData ? studentGrades.totalMoyCoef.toFixed(2) : '-'}
+                                {studentGrades.hasData ? formatAverage(studentGrades.totalMoyCoef) : '-'}
                               </td>
                               <td className="border border-slate-200 p-2 bg-primary-50 font-bold text-primary-700 text-center">
-                                {studentGrades.globalMoy.toFixed(2)}
+                                {formatAverage(studentGrades.globalMoy)}
                               </td>
                               <td className="border border-slate-200 p-2 bg-amber-50 font-bold text-amber-900 text-center">
                                 {getStudentRank(e.id)}
@@ -7525,13 +7537,13 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                               {selectedTrimestre === 3 && (
                                 <>
                                   <td className="border border-slate-200 p-2 text-center bg-blue-50 font-bold text-blue-900">
-                                    {studentGrades.t1HasData ? studentGrades.t1.toFixed(2) : '-'}
+                                    {studentGrades.t1HasData ? formatAverage(studentGrades.t1) : '-'}
                                   </td>
                                   <td className="border border-slate-200 p-2 text-center bg-indigo-50 font-bold text-indigo-900">
-                                    {studentGrades.t2HasData ? studentGrades.t2.toFixed(2) : '-'}
+                                    {studentGrades.t2HasData ? formatAverage(studentGrades.t2) : '-'}
                                   </td>
                                   <td className="border border-slate-200 p-2 text-center bg-emerald-50 font-bold text-emerald-900">
-                                    {studentGrades.annualMoy.toFixed(2)}
+                                    {formatAverage(studentGrades.annualMoy)}
                                   </td>
                                   <td className="border border-slate-200 p-2 text-center bg-amber-50 font-bold text-amber-900">
                                     {getStudentAnnualRank(e.id)}
@@ -7725,7 +7737,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           <span className="text-sm font-bold text-slate-400 uppercase">Moyenne Classe</span>
                         </div>
                         <div className="text-3xl font-bold text-slate-900">
-                          {(validMoys.reduce((a, b) => a + b, 0) / (validMoys.length || 1)).toFixed(2)}
+                          {formatAverage(validMoys.reduce((a, b) => a + b, 0) / (validMoys.length || 1))}
                         </div>
                         <div className="text-xs text-slate-500 mt-1">Sur 20</div>
                       </div>
@@ -7737,9 +7749,9 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           <span className="text-sm font-bold text-slate-400 uppercase">Extrêmes</span>
                         </div>
                         <div className="flex items-baseline gap-2">
-                          <span className="text-2xl font-bold text-emerald-600">{validMoys.length > 0 ? Math.max(...validMoys).toFixed(2) : '-'}</span>
+                          <span className="text-2xl font-bold text-emerald-600">{validMoys.length > 0 ? formatAverage(Math.max(...validMoys)) : '-'}</span>
                           <span className="text-slate-300">/</span>
-                          <span className="text-2xl font-bold text-red-600">{validMoys.length > 0 ? Math.min(...validMoys).toFixed(2) : '-'}</span>
+                          <span className="text-2xl font-bold text-red-600">{validMoys.length > 0 ? formatAverage(Math.min(...validMoys)) : '-'}</span>
                         </div>
                         <div className="text-xs text-slate-500 mt-1">Plus forte / Plus faible</div>
                       </div>
@@ -8063,6 +8075,34 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         schoolInfo={schoolInfo}
         onSaved={(newHeader) => setBulletinHeaderData(newHeader)}
       />
+
+      {showAppreciationModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-3xl max-h-[90vh] rounded-3xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">Paramétrer les appréciations</h3>
+                <p className="text-xs text-slate-500">Appliqué automatiquement à toutes les moyennes et bulletins PDF de l’école.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAppreciationModal(false)}
+                className="p-2 rounded-xl hover:bg-slate-200 text-slate-600"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto">
+              <AppreciationRulesCard
+                compact
+                gradingScale={Number(educationSystem?.gradingScale || 20)}
+                initialRules={activeAppreciationRules}
+                onSaved={(saved) => setAppreciationRules(saved)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Confirmation de Verrouillage Raffiné */}
       {showLockConfirmModal && (

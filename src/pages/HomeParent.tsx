@@ -28,6 +28,7 @@ import {
   Trophy
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { formatAverage } from '../utils/gradeAppreciations';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import { apiFetch } from '../utils/api';
@@ -277,7 +278,7 @@ export default function HomeParent() {
                 <div className="flex items-baseline gap-2 mt-1 flex-wrap">
                   <span className="text-2xl font-extrabold text-slate-900">
                     {selectedChild.moyenneActuelle !== null && selectedChild.moyenneActuelle !== undefined
-                      ? `${Number(selectedChild.moyenneActuelle).toFixed(2)}/${selectedChild.gradingScale || 20}`
+                      ? `${formatAverage(selectedChild.moyenneActuelle)}/${selectedChild.gradingScale || 20}`
                       : '—'}
                   </span>
                   {selectedChild.moyenneActuelle !== null && Number(selectedChild.moyenneActuelle) >= Number(selectedChild.passingScore || 10) && (
@@ -285,7 +286,7 @@ export default function HomeParent() {
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  T1: {selectedChild.moyT1 ?? '—'} | T2: {selectedChild.moyT2 ?? '—'} | T3: {selectedChild.moyT3 ?? '—'}
+                  T1: {selectedChild.moyT1 !== null && selectedChild.moyT1 !== undefined ? formatAverage(selectedChild.moyT1) : '—'} | T2: {selectedChild.moyT2 !== null && selectedChild.moyT2 !== undefined ? formatAverage(selectedChild.moyT2) : '—'} | T3: {selectedChild.moyT3 !== null && selectedChild.moyT3 !== undefined ? formatAverage(selectedChild.moyT3) : '—'}
                 </p>
                 <div className="flex items-center gap-2 mt-1 flex-wrap">
                   {selectedChild.isPrimary ? (

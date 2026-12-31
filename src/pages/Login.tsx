@@ -130,8 +130,9 @@ export default function Login() {
       const logoutReason = window.sessionStorage?.getItem('megafixa_logout_reason');
       if (logoutReason) {
         window.sessionStorage.removeItem('megafixa_logout_reason');
-        setError(logoutReason);
-        toast(logoutReason, { icon: '⏱️', duration: 6000 });
+        const cleanMsg = 'Votre session a expiré';
+        setError(cleanMsg);
+        toast(cleanMsg, { icon: '⏱️', duration: 6000 });
       }
     } catch {}
 

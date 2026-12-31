@@ -154,10 +154,7 @@ const clearStoredSession = (reason?: 'manual' | 'inactivity' | 'revoked', messag
     try {
       window.sessionStorage?.setItem(
         LOGOUT_REASON_SESSION_KEY,
-        message ||
-          (reason === 'inactivity'
-            ? "Votre compte a été déconnecté automatiquement après 15 minutes d'inactivité."
-            : "Votre session a expiré. Veuillez vous reconnecter.")
+        'Votre session a expiré'
       );
     } catch {}
   }
@@ -177,7 +174,7 @@ const getStoredSessionExpiry = (): { expired: boolean; reason?: 'manual' | 'inac
     return {
       expired: true,
       reason: 'revoked',
-      message: "Votre session a expiré. Veuillez vous reconnecter.",
+      message: 'Votre session a expiré',
     };
   }
   const lastActRaw = safeGet(LAST_ACTIVITY_STORAGE_KEY);
@@ -186,7 +183,7 @@ const getStoredSessionExpiry = (): { expired: boolean; reason?: 'manual' | 'inac
     return {
       expired: true,
       reason: 'inactivity',
-      message: "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité.",
+      message: 'Votre session a expiré',
     };
   }
   return { expired: false };
@@ -462,10 +459,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         window.sessionStorage?.setItem(
           LOGOUT_REASON_SESSION_KEY,
-          customMessage ||
-            (reason === 'inactivity'
-              ? "Votre compte a été déconnecté automatiquement après 15 minutes d'inactivité."
-              : "Votre session a expiré. Veuillez vous reconnecter.")
+          'Votre session a expiré'
         );
       } catch {}
     }

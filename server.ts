@@ -5821,6 +5821,7 @@ ensureColumn('school_info', 'systeme_educatif_config', 'TEXT');
 ensureColumn('school_info', 'type_periode', "TEXT DEFAULT 'trimestre'");
 ensureColumn('school_info', 'bareme_notation', 'REAL DEFAULT 20');
 ensureColumn('school_info', 'seuil_reussite', 'REAL DEFAULT 10');
+ensureColumn('school_info', 'appreciation_rules', 'TEXT');
 ensureColumn('utilisateurs', 'must_change_password', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed_at', 'DATETIME');
@@ -9267,9 +9268,7 @@ const authenticateToken = async (req: any, res: any, next: any) => {
   if (!sessionCheck.valid) {
     const isInactive = sessionCheck.reason === 'inactivity';
     return res.status(401).json({
-      error: isInactive
-        ? "Votre session a été déconnectée automatiquement après 15 minutes d'inactivité."
-        : "Votre session a été fermée. Veuillez vous reconnecter.",
+      error: 'Votre session a expiré',
       code: isInactive ? 'SESSION_INACTIVE' : 'SESSION_REVOKED',
       reason: isInactive ? 'inactivity_timeout' : 'session_revoked',
     });
@@ -10969,7 +10968,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         if (ratio >= 0.7) return "Tableau d'Honneur — Bien";
         if (ratio >= 0.6) return "Tableau d'Honneur — Assez Bien";
         if (ratio >= passingScore / gradingScale) return 'Passable';
-        return 'Insuffisant';
+        if (ratio >= 5 / 20) return 'Insuffisant';
+        return 'Très insuffisant';
       };
 
       // Evaluate every student across scoped classes
@@ -11568,7 +11568,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     // Unauthenticated callers receive only non-sensitive public UI defaults
     const publicSchool = db.prepare(`
       SELECT id, nom, slogan, logo, couleur_primaire, police, taille_police, pays, devise, langue, code_ecole,
-             systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite
+             systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite, appreciation_rules
       FROM school_info
       ORDER BY id ASC LIMIT 1
     `).get() as any;
@@ -13626,6 +13626,130 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     } catch (error: any) {
       console.error("Error updating school info:", error);
       res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
+  const DEFAULT_APPRECIATION_RULES_20 = [
+    { min: 16, label: 'Très Bien' },
+    { min: 14, label: 'Bien' },
+    { min: 12, label: 'Assez Bien' },
+    { min: 10, label: 'Passable' },
+    { min: 5, label: 'Insuffisant' },
+    { min: 0, label: 'Très insuffisant' },
+  ];
+
+  const DEFAULT_APPRECIATION_RULES_100 = [
+    { min: 80, label: 'Très Bien' },
+    { min: 70, label: 'Bien' },
+    { min: 60, label: 'Assez Bien' },
+    { min: 50, label: 'Passable' },
+    { min: 25, label: 'Insuffisant' },
+    { min: 0, label: 'Très insuffisant' },
+  ];
+
+  const normalizeAppreciationRulesServer = (raw: any, gradingScale = 20): Array<{ min: number; label: string }> => {
+    const defaults = Number(gradingScale) > 20 ? DEFAULT_APPRECIATION_RULES_100 : DEFAULT_APPRECIATION_RULES_20;
+    let parsed: any = raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) return defaults.map(r => ({ ...r }));
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return defaults.map(r => ({ ...r }));
+      }
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return defaults.map(r => ({ ...r }));
+    }
+    const seen = new Set<number>();
+    const cleaned: Array<{ min: number; label: string }> = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const minNum = Number(item.min);
+      const labelStr = String(item.label ?? '').trim();
+      if (!Number.isFinite(minNum) || minNum < 0 || !labelStr) continue;
+      const rounded = Math.round(minNum * 100) / 100;
+      if (seen.has(rounded)) continue;
+      seen.add(rounded);
+      cleaned.push({ min: rounded, label: labelStr.slice(0, 60) });
+    }
+    if (cleaned.length === 0) return defaults.map(r => ({ ...r }));
+    cleaned.sort((a, b) => b.min - a.min);
+    return cleaned;
+  };
+
+  app.get('/api/school-info/appreciations', authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = Number(req.schoolId || req.user?.schoolId || 0);
+      if (!schoolId) return res.status(400).json({ error: "École introuvable" });
+      const school = db.prepare('SELECT bareme_notation, appreciation_rules FROM school_info WHERE id = ?').get(schoolId) as any;
+      const gradingScale = Number(school?.bareme_notation) > 0 ? Number(school.bareme_notation) : 20;
+      const rules = normalizeAppreciationRulesServer(school?.appreciation_rules, gradingScale);
+      res.json({
+        rules,
+        gradingScale,
+        isCustom: Boolean(school?.appreciation_rules && String(school.appreciation_rules).trim()),
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put('/api/school-info/appreciations', authenticateToken, async (req: any, res) => {
+    try {
+      const allowedRoles = ['admin', 'fonde', 'fondateur', 'super_admin', 'direction', 'directeur', 'censeur'];
+      const role = String(req.user?.role || '').toLowerCase();
+      if (!allowedRoles.includes(role)) {
+        return res.status(403).json({ error: "Action réservée à la direction / administration de l'établissement." });
+      }
+      const schoolId = Number(req.schoolId || req.user?.schoolId || 0);
+      if (!schoolId) return res.status(400).json({ error: "École introuvable" });
+
+      const school = db.prepare('SELECT bareme_notation FROM school_info WHERE id = ?').get(schoolId) as any;
+      const gradingScale = Number(school?.bareme_notation) > 0 ? Number(school.bareme_notation) : 20;
+
+      const rawRules = req.body?.rules;
+      if (rawRules === null) {
+        db.prepare('UPDATE school_info SET appreciation_rules = NULL WHERE id = ?').run(schoolId);
+        const rules = normalizeAppreciationRulesServer(null, gradingScale);
+        logActivity(req.userId, 'UPDATE', 'SCHOOL_APPRECIATIONS', schoolId, { resetToDefault: true }, schoolId);
+        await persistAccountChangeImmediately(req, 'school_appreciations_reset');
+        return res.json({ success: true, rules, gradingScale, isCustom: false });
+      }
+
+      if (!Array.isArray(rawRules) || rawRules.length === 0) {
+        return res.status(400).json({ error: "Veuillez définir au moins une règle d'appréciation." });
+      }
+
+      const validated: Array<{ min: number; label: string }> = [];
+      const seen = new Set<number>();
+      for (const item of rawRules) {
+        const minNum = Number(item?.min);
+        const labelStr = String(item?.label ?? '').trim();
+        if (!Number.isFinite(minNum) || minNum < 0) {
+          return res.status(400).json({ error: "Chaque seuil minimal doit être un nombre positif ou nul." });
+        }
+        if (!labelStr) {
+          return res.status(400).json({ error: "Chaque tranche doit avoir un libellé d'appréciation." });
+        }
+        const rounded = Math.round(minNum * 100) / 100;
+        if (seen.has(rounded)) {
+          return res.status(400).json({ error: `Le seuil ${rounded} est défini plusieurs fois.` });
+        }
+        seen.add(rounded);
+        validated.push({ min: rounded, label: labelStr.slice(0, 60) });
+      }
+
+      validated.sort((a, b) => b.min - a.min);
+      const serialized = JSON.stringify(validated);
+      db.prepare('UPDATE school_info SET appreciation_rules = ? WHERE id = ?').run(serialized, schoolId);
+      logActivity(req.userId, 'UPDATE', 'SCHOOL_APPRECIATIONS', schoolId, { rulesCount: validated.length }, schoolId);
+      await persistAccountChangeImmediately(req, 'school_appreciations_update');
+      return res.json({ success: true, rules: validated, gradingScale, isCustom: true, appreciation_rules: serialized });
+    } catch (error: any) {
+      console.error('Error updating school appreciations:', error);
+      res.status(500).json({ error: error.message });
     }
   });
 
@@ -19192,7 +19316,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
         si.cachet as school_cachet,
         si.cachet_config as school_cachet_config,
         si.seuil_reussite as school_seuil_reussite,
-        si.bareme_notation as school_bareme_notation
+        si.bareme_notation as school_bareme_notation,
+        si.appreciation_rules as school_appreciation_rules
       FROM eleves e
       LEFT JOIN eleve_annees ea ON ea.eleve_id = e.id ${yearId ? 'AND ea.annee_id = ?' : 'AND 1=0'}
       LEFT JOIN classes c ON c.id = COALESCE(ea.classe_id, e.classe_id)
@@ -19351,15 +19476,16 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     return ['maternelle', 'primaire', 'ci', 'cp', 'ce1', 'ce2', 'cm1', 'cm2', 'petite section', 'moyenne section', 'grande section'].some(k => txt.includes(k));
   };
 
-  const getAppreciationServer = (moy: number | null, gradingScale = 20): string => {
+  const getAppreciationServer = (moy: number | null, gradingScale = 20, rawRules?: any): string => {
     if (moy === null || moy === undefined || !Number.isFinite(Number(moy))) return '-';
-    const ratio = gradingScale > 0 ? (Number(moy) / gradingScale) * 20 : Number(moy);
-    if (ratio >= 16) return 'Très Bien';
-    if (ratio >= 14) return 'Bien';
-    if (ratio >= 12) return 'Assez Bien';
-    if (ratio >= 10) return 'Passable';
-    if (ratio >= 8) return 'Médiocre';
-    return 'Insuffisant';
+    const scale = gradingScale > 0 ? gradingScale : 20;
+    const rules = normalizeAppreciationRulesServer(rawRules, scale);
+    const maxRuleMin = rules.reduce((max, r) => Math.max(max, r.min), 0);
+    const value = maxRuleMin <= 20 && scale !== 20 ? (Number(moy) / scale) * 20 : Number(moy);
+    for (const rule of rules) {
+      if (value >= rule.min) return rule.label;
+    }
+    return rules[rules.length - 1]?.label || 'Très insuffisant';
   };
 
   // Read-only mirror of GET /api/classes/:id/details so parent portal reads the exact same
@@ -19436,6 +19562,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     const gradingScale = (Number.isFinite(Number(student?.school_bareme_notation)) && Number(student.school_bareme_notation) > 0)
       ? Number(student.school_bareme_notation)
       : 20;
+    const appreciationRulesRaw = student?.school_appreciation_rules || null;
 
     const classeId = Number(student?.classe_id || 0);
     const snapshot = classeId ? loadSchoolClassSnapshot(classeId, schoolId, yearId) : null;
@@ -19553,7 +19680,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           noteObtenue,
           notePerfectionnement,
           i1, i2, i3, i4, mi, d1, d2, moy, coef, moyCoef,
-          appreciation: getAppreciationServer(moy, gradingScale),
+          appreciation: getAppreciationServer(moy, gradingScale, appreciationRulesRaw),
           // Exact same validation rule per subject as Grades.tsx
           seuil: moy === null ? '-' : (moy >= passingScore ? 'Validé' : 'Non validé'),
           seuilAtteint: moy === null ? '-' : (moy >= passingScore ? 'Oui' : 'Non')
@@ -19566,7 +19693,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           const validC = children.filter(c => c.moy !== null);
           if (validC.length > 0) {
             const avg = validC.reduce((a, c) => a + (c.moy || 0), 0) / validC.length;
-            return { ...sg, moy: avg, moyCoef: avg * sg.coef, appreciation: getAppreciationServer(avg, gradingScale), hasChildren: true };
+            return { ...sg, moy: avg, moyCoef: avg * sg.coef, appreciation: getAppreciationServer(avg, gradingScale, appreciationRulesRaw), hasChildren: true };
           }
         }
         return sg;
@@ -19899,7 +20026,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const schoolId = Number(freshUser?.school_id || req.schoolId || 1);
       const yearId = getActiveYearId(schoolId);
       const schoolInfo = db.prepare(
-        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation FROM school_info WHERE id = ?"
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules FROM school_info WHERE id = ?"
       ).get(schoolId) as any;
       const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
       const isParent = String(freshUser?.role || req.user?.role || '').toLowerCase() === 'parent';
@@ -20042,7 +20169,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const paymentMethods = computeSchoolPaymentMethodsSafe(schoolId);
       const bulletinHeaderData = getSchoolBulletinHeader(schoolId, metrics.isPrimary);
       const schoolInfo = db.prepare(
-        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, slogan, couleur_primaire, nom_fondateur, cachet, cachet_config, seuil_reussite, bareme_notation FROM school_info WHERE id = ?"
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, slogan, couleur_primaire, nom_fondateur, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules FROM school_info WHERE id = ?"
       ).get(schoolId) as any;
 
       const enrichedSchoolInfo = schoolInfo ? {
@@ -20179,7 +20306,8 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           bulletinHeaderData,
           mentions: metrics.mentionsRows,
           exclusions: metrics.exclusionsRows,
-          selectedBulletinStamp: schoolInfo?.cachet || bulletinHeaderData?.signature_tampon || null
+          selectedBulletinStamp: schoolInfo?.cachet || bulletinHeaderData?.signature_tampon || null,
+          appreciationRules: normalizeAppreciationRulesServer(schoolInfo?.appreciation_rules, metrics.gradingScale)
         },
         dossier: {
           ...dossier,
@@ -29725,7 +29853,7 @@ function executeYearTransition(
     
     if (user.school_id) {
       try {
-        const school = db.prepare("SELECT nom, email, ai_email, langue, pays, devise, timezone, systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite, code_ecole, statut_abonnement, plan_abonnement, espace_primaire_actif, espace_secondaire_actif, espace_primaire_motif_verrouillage, espace_secondaire_motif_verrouillage, features_locked, features_locked_motif, google_workspace_email, google_workspace_connected_at FROM school_info WHERE id = ?").get(user.school_id) as any;
+        const school = db.prepare("SELECT nom, email, ai_email, langue, pays, devise, timezone, systeme_educatif_code, systeme_educatif_nom, systeme_educatif_config, type_periode, bareme_notation, seuil_reussite, appreciation_rules, code_ecole, statut_abonnement, plan_abonnement, espace_primaire_actif, espace_secondaire_actif, espace_primaire_motif_verrouillage, espace_secondaire_motif_verrouillage, features_locked, features_locked_motif, google_workspace_email, google_workspace_connected_at FROM school_info WHERE id = ?").get(user.school_id) as any;
         if (school) {
           const schoolEmail = String(school.email || "").trim();
           const aiEmail = String(school.ai_email || "").trim();

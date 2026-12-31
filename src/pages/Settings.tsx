@@ -83,6 +83,7 @@ import BackupSettingsTab from '../components/settings/BackupSettingsTab';
 import AISettingsTab from '../components/settings/AISettingsTab';
 import SubscriptionSettingsTab from '../components/settings/SubscriptionSettingsTab';
 import AutomationSettingsPanel from '../components/messaging/AutomationSettingsPanel';
+import AppreciationRulesCard from '../components/settings/AppreciationRulesCard';
 import { formatAcademicYearLibelle, getDefaultDatesForAcademicYear, getNextAcademicYearLibelle } from '../utils/academicYear';
 import { auth, googleProvider, signInWithPopup } from '../lib/firebase';
 import {
@@ -3073,6 +3074,12 @@ export default function Settings() {
           </div>
         </div>
       )}
+
+      <div className="pt-2">
+        <AppreciationRulesCard
+          readOnly={!['admin', 'fonde', 'fondateur', 'super_admin', 'direction', 'directeur', 'censeur'].includes(String(currentUser?.role || '').toLowerCase())}
+        />
+      </div>
 
         </div>
       )}

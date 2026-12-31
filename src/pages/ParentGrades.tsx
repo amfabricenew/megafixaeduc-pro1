@@ -33,6 +33,7 @@ import {
 } from '../utils/officialBulletinPdf';
 import { downloadReceiptPDF } from '../utils/receipt';
 import { generateHonorRollCertificatesPdf, HonorStudentEntry } from '../utils/honorRollPdf';
+import { formatAverage } from '../utils/gradeAppreciations';
 
 type TabKey = 'grades' | 'exams' | 'dossier' | 'payments';
 
@@ -233,7 +234,8 @@ export default function ParentGrades() {
     exclusions: bulletinPayload?.exclusions || [],
     selectedBulletinStamp: bulletinPayload?.selectedBulletinStamp || null,
     gradingScale,
-    passingScore
+    passingScore,
+    appreciationRules: bulletinPayload?.appreciationRules || schoolInfo?.appreciation_rules || null
   });
 
   const handleClosePreviewModal = () => {
@@ -714,10 +716,10 @@ export default function ParentGrades() {
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
               <p className="text-[11px] font-bold uppercase text-slate-500">Moyenne réelle</p>
               <p className="text-2xl font-extrabold text-slate-900 mt-1">
-                {activeTrimesterMetrics?.hasData ? `${activeTrimesterMetrics.globalMoy.toFixed(2)}/${gradingScale}` : '—'}
+                {activeTrimesterMetrics?.hasData ? `${formatAverage(activeTrimesterMetrics.globalMoy)}/${gradingScale}` : '—'}
               </p>
               <p className="text-[11px] text-emerald-700 font-semibold mt-0.5">
-                {activeTrimesterMetrics?.hasData ? getAppreciation(activeTrimesterMetrics.globalMoy, gradingScale) : 'Non disponible'}
+                {activeTrimesterMetrics?.hasData ? getAppreciation(activeTrimesterMetrics.globalMoy, gradingScale, bulletinPayload?.appreciationRules || schoolInfo?.appreciation_rules) : 'Non disponible'}
               </p>
             </div>
 
@@ -738,17 +740,17 @@ export default function ParentGrades() {
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
               <p className="text-[11px] font-bold uppercase text-slate-500">Moy. Classe</p>
               <p className="text-2xl font-extrabold text-slate-900 mt-1">
-                {activeTrimesterMetrics?.moyenneClasse ? `${Number(activeTrimesterMetrics.moyenneClasse).toFixed(2)}` : '—'}
+                {activeTrimesterMetrics?.moyenneClasse ? `${formatAverage(activeTrimesterMetrics.moyenneClasse)}` : '—'}
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Max : {activeTrimesterMetrics?.forteMoyenne ? Number(activeTrimesterMetrics.forteMoyenne).toFixed(2) : '—'} • Min : {activeTrimesterMetrics?.faibleMoyenne ? Number(activeTrimesterMetrics.faibleMoyenne).toFixed(2) : '—'}
+                Max : {activeTrimesterMetrics?.forteMoyenne ? formatAverage(activeTrimesterMetrics.forteMoyenne) : '—'} • Min : {activeTrimesterMetrics?.faibleMoyenne ? formatAverage(activeTrimesterMetrics.faibleMoyenne) : '—'}
               </p>
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4">
               <p className="text-[11px] font-bold uppercase text-slate-500">Moy. Annuelle</p>
               <p className="text-2xl font-extrabold text-slate-900 mt-1">
-                {metrics?.annualMoy > 0 ? `${Number(metrics.annualMoy).toFixed(2)}/${gradingScale}` : '—'}
+                {metrics?.annualMoy > 0 ? `${formatAverage(metrics.annualMoy)}/${gradingScale}` : '—'}
               </p>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {metrics?.annualRank > 0 ? `Rang annuel : ${metrics.annualRank === 1 ? '1er' : `${metrics.annualRank}ème`}` : 'Calculée sur les périodes'}
@@ -783,9 +785,9 @@ export default function ParentGrades() {
                     {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any) => !s.hasChildren).map((sg: any) => (
                       <tr key={sg.matiere_id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5 font-bold text-slate-900">{sg.matiere_nom}</td>
-                        <td className="px-3 py-2.5 text-center">{sg.noteObtenue !== null && sg.noteObtenue !== undefined ? Number(sg.noteObtenue).toFixed(2) : '—'}</td>
-                        <td className="px-3 py-2.5 text-center">{sg.notePerfectionnement !== null && sg.notePerfectionnement !== undefined ? Number(sg.notePerfectionnement).toFixed(2) : '—'}</td>
-                        <td className="px-3 py-2.5 text-center font-extrabold text-slate-900">{sg.moy !== null && sg.moy !== undefined ? Number(sg.moy).toFixed(2) : '—'}</td>
+                        <td className="px-3 py-2.5 text-center">{sg.noteObtenue !== null && sg.noteObtenue !== undefined ? formatAverage(sg.noteObtenue) : '—'}</td>
+                        <td className="px-3 py-2.5 text-center">{sg.notePerfectionnement !== null && sg.notePerfectionnement !== undefined ? formatAverage(sg.notePerfectionnement) : '—'}</td>
+                        <td className="px-3 py-2.5 text-center font-extrabold text-slate-900">{sg.moy !== null && sg.moy !== undefined ? formatAverage(sg.moy) : '—'}</td>
                         <td className="px-3 py-2.5 text-center font-bold">{sg.seuil || '—'}</td>
                         <td className="px-3 py-2.5 text-center">
                           <span className={`font-bold ${sg.seuilAtteint === 'Oui' ? 'text-emerald-700' : sg.seuilAtteint === 'Non' ? 'text-rose-700' : 'text-slate-500'}`}>
@@ -800,10 +802,10 @@ export default function ParentGrades() {
                     <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
                       <tr>
                         <td className="px-4 py-2.5" colSpan={3}>Total (somme des moyennes coefficiées) / Moyenne Générale</td>
-                        <td className="px-3 py-2.5 text-center text-indigo-800">{Number(activeTrimesterMetrics.totalMoyCoef || 0).toFixed(2)}</td>
+                        <td className="px-3 py-2.5 text-center text-indigo-800">{formatAverage(activeTrimesterMetrics.totalMoyCoef || 0)}</td>
                         <td className="px-3 py-2.5 text-center">{activeTrimesterMetrics.seuil || '—'}</td>
                         <td className="px-3 py-2.5 text-center">{activeTrimesterMetrics.seuilAtteint || '—'}</td>
-                        <td className="px-4 py-2.5 text-center text-emerald-800">Moy. {Number(activeTrimesterMetrics.globalMoy || 0).toFixed(2)}/{gradingScale}</td>
+                        <td className="px-4 py-2.5 text-center text-emerald-800">Moy. {formatAverage(activeTrimesterMetrics.globalMoy || 0)}/{gradingScale}</td>
                       </tr>
                     </tfoot>
                   )}
@@ -823,7 +825,8 @@ export default function ParentGrades() {
                       <th className="px-2 py-3 text-center font-bold">MOY.</th>
                       <th className="px-2 py-3 text-center font-bold">COEF.</th>
                       <th className="px-2 py-3 text-center font-bold">MOY. C.</th>
-                      <th className="px-2 py-3 text-center font-bold">MOY. CL.</th>
+                      <th className="px-2 py-3 text-center font-bold text-emerald-300" title="Plus forte moyenne de la classe">+ FORTE</th>
+                      <th className="px-2 py-3 text-center font-bold text-rose-300" title="Plus faible moyenne de la classe">+ FAIBLE</th>
                       <th className="px-2 py-3 text-center font-bold">RANG</th>
                       <th className="px-3 py-3 text-center font-bold">APPRÉCIATION</th>
                     </tr>
@@ -832,21 +835,26 @@ export default function ParentGrades() {
                     {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any) => !s.hasChildren).map((sg: any) => (
                       <tr key={sg.matiere_id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5 font-bold text-slate-900">{sg.matiere_nom}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.i1 !== null && sg.i1 !== undefined ? Number(sg.i1).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.i2 !== null && sg.i2 !== undefined ? Number(sg.i2).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.i3 !== null && sg.i3 !== undefined ? Number(sg.i3).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.i4 !== null && sg.i4 !== undefined ? Number(sg.i4).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center font-semibold">{sg.mi !== null && sg.mi !== undefined ? Number(sg.mi).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.d1 !== null && sg.d1 !== undefined ? Number(sg.d1).toFixed(2) : '—'}</td>
-                        <td className="px-2 py-2.5 text-center">{sg.d2 !== null && sg.d2 !== undefined ? Number(sg.d2).toFixed(2) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.i1 !== null && sg.i1 !== undefined ? formatAverage(sg.i1) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.i2 !== null && sg.i2 !== undefined ? formatAverage(sg.i2) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.i3 !== null && sg.i3 !== undefined ? formatAverage(sg.i3) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.i4 !== null && sg.i4 !== undefined ? formatAverage(sg.i4) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center font-semibold">{sg.mi !== null && sg.mi !== undefined ? formatAverage(sg.mi) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.d1 !== null && sg.d1 !== undefined ? formatAverage(sg.d1) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center">{sg.d2 !== null && sg.d2 !== undefined ? formatAverage(sg.d2) : '—'}</td>
                         <td className={`px-2 py-2.5 text-center font-extrabold ${sg.moy !== null && sg.moy >= passingScore ? 'text-emerald-700' : 'text-rose-700'}`}>
-                          {sg.moy !== null && sg.moy !== undefined ? Number(sg.moy).toFixed(2) : '—'}
+                          {sg.moy !== null && sg.moy !== undefined ? formatAverage(sg.moy) : '—'}
                         </td>
                         <td className="px-2 py-2.5 text-center">{sg.coef || 1}</td>
                         <td className="px-2 py-2.5 text-center font-bold text-indigo-800">
-                          {sg.moyCoef !== null && sg.moyCoef !== undefined ? Number(sg.moyCoef).toFixed(2) : '—'}
+                          {sg.moyCoef !== null && sg.moyCoef !== undefined ? formatAverage(sg.moyCoef) : '—'}
                         </td>
-                        <td className="px-2 py-2.5 text-center text-slate-600">{sg.moyenneClasse ? Number(sg.moyenneClasse).toFixed(2) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center font-semibold text-emerald-700">
+                          {sg.forteMoyenne !== undefined && sg.forteMoyenne !== null && (sg.forteMoyenne > 0 || sg.moy !== null) ? formatAverage(sg.forteMoyenne) : '—'}
+                        </td>
+                        <td className="px-2 py-2.5 text-center font-semibold text-rose-700">
+                          {sg.faibleMoyenne !== undefined && sg.faibleMoyenne !== null && (sg.forteMoyenne > 0 || sg.moy !== null) ? formatAverage(sg.faibleMoyenne) : '—'}
+                        </td>
                         <td className="px-2 py-2.5 text-center font-bold">{sg.rank ? (sg.rank === 1 ? '1er' : `${sg.rank}e`) : '—'}</td>
                         <td className="px-3 py-2.5 text-center">{sg.appreciation || '—'}</td>
                       </tr>
@@ -856,12 +864,13 @@ export default function ParentGrades() {
                     <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
                       <tr>
                         <td className="px-4 py-2.5" colSpan={8}>TOTAL (somme des moyennes coefficiées)</td>
-                        <td className="px-2 py-2.5 text-center text-emerald-800">{Number(activeTrimesterMetrics.globalMoy || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2.5 text-center text-emerald-800">{formatAverage(activeTrimesterMetrics.globalMoy || 0)}</td>
                         <td className="px-2 py-2.5 text-center">{activeTrimesterMetrics.totalCoef || 0}</td>
-                        <td className="px-2 py-2.5 text-center text-indigo-800">{Number(activeTrimesterMetrics.totalMoyCoef || 0).toFixed(2)}</td>
-                        <td className="px-2 py-2.5 text-center text-slate-600">{activeTrimesterMetrics.moyenneClasse ? Number(activeTrimesterMetrics.moyenneClasse).toFixed(2) : '—'}</td>
+                        <td className="px-2 py-2.5 text-center text-indigo-800">{formatAverage(activeTrimesterMetrics.totalMoyCoef || 0)}</td>
+                        <td className="px-2 py-2.5 text-center text-emerald-700">{formatAverage(activeTrimesterMetrics.forteMoyenne ?? 0)}</td>
+                        <td className="px-2 py-2.5 text-center text-rose-700">{formatAverage(activeTrimesterMetrics.faibleMoyenne ?? 0)}</td>
                         <td className="px-2 py-2.5 text-center">{activeTrimesterMetrics.rank ? (activeTrimesterMetrics.rank === 1 ? '1er' : `${activeTrimesterMetrics.rank}e`) : '—'}</td>
-                        <td className="px-3 py-2.5 text-center">{getAppreciation(activeTrimesterMetrics.globalMoy, gradingScale)}</td>
+                        <td className="px-3 py-2.5 text-center">{getAppreciation(activeTrimesterMetrics.globalMoy, gradingScale, bulletinPayload?.appreciationRules || schoolInfo?.appreciation_rules)}</td>
                       </tr>
                     </tfoot>
                   )}
@@ -889,8 +898,8 @@ export default function ParentGrades() {
                     <p className="text-xs text-slate-500">N° table : {ex.numero_table || '—'} • {ex.type_examen || ex.cycle}</p>
                   </div>
                   <div className="text-right">
-                    <span className="text-lg font-extrabold text-emerald-700">{ex.moyenne}/{gradingScale}</span>
-                    <p className="text-[11px] text-slate-500">{ex.total_points?.toFixed(2)} pts / {ex.total_coeffs} coef.</p>
+                    <span className="text-lg font-extrabold text-emerald-700">{formatAverage(ex.moyenne)}/{gradingScale}</span>
+                    <p className="text-[11px] text-slate-500">{formatAverage(ex.total_points)} pts / {ex.total_coeffs} coef.</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -940,7 +949,7 @@ export default function ParentGrades() {
                           : "Tableau d'Honneur"}
                       </h3>
                       <p className="text-xs text-slate-700 mt-1">
-                        Moyenne : <strong>{Number(q.moyenne).toFixed(2)}/{gradingScale}</strong> • Rang : <strong>{q.rank === 1 ? '1er' : `${q.rank}ème`}{q.effectif ? ` / ${q.effectif}` : ''}</strong>
+                        Moyenne : <strong>{formatAverage(q.moyenne)}/{gradingScale}</strong> • Rang : <strong>{q.rank === 1 ? '1er' : `${q.rank}ème`}{q.effectif ? ` / ${q.effectif}` : ''}</strong>
                         {isPrimary && q.seuilLabel ? ` • Seuil : ${q.seuilLabel}` : ''}
                       </p>
                     </div>
