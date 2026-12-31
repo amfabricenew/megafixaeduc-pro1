@@ -5822,6 +5822,7 @@ ensureColumn('school_info', 'type_periode', "TEXT DEFAULT 'trimestre'");
 ensureColumn('school_info', 'bareme_notation', 'REAL DEFAULT 20');
 ensureColumn('school_info', 'seuil_reussite', 'REAL DEFAULT 10');
 ensureColumn('school_info', 'appreciation_rules', 'TEXT');
+ensureColumn('school_info', 'honor_roll_parent_unlocked', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'must_change_password', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed', 'INTEGER DEFAULT 0');
 ensureColumn('utilisateurs', 'default_password_changed_at', 'DATETIME');
@@ -13753,6 +13754,40 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
     }
   });
 
+  app.get('/api/school-info/honor-roll-access', authenticateToken, (req: any, res) => {
+    try {
+      const schoolId = Number(req.schoolId || req.user?.schoolId || 0);
+      if (!schoolId) return res.status(400).json({ error: "École introuvable" });
+      const school = db.prepare('SELECT honor_roll_parent_unlocked FROM school_info WHERE id = ?').get(schoolId) as any;
+      res.json({
+        unlocked: Number(school?.honor_roll_parent_unlocked || 0) === 1,
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.put('/api/school-info/honor-roll-access', authenticateToken, async (req: any, res) => {
+    try {
+      const allowedRoles = ['admin', 'fonde', 'fondateur', 'super_admin', 'direction', 'directeur', 'censeur'];
+      const role = String(req.user?.role || '').toLowerCase();
+      if (!allowedRoles.includes(role)) {
+        return res.status(403).json({ error: "Action réservée à la direction / administration de l'établissement." });
+      }
+      const schoolId = Number(req.schoolId || req.user?.schoolId || 0);
+      if (!schoolId) return res.status(400).json({ error: "École introuvable" });
+
+      const unlocked = Boolean(req.body?.unlocked === true || req.body?.unlocked === 1);
+      db.prepare('UPDATE school_info SET honor_roll_parent_unlocked = ? WHERE id = ?').run(unlocked ? 1 : 0, schoolId);
+      logActivity(req.userId, 'UPDATE', 'HONOR_ROLL_PARENT_ACCESS', schoolId, { unlocked }, schoolId);
+      await persistAccountChangeImmediately(req, 'honor_roll_parent_access_update');
+      return res.json({ success: true, unlocked });
+    } catch (error: any) {
+      console.error('Error updating honor roll parent access:', error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
   // Electronic Stamp Studio (Cachets électroniques du Fondé / Admin de l'école)
   const STAMP_ALLOWED_ROLES = new Set(['admin', 'fonde', 'fondateur', 'super_admin', 'direction']);
   const STAMP_READ_ROLES = new Set([
@@ -20026,7 +20061,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const schoolId = Number(freshUser?.school_id || req.schoolId || 1);
       const yearId = getActiveYearId(schoolId);
       const schoolInfo = db.prepare(
-        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules FROM school_info WHERE id = ?"
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules, honor_roll_parent_unlocked FROM school_info WHERE id = ?"
       ).get(schoolId) as any;
       const activeYear = yearId ? db.prepare("SELECT id, libelle FROM annees_scolaires WHERE id = ?").get(yearId) as any : null;
       const isParent = String(freshUser?.role || req.user?.role || '').toLowerCase() === 'parent';
@@ -20131,6 +20166,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           echelle_notation: schoolInfo.bareme_notation,
           annee_active: activeYear?.libelle || ''
         } : { nom: 'MégafixaEduc Pro', annee_active: activeYear?.libelle || '' },
+        honorRollDownloadUnlocked: Number(schoolInfo?.honor_roll_parent_unlocked || 0) === 1,
         activeYear
       });
     } catch (error: any) {
@@ -20169,7 +20205,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       const paymentMethods = computeSchoolPaymentMethodsSafe(schoolId);
       const bulletinHeaderData = getSchoolBulletinHeader(schoolId, metrics.isPrimary);
       const schoolInfo = db.prepare(
-        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, slogan, couleur_primaire, nom_fondateur, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules FROM school_info WHERE id = ?"
+        "SELECT id, nom, logo, devise, telephone, email, adresse, pays, slogan, couleur_primaire, nom_fondateur, cachet, cachet_config, seuil_reussite, bareme_notation, appreciation_rules, honor_roll_parent_unlocked FROM school_info WHERE id = ?"
       ).get(schoolId) as any;
 
       const enrichedSchoolInfo = schoolInfo ? {
@@ -20309,6 +20345,7 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
           selectedBulletinStamp: schoolInfo?.cachet || bulletinHeaderData?.signature_tampon || null,
           appreciationRules: normalizeAppreciationRulesServer(schoolInfo?.appreciation_rules, metrics.gradingScale)
         },
+        honorRollDownloadUnlocked: Number(schoolInfo?.honor_roll_parent_unlocked || 0) === 1,
         dossier: {
           ...dossier,
           honorRollQualifications: metrics.honorRollQualifications

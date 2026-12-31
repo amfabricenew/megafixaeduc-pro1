@@ -23,10 +23,13 @@ import {
   Check,
   Flag,
   Upload,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiFetch } from '../utils/api';
 import { useEducationSystem } from '../hooks/useEducationSystem';
+import { useAuth } from '../contexts/AuthContext';
 import StampPicker from './StampPicker';
 import {
   HonorAwardType,
@@ -71,9 +74,57 @@ export default function HonorRollPanel({
   lockCycle = false,
   onMentionsApplied,
 }: HonorRollPanelProps) {
+  const { user } = useAuth();
   const { educationSystem } = useEducationSystem();
   const periodLabels = educationSystem?.periodLabels || ['1er Trimestre', '2e Trimestre', '3e Trimestre'];
   const periodCount = educationSystem?.periodCount || 3;
+  const canToggleParentHonorAccess = ['admin', 'fonde', 'fondateur', 'super_admin', 'direction', 'directeur', 'censeur'].includes(
+    String(user?.role || '').toLowerCase()
+  );
+  const [parentHonorUnlocked, setParentHonorUnlocked] = useState(false);
+  const [loadingParentHonorAccess, setLoadingParentHonorAccess] = useState(true);
+  const [togglingParentHonorAccess, setTogglingParentHonorAccess] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/school-info/honor-roll-access')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (active && json) setParentHonorUnlocked(Boolean(json.unlocked));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingParentHonorAccess(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleToggleParentHonorAccess = async () => {
+    if (!canToggleParentHonorAccess) return;
+    const nextState = !parentHonorUnlocked;
+    setTogglingParentHonorAccess(true);
+    try {
+      const res = await apiFetch('/api/school-info/honor-roll-access', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unlocked: nextState }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || 'Impossible de modifier l’accès parent.');
+      setParentHonorUnlocked(Boolean(json.unlocked));
+      toast.success(
+        json.unlocked
+          ? "Tableau d'honneur déverrouillé pour l'espace parent."
+          : "Tableau d'honneur verrouillé pour l'espace parent."
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors de la mise à jour.');
+    } finally {
+      setTogglingParentHonorAccess(false);
+    }
+  };
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
@@ -647,8 +698,38 @@ export default function HonorRollPanel({
           </p>
         </div>
 
-        {/* Top 3 / Top 5 toggle */}
+        {/* Top 3 / Top 5 toggle & Parent download lock */}
         <div className="flex flex-wrap items-center gap-3">
+          {canToggleParentHonorAccess && (
+            <button
+              type="button"
+              onClick={handleToggleParentHonorAccess}
+              disabled={loadingParentHonorAccess || togglingParentHonorAccess}
+              title={
+                parentHonorUnlocked
+                  ? "Cliquez pour verrouiller le téléchargement du tableau d'honneur dans l'espace parent"
+                  : "Cliquez pour autoriser les parents à télécharger le tableau d'honneur"
+              }
+              className={`min-h-[40px] px-3.5 py-2 rounded-2xl text-xs font-extrabold border flex items-center gap-2 transition-all disabled:opacity-60 ${
+                parentHonorUnlocked
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'bg-rose-500/20 border-rose-400/50 text-rose-100 hover:bg-rose-500/30'
+              }`}
+            >
+              {togglingParentHonorAccess ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : parentHonorUnlocked ? (
+                <Unlock size={14} />
+              ) : (
+                <Lock size={14} />
+              )}
+              <span>
+                {parentHonorUnlocked
+                  ? 'Espace parent : Déverrouillé'
+                  : 'Espace parent : Verrouillé'}
+              </span>
+            </button>
+          )}
           <div className="bg-white/10 border border-white/20 rounded-2xl p-1 flex items-center gap-1" role="group" aria-label="Nombre d'honorés">
             <button
               type="button"

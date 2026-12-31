@@ -21,6 +21,7 @@ import {
   Smartphone,
   Trophy,
   AlertCircle,
+  Lock,
   X
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -336,6 +337,11 @@ export default function ParentGrades() {
 
   const handleHonorRollAction = (q: any, mode: 'download' | 'print') => {
     if (!student) return;
+    const isUnlocked = Boolean(data?.honorRollDownloadUnlocked === true || Number(schoolInfo?.honor_roll_parent_unlocked || 0) === 1);
+    if (!isUnlocked) {
+      toast.error("Le téléchargement du tableau d'honneur est actuellement verrouillé par l'administration.");
+      return;
+    }
     const entry: HonorStudentEntry = {
       id: student.id,
       matricule: student.matricule || '',
@@ -575,6 +581,7 @@ export default function ParentGrades() {
 
   const devise = student.devise || schoolInfo?.devise || 'FCFA';
   const honorList: any[] = dossier?.honorRollQualifications || metrics?.honorRollQualifications || [];
+  const honorRollDownloadUnlocked = Boolean(data?.honorRollDownloadUnlocked === true || Number(schoolInfo?.honor_roll_parent_unlocked || 0) === 1);
   const docRequests: any[] = dossier?.documentRequests || [];
   const piecesAFournir: string[] = dossier?.piecesAFournir || [];
   const demandeInscription = dossier?.demandeInscription || null;
@@ -953,22 +960,29 @@ export default function ParentGrades() {
                         {isPrimary && q.seuilLabel ? ` • Seuil : ${q.seuilLabel}` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleHonorRollAction(q, 'download')}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-                      >
-                        <Download className="w-3.5 h-3.5" /> PDF
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleHonorRollAction(q, 'print')}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-bold"
-                      >
-                        <Printer className="w-3.5 h-3.5" /> Imprimer
-                      </button>
-                    </div>
+                    {honorRollDownloadUnlocked ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleHonorRollAction(q, 'download')}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                        >
+                          <Download className="w-3.5 h-3.5" /> PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleHonorRollAction(q, 'print')}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-bold"
+                        >
+                          <Printer className="w-3.5 h-3.5" /> Imprimer
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold">
+                        <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>Téléchargement verrouillé par l’administration</span>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
