@@ -1207,7 +1207,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       });
 
       const finalGrades = subjectsGrades.map(sg => {
-        const children = subjectsGrades.filter(other => other.parent_id === sg.matiere_id);
+        const children = subjectsGrades.filter(other => Number(other.parent_id) === Number(sg.matiere_id));
         if (children.length > 0) {
           const validChildren = children.filter(c => c.moy !== null);
           if (validChildren.length > 0) {
@@ -1221,6 +1221,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               hasChildren: true
             };
           }
+          return { ...sg, hasChildren: true };
         }
         return sg;
       });
@@ -1235,7 +1236,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       // Filter out parents that have children (in Secondary cycle, the mother subject has NO global coefficient;
       // each sub-subject carries its own individual coefficient, and standalone subjects carry theirs).
       const validGrades = finalGrades.filter(sg => {
-        const hasChildren = finalGrades.some(other => other.parent_id === sg.matiere_id);
+        const hasChildren = finalGrades.some(other => Number(other.parent_id) === Number(sg.matiere_id));
         if (hasChildren) return false;
         return sg.moy !== null && sg.moy !== undefined;
       });
@@ -1245,7 +1246,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
       const globalMoy = totalCoef > 0 ? totalMoyCoef / totalCoef : 0;
 
       const evaluatedSubjectsForSeuil = finalGrades.filter(sg => {
-        const hasChildren = finalGrades.some(other => other.parent_id === sg.matiere_id);
+        const hasChildren = finalGrades.some(other => Number(other.parent_id) === Number(sg.matiere_id));
         if (hasChildren) return false;
         return sg.moy !== null;
       });
@@ -2079,7 +2080,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
     }
 
     parents.forEach(p => {
-      let subSubjects = children.filter(c => c.parent_id === p.matiere_id);
+      let subSubjects = children.filter(c => Number(c.parent_id) === Number(p.matiere_id));
       if (customMatieresOrdre && customMatieresOrdre.length > 0) {
         subSubjects = [...subSubjects].sort((a, b) => {
           const idxA = customMatieresOrdre!.indexOf(a.matiere_id) !== -1 
@@ -2119,7 +2120,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
     // Add orphaned children just in case
     children.forEach(c => {
-      if (!parents.find(p => p.matiere_id === c.parent_id)) {
+      if (!parents.find(p => Number(p.matiere_id) === Number(c.parent_id))) {
         groupedSubjects.push(c);
       }
     });
@@ -2680,11 +2681,11 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
         const leafGrades = grades.filter(g => {
           if (g.moy === null || g.moy === undefined) return false;
-          const hasChildren = grades.some(other => other.parent_id === g.matiere_id);
+          const hasChildren = grades.some(other => Number(other.parent_id) === Number(g.matiere_id));
           if (hasChildren) return false;
           
           if (isMatch(g)) return true;
-          const parent = grades.find(p => p.matiere_id === g.parent_id);
+          const parent = grades.find(p => Number(p.matiere_id) === Number(g.parent_id));
           if (parent && isMatch(parent)) return true;
           
           return false;
@@ -6401,11 +6402,11 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                       <table className="w-full border-separate border-spacing-0 text-sm">
                       <thead className="sticky top-0 bg-slate-100 z-20">
                         <tr className="bg-slate-100">
-                          <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
-                          <th className="border border-slate-200 p-3 text-center w-24">Plafond</th>
-                          <th className="border border-slate-200 p-3 text-center w-24">Moins (-)</th>
-                          <th className="border border-slate-200 p-3 text-center w-24">Plus (+)</th>
-                          <th className="border border-slate-200 p-3 text-center min-w-[120px] bg-blue-50 text-blue-800">Note Finale</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[125px] max-w-[145px] sm:min-w-[200px] sm:max-w-none text-xs sm:text-sm">Élève</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center w-20 sm:w-24 text-xs sm:text-sm">Plafond</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center w-20 sm:w-24 text-xs sm:text-sm">Moins (-)</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center w-20 sm:w-24 text-xs sm:text-sm">Plus (+)</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center min-w-[96px] sm:min-w-[120px] bg-blue-50 text-blue-800 text-xs sm:text-sm">Note Finale</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -6425,7 +6426,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                           
                           return (
                           <tr key={student.id} className="hover:bg-slate-50 transition-colors">
-                            <td className="border border-slate-200 p-3 font-medium sticky left-0 bg-white z-10">
+                            <td className="border border-slate-200 p-2 sm:p-3 font-medium sticky left-0 bg-white z-10 max-w-[145px] sm:max-w-none truncate text-xs sm:text-sm">
                               {student.nom}
                             </td>
                             <td className="border border-slate-200 p-3 text-center font-bold text-slate-500 bg-slate-50">
@@ -6496,10 +6497,10 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     <table className="w-full border-separate border-spacing-0 text-sm">
                       <thead className="sticky top-0 bg-slate-100 z-20">
                         <tr className="bg-slate-100">
-                          <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
-                          <th className="border border-slate-200 p-3 text-center min-w-[150px]">Note obtenue (00 à 20)</th>
-                          <th className="border border-slate-200 p-3 text-center min-w-[170px]">Note perfectionnement (00 à 02)</th>
-                          <th className="border border-slate-200 p-3 text-center min-w-[130px] bg-primary-50 font-bold text-primary-700">Note Finale (/20)</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[125px] max-w-[145px] sm:min-w-[200px] sm:max-w-none text-xs sm:text-sm">Élève</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center min-w-[110px] sm:min-w-[150px] text-xs sm:text-sm">Note obtenue (00 à 20)</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center min-w-[120px] sm:min-w-[170px] text-xs sm:text-sm">Note perfectionnement (00 à 02)</th>
+                          <th className="border border-slate-200 p-2 sm:p-3 text-center min-w-[96px] sm:min-w-[130px] bg-primary-50 font-bold text-primary-700 text-xs sm:text-sm">Note Finale (/20)</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -6511,7 +6512,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
                           return (
                             <tr key={student.id} className="hover:bg-slate-50 transition-colors">
-                              <td className="border border-slate-200 p-3 font-medium sticky left-0 bg-white z-10">
+                              <td className="border border-slate-200 p-2 sm:p-3 font-medium sticky left-0 bg-white z-10 max-w-[145px] sm:max-w-none truncate text-xs sm:text-sm">
                                 {student.nom}
                               </td>
                               <td className="border border-slate-200 p-1">
@@ -6549,16 +6550,16 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                   <table className="w-full border-separate border-spacing-0 text-sm">
                     <thead className="sticky top-0 bg-slate-100 z-20">
                       <tr className="bg-slate-100">
-                        <th className="border border-slate-200 p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[200px]">Élève</th>
+                        <th className="border border-slate-200 p-2 sm:p-3 text-left sticky left-0 top-0 bg-slate-100 z-30 min-w-[125px] max-w-[145px] sm:min-w-[200px] sm:max-w-none text-xs sm:text-sm">Élève</th>
                         {['I1', 'I2', 'I3', 'I4', 'Dev1', 'Dev2', 'Composition', 'Examen'].map(type => (
-                          <th key={type} className="border border-slate-200 p-3 text-center w-24">{type}</th>
+                          <th key={type} className="border border-slate-200 p-2 sm:p-3 text-center min-w-[68px] sm:w-24 text-xs sm:text-sm">{type}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {rapidEntryData.map((student, sIdx) => (
                         <tr key={student.id} className="hover:bg-slate-50 transition-colors">
-                          <td className="border border-slate-200 p-3 font-medium sticky left-0 bg-white z-10">
+                          <td className="border border-slate-200 p-2 sm:p-3 font-medium sticky left-0 bg-white z-10 max-w-[145px] sm:max-w-none truncate text-xs sm:text-sm">
                             {student.nom}
                           </td>
                           {['I1', 'I2', 'I3', 'I4', 'Dev1', 'Dev2', 'Composition', 'Examen'].map(type => (
@@ -6629,7 +6630,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         const categoryOrder = ['littéraire', 'littéraires', 'scientifique', 'scientifiques', 'autre', 'autres'];
         
         const subjectsWithMetadata = parents.map(p => {
-          const subMatieres = children.filter((c: any) => c.parent_id === p.matiere_id);
+          const subMatieres = children.filter((c: any) => Number(c.parent_id) === Number(p.matiere_id));
           return {
             parent: p,
             children: subMatieres
@@ -6659,26 +6660,31 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
         });
 
         // Add orphaned children (shouldn't happen with good data but for safety)
-        const orphanedChildren = children.filter(c => !parents.find(p => p.matiere_id === c.parent_id));
+        const orphanedChildren = children.filter(c => !parents.find(p => Number(p.matiere_id) === Number(c.parent_id)));
         orphanedChildren.forEach(c => sortedMatieres.push(c));
 
         return (
-          <div className="fixed inset-0 z-[70] flex items-start justify-center p-4 bg-black/60 backdrop-blur-md overflow-y-auto">
-          <div className="bg-white w-full h-full max-w-[95vw] max-h-[95vh] rounded-3xl shadow-2xl my-4 overflow-hidden flex flex-col">
-            <div className="p-6 border-b flex items-center justify-between bg-slate-50 sticky top-0 z-10">
-              <div>
-                <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
-                  <span>{viewMode === 'grid' ? 'Grille des Notes' : 'Statistiques'} - Trimestre {selectedTrimestre}</span>
-                  {selectedTrimestre && (isNotesLocked || lockedTrimesters[selectedTrimestre]) && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
-                      <Lock size={12} />
-                      Verrouillé
-                    </span>
-                  )}
-                </h2>
-                <p className="text-slate-500">{classes.find((c: any) => c.id === parseInt(selectedClasse))?.nom}</p>
+          <div className="fixed inset-0 z-[70] flex items-start justify-center p-1 sm:p-4 bg-black/60 backdrop-blur-md overflow-y-auto">
+          <div className="bg-white w-full h-full max-w-full sm:max-w-[95vw] max-h-[98dvh] sm:max-h-[95vh] rounded-2xl sm:rounded-3xl shadow-2xl my-1 sm:my-4 overflow-hidden flex flex-col">
+            <div className="p-3 sm:p-6 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 bg-slate-50 sticky top-0 z-10">
+              <div className="flex items-start justify-between gap-2 w-full sm:w-auto">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-2xl font-bold text-slate-900 flex flex-wrap items-center gap-1.5 sm:gap-2.5">
+                    <span>{viewMode === 'grid' ? 'Grille des Notes' : 'Statistiques'} - Trimestre {selectedTrimestre}</span>
+                    {selectedTrimestre && (isNotesLocked || lockedTrimesters[selectedTrimestre]) && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] sm:text-xs font-bold">
+                        <Lock size={12} />
+                        Verrouillé
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 truncate">{classes.find((c: any) => c.id === parseInt(selectedClasse))?.nom}</p>
+                </div>
+                <button onClick={() => setShowGridModal(false)} className="sm:hidden p-1.5 hover:bg-slate-200 rounded-full transition-colors shrink-0">
+                  <X size={20} />
+                </button>
               </div>
-              <div className="flex items-center gap-3 flex-wrap justify-end">
+              <div className="flex items-center gap-2 sm:gap-3 flex-wrap sm:justify-end">
                 {canManageLock && selectedTrimestre && (
                   <button
                     type="button"
@@ -6756,12 +6762,12 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     </button>
                   )
                 )}
-                <button onClick={() => setShowGridModal(false)} className="p-2 hover:bg-slate-200 rounded-full transition-colors">
+                <button onClick={() => setShowGridModal(false)} className="hidden sm:inline-flex p-2 hover:bg-slate-200 rounded-full transition-colors">
                   <X size={24} />
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto p-6">
+            <div className="flex-1 overflow-auto p-2.5 sm:p-6">
               {viewMode === 'grid' && !isPrimary(classeDetails) && user?.role !== 'enseignant' && (
                 <div className="mb-4 p-3 bg-blue-50/80 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2 font-bold text-slate-800">
@@ -6862,7 +6868,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
 
               {/* Publication Status & Action Bar */}
               {viewMode === 'grid' && (
-                <div className="mb-4 p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
+                <div className="mb-3 sm:mb-4 p-3 sm:p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 sm:gap-4">
                   <div className="flex items-center gap-3">
                     <div className={`p-2.5 rounded-xl ${isCurrentPeriodPublished ? 'bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200' : 'bg-amber-50 text-amber-600 ring-1 ring-amber-200'}`}>
                       {isCurrentPeriodPublished ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />}
@@ -6959,7 +6965,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               )}
 
               {viewMode === 'grid' && user?.role !== 'enseignant' && (
-                <div className="mb-6 flex items-center justify-between gap-4 flex-wrap bg-slate-50 p-4 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="mb-3 sm:mb-6 flex items-center justify-between gap-3 sm:gap-4 flex-wrap bg-slate-50 p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-sm">
                   <div className="flex items-center gap-3">
                     <div className="bg-white p-2 rounded-xl border border-slate-200 flex items-center gap-2">
                       <div className={`w-3 h-3 rounded-full ${selectedStudentIds.size > 0 ? 'bg-amber-500 animate-pulse' : 'bg-slate-300'}`}></div>
@@ -6979,11 +6985,11 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3 flex-wrap w-full sm:w-auto">
                     <button
                       onClick={() => handleDownloadBulletins('merged')}
                       disabled={isDownloadingAll || (classeDetails?.eleves || []).length === 0}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 text-white rounded-xl font-bold shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all disabled:opacity-50"
+                      className="flex items-center justify-center gap-2 px-3 sm:px-5 py-2 sm:py-2.5 bg-indigo-600 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-indigo-100 hover:bg-indigo-700 transition-all disabled:opacity-50 flex-1 sm:flex-initial"
                     >
                       {isDownloadingAll ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />}
                       <span>{selectedStudentIds.size > 0 ? 'Fusionner PDF (Sélection)' : 'Fichier unique PDF (Tous)'}</span>
@@ -6992,7 +6998,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     <button
                       onClick={() => handleDownloadBulletins('individual')}
                       disabled={isDownloadingAll || (classeDetails?.eleves || []).length === 0}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl font-bold shadow-lg shadow-emerald-100 hover:bg-emerald-700 transition-all disabled:opacity-50"
+                      className="flex items-center justify-center gap-2 px-3 sm:px-5 py-2 sm:py-2.5 bg-emerald-600 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-emerald-100 hover:bg-emerald-700 transition-all disabled:opacity-50 flex-1 sm:flex-initial"
                     >
                       {isDownloadingAll ? <Loader2 size={16} className="animate-spin" /> : <Archive size={16} />}
                       <span>{selectedStudentIds.size > 0 ? 'Détails ZIP (Sélection)' : 'Archive ZIP (Tous)'}</span>
@@ -7002,17 +7008,22 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
               )}
 
               {viewMode === 'grid' ? (
-                <div className="max-h-[calc(100vh-220px)] overflow-auto rounded-xl border border-slate-200 bg-white shadow-xs relative">
-                <table className="w-full border-separate border-spacing-0 text-xs">
+                <>
+                <div className="sm:hidden flex items-center justify-between gap-2 text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 mb-2">
+                  <span>Faites glisser horizontalement pour voir toutes les matières</span>
+                  <span className="font-bold text-primary-600 shrink-0">← →</span>
+                </div>
+                <div className="max-h-[calc(100dvh-200px)] sm:max-h-[calc(100vh-220px)] overflow-auto overscroll-x-contain rounded-xl border border-slate-200 bg-white shadow-xs relative">
+                <table className="w-full border-separate border-spacing-0 text-[11px] sm:text-xs">
                   <thead className="sticky top-0 z-30 bg-slate-100 shadow-xs">
                     <tr>
-                      <th rowSpan={2} className="border border-slate-200 border-r-[3px] border-r-slate-400 bg-slate-100 p-2 sticky left-0 top-0 z-40 min-w-[240px]">
-                        <div className="flex items-center gap-3">
+                      <th rowSpan={2} className="border border-slate-200 border-r-[3px] border-r-slate-400 bg-slate-100 p-1.5 sm:p-2 sticky left-0 top-0 z-40 min-w-[125px] max-w-[145px] sm:min-w-[200px] sm:max-w-[240px] md:min-w-[240px]">
+                        <div className="flex items-center gap-1.5 sm:gap-3">
                           <input 
                             type="checkbox"
                             checked={selectedStudentIds.size === (Array.isArray(classeDetails?.eleves) ? classeDetails.eleves.length : 0) && (classeDetails?.eleves || []).length > 0}
                             onChange={handleToggleSelectAll}
-                            className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                            className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
                           />
                           <span>Élèves</span>
                         </div>
@@ -7026,12 +7037,12 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         const parents = headerMatieresSource.filter((m: any) => !m.parent_id);
                         const children = headerMatieresSource.filter((m: any) => !!m.parent_id);
                         
-                        // We need to maintain the same order as sortedMatieres (which is used in the body)
-                        // sortedMatieres was built from subjectsWithMetadata which was sorted.
+                        // Maintain the exact same order as sortedMatieres (which is used in row 2 and tbody)
                         const categoryOrder = ['littéraire', 'littéraires', 'scientifique', 'scientifiques', 'autre', 'autres'];
                         const subjectsWithMetadata = parents.map(p => ({
                           parent: p,
-                          children: children.filter((c: any) => c.parent_id === p.matiere_id)
+                          children: [...children.filter((c: any) => Number(c.parent_id) === Number(p.matiere_id))]
+                            .sort((a: any, b: any) => (a.matiere_nom || a.nom || '').localeCompare(b.matiere_nom || b.nom || ''))
                         }));
                         subjectsWithMetadata.sort((a, b) => {
                           const catA = (a.parent.categorie || '').toLowerCase();
@@ -7048,22 +7059,40 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         subjectsWithMetadata.forEach(item => {
                           const m = item.parent;
                           const subMatieres = item.children;
-                          const isDisciplinaire = m.est_disciplinaire;
-                          const span = isPrim ? 3 : (isDisciplinaire ? 1 : 9);
 
                           if (subMatieres.length > 0) {
-                            headers.push(
-                              <th key={m.matiere_id} colSpan={span * subMatieres.length} className="border border-slate-200 bg-primary-50 p-2 text-center">
-                                <div className="flex flex-col items-center justify-center h-full">
-                                  <span className="font-bold">{m.matiere_nom}</span>
-                                </div>
-                              </th>
-                            );
+                            subMatieres.forEach((sub: any) => {
+                              const subSpan = isPrim ? 3 : (sub.est_disciplinaire ? 1 : 9);
+                              headers.push(
+                                <th key={sub.matiere_id} colSpan={subSpan} className="border border-slate-200 border-r-[2px] border-r-slate-300 bg-primary-50 p-1.5 sm:p-2 text-center">
+                                  <div className="flex flex-col items-center justify-center leading-tight">
+                                    <span className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-primary-600/80 whitespace-nowrap">{m.matiere_nom}</span>
+                                    <div className="flex items-center justify-center gap-1 mt-0.5">
+                                      <span className="font-bold whitespace-nowrap">{sub.matiere_nom}</span>
+                                      {canWrite && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openRapidEntry((sub.matiere_id || sub.id).toString(), selectedTrimestre);
+                                          }}
+                                          className="opacity-60 hover:opacity-100 p-0.5 hover:bg-primary-100 rounded text-primary-700 transition-all"
+                                          title={`Saisie rapide pour ${m.matiere_nom} - ${sub.matiere_nom}`}
+                                        >
+                                          <Edit size={11} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </th>
+                              );
+                            });
                           } else {
+                            const span = isPrim ? 3 : (m.est_disciplinaire ? 1 : 9);
                             headers.push(
-                              <th key={m.matiere_id} colSpan={span} className="border border-slate-200 bg-primary-50 p-2 text-center font-bold">
-                                <div className="flex items-center justify-center gap-1.5 group">
-                                  <span>{m.matiere_nom}</span>
+                              <th key={m.matiere_id} colSpan={span} className="border border-slate-200 bg-primary-50 p-1.5 sm:p-2 text-center font-bold">
+                                <div className="flex items-center justify-center gap-1 sm:gap-1.5 group">
+                                  <span className="whitespace-nowrap">{m.matiere_nom}</span>
                                   {canWrite && (
                                     <button
                                       type="button"
@@ -7084,13 +7113,13 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                         });
 
                         // Add orphaned children
-                        const orphanedChildren = children.filter(c => !parents.find(p => p.matiere_id === c.parent_id));
+                        const orphanedChildren = children.filter(c => !parents.find(p => Number(p.matiere_id) === Number(c.parent_id)));
                         orphanedChildren.forEach(m => {
                           const span = isPrim ? 3 : (m.est_disciplinaire ? 1 : 9);
                           headers.push(
-                            <th key={m.matiere_id} colSpan={span} className="border border-slate-200 bg-slate-50 p-2 text-center text-[10px]">
+                            <th key={m.matiere_id} colSpan={span} className="border border-slate-200 bg-slate-50 p-1.5 sm:p-2 text-center text-[10px]">
                               <div className="flex items-center justify-center gap-1 group">
-                                <span>{m.matiere_nom}</span>
+                                <span className="whitespace-nowrap">{m.matiere_nom}</span>
                                 {canWrite && (
                                   <button
                                     type="button"
@@ -7263,7 +7292,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                     </tr>
                     <tr>
                       {sortedMatieres.map((m: any) => {
-                        const hasChildren = (classeDetails?.matieres || []).some((other: any) => other.parent_id === m.matiere_id);
+                        const hasChildren = (classeDetails?.matieres || []).some((other: any) => Number(other.parent_id) === Number(m.matiere_id));
                         if (hasChildren) return null; // Headers are handled by children
 
                         if (isPrimary(classeDetails)) {
@@ -7303,16 +7332,16 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                   <tbody>
                     {(Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : []).slice().sort((a: any, b: any) => (a?.nom || '').localeCompare(b?.nom || '')).map((e: any) => (
                       <tr key={e.id} className={`group hover:bg-slate-50 transition-colors ${selectedStudentIds.has(e.id) ? 'bg-indigo-50/60' : 'bg-white'}`}>
-                        <td className={`border border-slate-200 p-2 font-medium sticky left-0 z-10 border-r-[3px] border-r-slate-400 ${selectedStudentIds.has(e.id) ? 'bg-indigo-50' : 'bg-white group-hover:bg-slate-50'}`}>
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
+                        <td className={`border border-slate-200 p-1.5 sm:p-2 font-medium sticky left-0 z-10 max-w-[145px] sm:max-w-[240px] border-r-[3px] border-r-slate-400 ${selectedStudentIds.has(e.id) ? 'bg-indigo-50' : 'bg-white group-hover:bg-slate-50'}`}>
+                          <div className="flex items-center justify-between gap-1 sm:gap-2">
+                            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
                               <input 
                                 type="checkbox"
                                 checked={selectedStudentIds.has(e.id)}
                                 onChange={() => handleToggleSelectStudent(e.id)}
-                                className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+                                className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
                               />
-                              <span className={`truncate ${selectedStudentIds.has(e.id) ? 'text-indigo-900 font-bold' : ''}`}>
+                              <span className={`truncate text-[11px] sm:text-xs ${selectedStudentIds.has(e.id) ? 'text-indigo-900 font-bold' : ''}`}>
                                 {e.nom} {e.prenom}
                               </span>
                             </div>
@@ -7323,17 +7352,17 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                                   ev.stopPropagation();
                                   handleGenerateBulletinClick(e, false, selectedGridEval);
                                 }}
-                                className="p-1.5 bg-primary-50 text-primary-600 rounded-lg hover:bg-primary-100 hover:text-primary-700 transition-colors shadow-xs ml-auto shrink-0"
+                                className="p-1 sm:p-1.5 bg-primary-50 text-primary-600 rounded-lg hover:bg-primary-100 hover:text-primary-700 transition-colors shadow-xs ml-auto shrink-0"
                                 title="Télécharger le bulletin individuel"
                               >
-                                <Download size={13} />
+                                <Download size={12} />
                               </button>
                             )}
                           </div>
                         </td>
 
                         {sortedMatieres.map((m: any) => {
-                          const hasChildren = (classeDetails?.matieres || []).some((other: any) => other.parent_id === m.matiere_id);
+                          const hasChildren = (classeDetails?.matieres || []).some((other: any) => Number(other.parent_id) === Number(m.matiere_id));
                           if (hasChildren) return null;
 
                           const getNote = (type: string) => {
@@ -7634,6 +7663,7 @@ export default function Grades({ cycle = 'all' }: GradesProps) {
                   </tbody>
                 </table>
                 </div>
+                </>
               ) : (() => {
                 // Calculate Statistics
                 const elevesStatsList = Array.isArray(classeDetails?.eleves) ? classeDetails.eleves : [];

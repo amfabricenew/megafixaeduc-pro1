@@ -217,6 +217,7 @@ export const calculateStudentGradesExact = (
         const avgMoy = validChildren.reduce((acc, c) => acc + (c.moy || 0), 0) / validChildren.length;
         return { ...sg, moy: avgMoy, moyCoef: avgMoy * sg.coef, appreciation: getAppreciation(avgMoy, gradingScale), hasChildren: true };
       }
+      return { ...sg, hasChildren: true };
     }
     return sg;
   });

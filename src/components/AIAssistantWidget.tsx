@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Sparkles, Send, X, Minimize2, RefreshCw, MessageSquare, Lightbulb, PhoneCall, Headphones, ExternalLink, ShieldCheck, GraduationCap, Building2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Bot, Sparkles, Send, X, Minimize2, RefreshCw, MessageSquare, Lightbulb, PhoneCall, Headphones, ExternalLink, ShieldCheck, GraduationCap, Building2, Mail } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -23,6 +23,7 @@ export function toggleAIAssistant() {
 
 export default function AIAssistantWidget() {
   const { user, schoolPlan, schoolPlanDetails } = useAuth();
+  const isParent = user?.role === 'parent';
   const isAiAllowed = !user || user.role === 'super_admin' || Boolean(user.is_test_account) || isFeatureAllowedByPlan(schoolPlanDetails || schoolPlan, 'ai_lab');
   const isOnline = useOnlineStatus();
   const [isOpen, setIsOpen] = useState(false);
@@ -30,11 +31,27 @@ export default function AIAssistantWidget() {
   const [showContactsModal, setShowContactsModal] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [schoolEmail, setSchoolEmail] = useState<string>(user?.school_info?.email || '');
+  const [parentChildNames, setParentChildNames] = useState<string>('');
+
+  const buildWelcomeText = (parentMode: boolean, childNames: string, email: string) => {
+    if (parentMode) {
+      const greeting = childNames
+        ? `Bonjour cher parent de **${childNames}** !`
+        : `Bonjour cher parent !`;
+      const emailHint = email
+        ? `\n\nPour contacter directement l'administration de l'école, vous pouvez écrire à **${email}**.`
+        : '';
+      return `${greeting} Je suis **MégafixaBot IA**, votre assistant dédié pour suivre la scolarité${childNames ? ` de **${childNames}**` : ''} sur **MégafixaEduc Pro**.\n\nJe peux vous aider à consulter les notes, bulletins, tableau d'honneur, paiements de scolarité et absences.${emailHint}\n\nComment puis-je vous aider aujourd'hui ?`;
+    }
+    return "Bonjour ! Je suis **MégafixaBot**, votre assistant expert officiel pour la plateforme **MégafixaEduc Pro**.\n\nJe suis à votre disposition pour vous expliquer en détail le fonctionnement du système, vous faire des propositions concrètes et vous orienter vers le bon interlocuteur (Support MEGAFIXA Tech, Direction ou Administrateur).\n\nComment puis-je vous aider aujourd'hui ?";
+  };
+
   const [messages, setMessages] = useState<Message[]>([
     {
       id: 'welcome-1',
       role: 'assistant',
-      text: "Bonjour ! Je suis **MégafixaBot**, votre assistant expert officiel pour la plateforme **MégafixaEduc Pro**.\n\nJe suis à votre disposition pour vous expliquer en détail le fonctionnement du système, vous faire des propositions concrètes et vous orienter vers le bon interlocuteur (Support MEGAFIXA Tech, Direction ou Administrateur).\n\nComment puis-je vous aider aujourd'hui ?",
+      text: buildWelcomeText(isParent, '', user?.school_info?.email || ''),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -43,6 +60,74 @@ export default function AIAssistantWidget() {
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+
+    const loadContext = async () => {
+      let resolvedEmail = (user?.school_info?.email || '').trim();
+      let resolvedChildren = '';
+
+      if (user.role === 'parent') {
+        try {
+          const res = await apiFetch('/api/parent/dashboard-data');
+          if (res.ok) {
+            const data = await res.json();
+            const childrenList = Array.isArray(data?.children) ? data.children : [];
+            const names = childrenList
+              .map((c: any) => `${c?.nom || ''} ${c?.prenom || ''}`.trim())
+              .filter(Boolean);
+            if (names.length === 1) {
+              resolvedChildren = names[0];
+            } else if (names.length > 1) {
+              resolvedChildren = `${names.slice(0, -1).join(', ')} et ${names[names.length - 1]}`;
+            }
+            if (data?.schoolInfo?.email) {
+              resolvedEmail = String(data.schoolInfo.email).trim();
+            }
+          }
+        } catch {
+          // Silently ignore if parent context cannot be loaded
+        }
+      }
+
+      if (!resolvedEmail) {
+        try {
+          const res = await apiFetch('/api/school-info');
+          if (res.ok) {
+            const info = await res.json();
+            if (info?.email) {
+              resolvedEmail = String(info.email).trim();
+            }
+          }
+        } catch {
+          // Silently ignore
+        }
+      }
+
+      if (cancelled) return;
+      if (resolvedEmail) setSchoolEmail(resolvedEmail);
+      if (resolvedChildren) setParentChildNames(resolvedChildren);
+
+      setMessages(prev => {
+        if (prev.length === 1 && prev[0].id === 'welcome-1') {
+          return [
+            {
+              ...prev[0],
+              text: buildWelcomeText(user.role === 'parent', resolvedChildren, resolvedEmail)
+            }
+          ];
+        }
+        return prev;
+      });
+    };
+
+    loadContext();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.role, user?.school_info?.email]);
 
   useEffect(() => {
     if (!isAiAllowed) {
@@ -101,12 +186,15 @@ export default function AIAssistantWidget() {
           context: {
             role: user?.role,
             name: user?.nom ? `${user.nom} ${user.prenom || ''}`.trim() : undefined,
+            studentNames: isParent && parentChildNames ? parentChildNames : undefined,
             page: window.location.pathname
           }
         })
       });
 
       const data = await res.json();
+      if (data.schoolEmail && !schoolEmail) setSchoolEmail(data.schoolEmail);
+      if (data.parentStudentLabel && !parentChildNames) setParentChildNames(data.parentStudentLabel);
       if (data.reply) {
         setMessages(prev => [
           ...prev,
@@ -126,7 +214,9 @@ export default function AIAssistantWidget() {
         {
           id: (Date.now() + 1).toString(),
           role: 'assistant',
-          text: "Désolé, une erreur s'est produite lors de la communication avec l'assistant. En cas de blocage persistant, vous pouvez contacter directement le **Support MEGAFIXA Tech** au **+229 01 61 10 79 18** ou par email à **megafixatecheduc@gmail.com**.",
+          text: isParent && schoolEmail
+            ? `Désolé, une erreur s'est produite lors de la communication avec l'assistant. Pour contacter l'administration de l'école, écrivez à **${schoolEmail}**. Pour un problème technique, contactez le **Support MEGAFIXA Tech** au **+229 01 61 10 79 18**.`
+            : "Désolé, une erreur s'est produite lors de la communication avec l'assistant. En cas de blocage persistant, vous pouvez contacter directement le **Support MEGAFIXA Tech** au **+229 01 61 10 79 18** ou par email à **megafixatecheduc@gmail.com**.",
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -140,23 +230,32 @@ export default function AIAssistantWidget() {
       {
         id: 'welcome-1',
         role: 'assistant',
-        text: "Conversation réinitialisée. Comment puis-je vous guider dans MégafixaEduc Pro ? Vous pouvez également me demander qui contacter selon votre préoccupation.",
+        text: buildWelcomeText(isParent, parentChildNames, schoolEmail),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       }
     ]);
   };
 
-  const quickQuestions = [
-    "💡 Que me proposes-tu ?",
-    "🛠️ Contacter le Support Megafixa",
-    "🎓 Joindre la Direction",
-    "💼 Joindre l'Administrateur",
-    "Calcul des moyennes & perfectionnement",
-    "Procédure de saisie rapide des notes",
-    "Paiement en ligne FedaPay & reçus QR",
-    "Emploi du temps & fusion continue",
-    "Générer cartes scolaires avec QR"
-  ];
+  const quickQuestions = isParent
+    ? [
+        "💡 Que me proposes-tu ?",
+        "📧 Email de l'administration",
+        "Consulter les bulletins & notes",
+        "Télécharger le tableau d'honneur",
+        "Paiement en ligne FedaPay & reçus",
+        "🛠️ Contacter le Support Megafixa"
+      ]
+    : [
+        "💡 Que me proposes-tu ?",
+        "🛠️ Contacter le Support Megafixa",
+        "🎓 Joindre la Direction",
+        "💼 Joindre l'Administrateur",
+        "Calcul des moyennes & perfectionnement",
+        "Procédure de saisie rapide des notes",
+        "Paiement en ligne FedaPay & reçus QR",
+        "Emploi du temps & fusion continue",
+        "Générer cartes scolaires avec QR"
+      ];
 
   const canDragDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
 
@@ -311,14 +410,25 @@ export default function AIAssistantWidget() {
                         Administration Système & Secrétariat
                       </div>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                        Pour création de compte, mot de passe perdu, affectation de classe ou rectification d'erreur sur un dossier élève.
+                        Pour création de compte, mot de passe perdu, rattachement ou rectification d'erreur sur un dossier élève.
                       </p>
+                      {schoolEmail && (
+                        <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                          <a
+                            href={`mailto:${schoolEmail}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-amber-100 dark:bg-amber-950/60 hover:bg-amber-200 text-amber-900 dark:text-amber-200 rounded-lg font-semibold break-all"
+                          >
+                            <Mail size={11} className="shrink-0" />
+                            <span>{schoolEmail}</span>
+                          </a>
+                        </div>
+                      )}
                       <button
                         onClick={() => {
                           setShowContactsModal(false);
                           handleSend("Comment contacter l'administrateur pour un mot de passe ou un compte ?");
                         }}
-                        className="mt-1 text-[11px] text-amber-600 dark:text-amber-400 font-semibold hover:underline flex items-center gap-0.5"
+                        className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400 font-semibold hover:underline flex items-center gap-0.5"
                       >
                         En savoir plus sur l'administration →
                       </button>
@@ -392,9 +502,18 @@ export default function AIAssistantWidget() {
                         })}
                       </div>
 
-                      {/* Interactive Contact Quick Buttons if Support is mentioned */}
+                      {/* Interactive Contact Quick Buttons if Support or Administration is mentioned */}
                       {m.role === 'assistant' && hasContacts && (
                         <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-700 flex flex-wrap gap-1.5">
+                          {schoolEmail && (
+                            <a
+                              href={`mailto:${schoolEmail}`}
+                              className="inline-flex items-center gap-1 text-[11px] bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 px-2.5 py-1 rounded-lg font-bold hover:bg-amber-100 transition-colors break-all"
+                            >
+                              <Mail size={11} className="shrink-0" />
+                              Email École ({schoolEmail})
+                            </a>
+                          )}
                           <a
                             href="https://wa.me/2290161107918"
                             target="_blank"

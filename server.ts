@@ -19723,19 +19723,21 @@ const requireSuperAdmin = (req: any, res: any, next: any) => {
       });
 
       const finalSubjects = subjectsGrades.map(sg => {
-        const children = subjectsGrades.filter(o => Number(o.parent_id) === sg.matiere_id);
+        const children = subjectsGrades.filter(o => Number(o.parent_id) === Number(sg.matiere_id));
         if (children.length > 0) {
           const validC = children.filter(c => c.moy !== null);
           if (validC.length > 0) {
             const avg = validC.reduce((a, c) => a + (c.moy || 0), 0) / validC.length;
             return { ...sg, moy: avg, moyCoef: avg * sg.coef, appreciation: getAppreciationServer(avg, gradingScale, appreciationRulesRaw), hasChildren: true };
           }
+          // Always mark parent subjects even when sub-subjects have no grades yet (e.g. T2/T3)
+          return { ...sg, hasChildren: true };
         }
         return sg;
       });
 
       const validLeaf = finalSubjects.filter(sg => {
-        const hasChildren = finalSubjects.some(o => Number(o.parent_id) === sg.matiere_id);
+        const hasChildren = finalSubjects.some(o => Number(o.parent_id) === Number(sg.matiere_id));
         return !hasChildren && sg.moy !== null && sg.moy !== undefined;
       });
 
@@ -32531,18 +32533,56 @@ Cette clé servira lors du premier accès de votre établissement au système po
 
       const schoolName = schoolInfoRow?.nom || 'Établissement Scolaire MégafixaEduc';
       const schoolCode = schoolInfoRow?.code_ecole || 'ECOLE';
-      const schoolPhone = schoolInfoRow?.telephone || 'Non renseigné';
-      const schoolEmail = schoolInfoRow?.email || 'Non renseigné';
+      const schoolPhoneRaw = String(schoolInfoRow?.telephone || '').trim();
+      const schoolEmailRaw = String(schoolInfoRow?.email || '').trim();
+      const schoolPhone = schoolPhoneRaw || 'Non renseigné';
+      const schoolEmail = schoolEmailRaw || 'Non renseigné';
 
       const directorName = directorInfo?.nom || schoolInfoRow?.nom_fondateur || 'La Direction / Censeur';
       const directorContact = directorInfo?.telephone || directorInfo?.email || schoolInfoRow?.contact_fondateur || schoolPhone;
       const adminName = adminInfo?.nom || 'L\'Administrateur de l\'établissement';
-      const adminContact = adminInfo?.telephone || adminInfo?.email || schoolEmail;
+      const adminPhone = String(adminInfo?.telephone || schoolPhoneRaw || '').trim();
+      const adminEmail = schoolEmailRaw || String(adminInfo?.email || '').trim();
+      const adminContact = adminEmail
+        ? (adminPhone ? `${adminEmail} / ${adminPhone}` : adminEmail)
+        : (adminPhone || 'Non renseigné');
 
-      const userRole = req.user?.role || context?.role || 'utilisateur';
+      const userRole = String(req.user?.role || context?.role || 'utilisateur').toLowerCase();
+      const isParentUser = userRole === 'parent';
       const userName = req.user?.nom || context?.name || '';
       const activeCycle = context?.cycle || 'tous';
       const currentPage = context?.page || '';
+
+      let parentStudentNames: string[] = [];
+      if (isParentUser) {
+        try {
+          const { students: linkedStudents } = resolveParentLinkedStudents(req);
+          parentStudentNames = (linkedStudents || [])
+            .map((s: any) => `${s?.nom || ''} ${s?.prenom || ''}`.trim())
+            .filter(Boolean);
+        } catch {
+          // Ignore lookup error and fall back gracefully
+        }
+        if (parentStudentNames.length === 0 && typeof context?.studentNames === 'string' && context.studentNames.trim()) {
+          parentStudentNames = [context.studentNames.trim()];
+        }
+      }
+      const parentStudentLabel = parentStudentNames.length === 0
+        ? ''
+        : parentStudentNames.length === 1
+          ? parentStudentNames[0]
+          : `${parentStudentNames.slice(0, -1).join(', ')} et ${parentStudentNames[parentStudentNames.length - 1]}`;
+      const parentGreeting = parentStudentLabel
+        ? `Bonjour cher parent de ${parentStudentLabel}`
+        : `Bonjour cher parent`;
+
+      const parentSpecificDirective = isParentUser
+        ? `\n--- DIRECTIVE SPÉCIALE ESPACE PARENT (OBLIGATOIRE) ---
+- Ton interlocuteur est un PARENT D'ÉLÈVE${parentStudentLabel ? ` de : ${parentStudentLabel}` : ''}.
+- Adresse-toi toujours chaleureusement et respectueusement au parent en commençant ta salutation par : "${parentGreeting}"${parentStudentLabel ? ` (ex: "${parentGreeting}, ...")` : ''}.
+- Adapte tes explications au point de vue d'un parent (consultation des notes/bulletins, tableau d'honneur si déverrouillé par l'administration, paiements de scolarité FedaPay, suivi des absences et contacts de l'école).
+- Lorsque tu suggères de contacter l'administration de l'école, donne IMPÉRATIVEMENT l'email officiel de l'école : **${schoolEmail}**${schoolPhoneRaw ? ` (et téléphone : ${schoolPhoneRaw})` : ''}.\n`
+        : '';
 
       if (client) {
         const systemInstruction = `Tu es MégafixaBot, l'assistant virtuel IA expert et officiel de la plateforme de gestion scolaire intégrée MégafixaEduc Pro (développée par MEGAFIXA Tech).
@@ -32552,10 +32592,11 @@ Tu disposes d'une maîtrise absolue de TOUTES les fonctionnalités, calculs, flu
 - Établissement : ${schoolName} (Code : ${schoolCode})
 - Directeur / Responsable Pédagogique : ${directorName} (Contact : ${directorContact})
 - Administrateur Système Local : ${adminName} (Contact : ${adminContact})
-- Téléphone & Email de l'école : ${schoolPhone} / ${schoolEmail}
+- Email officiel de l'école (pour joindre l'administration) : ${schoolEmail}
+- Téléphone de l'école : ${schoolPhone}
 ${buildSchoolGeminiContext(req.schoolId, req.user, req.anneeId).contextBlock}
 - Page actuelle dans l'application : ${currentPage || '/'}
-
+${parentSpecificDirective}
 RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (informations, contacts, classes, frais, matières, effectifs, communications), réponds avec les informations exactes du compte école ci-dessus. Pour les questions concernant l'application MégafixaEduc Pro (fonctionnalités, menus, bugs, abonnements, FedaPay, SMS, support), réponds uniquement à propos du logiciel MégafixaEduc Pro.
 
 --- ARCHITECTURE & CONNAISSANCE GLOBALE DU SYSTÈME MÉGAFIXAEDUC PRO ---
@@ -32640,8 +32681,8 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
         - Préoccupations : révision de note après clôture, contestation de moyenne ou rang, validation de sujets d'examen, dispense de cours, aménagement d'emploi du temps enseignant, décisions de conseil de classe ou de discipline.
         - Conseiller de contacter : ${directorName} (Direction / Censeur) au ${directorContact}.
      c) CAS ADMINISTRATEUR DE L'ÉCOLE / SECRÉTARIAT :
-        - Préoccupations : création d'un nouveau compte, mot de passe oublié, affectation de classe ou de matière, correction de coquille sur le nom ou la date de naissance d'un élève, accord d'échéancier ou remise de frais.
-        - Conseiller de contacter : ${adminName} (Administration de l'école) au ${adminContact}.`;
+        - Préoccupations : création d'un nouveau compte, mot de passe oublié, affectation de classe ou de matière, correction de coquille sur le nom ou la date de naissance d'un élève, accord d'échéancier ou remise de frais, rattachement d'un élève à un compte parent.
+        - Conseiller de contacter : ${adminName} (Administration de l'école) — Email de l'école : ${schoolEmail}${adminPhone ? ` | Téléphone : ${adminPhone}` : ''}.`;
 
         let contentsList: any[] = [];
         if (Array.isArray(history) && history.length > 0) {
@@ -32716,7 +32757,12 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
         }
 
         if (generatedReply) {
-          return res.json({ reply: generatedReply, source: "gemini" });
+          return res.json({
+            reply: generatedReply,
+            source: "gemini",
+            schoolEmail: schoolEmailRaw || null,
+            parentStudentLabel: parentStudentLabel || null
+          });
         }
       }
 
@@ -32725,30 +32771,36 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
       let fallbackReply = "";
 
       // Format contact blocks for fallback
+      const schoolAdminEmailLine = schoolEmailRaw
+        ? `Email de l'école : **${schoolEmailRaw}**`
+        : `Email de l'école : *Non renseigné*`;
       const contactSupportBlock = "\n\n📞 **Interlocuteurs recommandés :**\n" +
-        "• **Support Technique MégafixaEduc Pro (MEGAFIXA Tech)** : Pour tout bug, problème d'abonnement, passerelle FedaPay ou SMS.\n" +
-        "  - WhatsApp / Téléphone : **+229 01 61 10 79 18** / **+229 01 41 26 42 38**\n" +
-        "  - Email : **megafixatecheduc@gmail.com** (7j/7)\n" +
+        `• **Administration de l'école (${adminName})** : ${schoolAdminEmailLine}${adminPhone ? ` | Tél. : **${adminPhone}**` : ''} (Pour fiches élèves, accès compte parent, réinitialisation de mot de passe, échéanciers).\n` +
         `• **Direction de l'école (${directorName})** : ${directorContact} (Pour validation pédagogique, notes clôturées, dispenses).\n` +
-        `• **Administration de l'école (${adminName})** : ${adminContact} (Pour gestion des comptes, réinitialisation de mot de passe, fiches élèves).`;
+        "• **Support Technique MégafixaEduc Pro (MEGAFIXA Tech)** : Pour tout bug technique, passerelle FedaPay ou SMS.\n" +
+        "  - WhatsApp / Téléphone : **+229 01 61 10 79 18** / **+229 01 41 26 42 38**\n" +
+        "  - Email : **megafixatecheduc@gmail.com** (7j/7)";
 
-      if (lowerMsg.includes("support") || lowerMsg.includes("megafixa") || lowerMsg.includes("contact") || lowerMsg.includes("aide") || lowerMsg.includes("numéro") || lowerMsg.includes("telephone") || lowerMsg.includes("whatsapp")) {
-        fallbackReply = "### Contacts & Assistance MégafixaEduc Pro :\n\n" +
+      const greetingPrefix = isParentUser ? `${parentGreeting} ! ` : '';
+
+      if (lowerMsg.includes("support") || lowerMsg.includes("megafixa") || lowerMsg.includes("contact") || lowerMsg.includes("aide") || lowerMsg.includes("numéro") || lowerMsg.includes("telephone") || lowerMsg.includes("whatsapp") || lowerMsg.includes("email") || lowerMsg.includes("mail")) {
+        fallbackReply = `${greetingPrefix}### Contacts & Assistance ${schoolName} :\n\n` +
           "Pour vous orienter efficacement vers le bon interlocuteur :\n\n" +
-          "1. 🛠️ **Service Support Technique MEGAFIXA Tech (Éditeur du logiciel)** :\n" +
-          "   - **Quand les contacter** : Problèmes techniques, bugs système, assistance sur les passerelles de paiement FedaPay ou passerelle SMS, questions de licence ou abonnements, sauvegarde ou restauration critique.\n" +
-          "   - **Téléphone & WhatsApp** : +229 01 61 10 79 18 / +229 01 41 26 42 38\n" +
-          "   - **Email officiel** : megafixatecheduc@gmail.com\n" +
-          "   - **Devise** : *« La technologie et le numérique au service de l'excellence »* (Service disponible 7j/7)\n\n" +
+          `1. 💼 **Administration de l'Établissement & Secrétariat (${adminName})** :\n` +
+          `   - **Quand les contacter** : Création de compte, mot de passe oublié, rattachement ou rectification du dossier d'un élève, aménagements d'échéances de scolarité.\n` +
+          `   - **${schoolAdminEmailLine}**${adminPhone ? `\n   - **Téléphone** : ${adminPhone}` : ''}\n\n` +
           `2. 🎓 **Direction Pédagogique & Censeur (${directorName})** :\n` +
-          `   - **Quand les contacter** : Déverrouillage ou modification de notes après clôture, validation d'épreuves d'examens, autorisations d'absence pour enseignants, litiges de moyennes ou de bulletins.\n` +
+          `   - **Quand les contacter** : Déverrouillage ou modification de notes après clôture, validation d'épreuves d'examens, autorisations d'absence, litiges de moyennes ou de bulletins.\n` +
           `   - **Contact direct** : ${directorContact}\n\n` +
-          `3. 💼 **Administrateur Système de l'Établissement (${adminName})** :\n` +
-          `   - **Quand le contacter** : Création de nouveaux comptes, réinitialisation de mots de passe oubliés, affectation de cours, correction d'état civil d'élèves ou aménagements d'échéances de scolarité.\n` +
-          `   - **Contact direct** : ${adminContact}\n\n` +
+          "3. 🛠️ **Service Support Technique MEGAFIXA Tech (Éditeur du logiciel)** :\n" +
+          "   - **Quand les contacter** : Problèmes techniques, bugs système, assistance sur les passerelles de paiement FedaPay ou passerelle SMS, questions de licence ou abonnements.\n" +
+          "   - **Téléphone & WhatsApp** : +229 01 61 10 79 18 / +229 01 41 26 42 38\n" +
+          "   - **Email officiel** : megafixatecheduc@gmail.com (7j/7)\n\n" +
           "💡 **Propositions & Recommandations :**\n" +
-          "• Avez-vous une urgence technique sur une fonctionnalité précise ? Décrivez-la-moi afin que je vous guide immédiatement.\n" +
-          "• Si vous êtes enseignant avec un problème de note, vous pouvez soumettre une demande formelle dans *Demandes & Autorisations*.";
+          (isParentUser
+            ? `• Pour toute démarche concernant ${parentStudentLabel || 'votre enfant'} (note, absence, frais ou document), écrivez directement à l'administration à **${schoolEmail}**.\n`
+            : "• Avez-vous une urgence technique sur une fonctionnalité précise ? Décrivez-la-moi afin que je vous guide immédiatement.\n") +
+          "• Pour un souci d'affichage ou de paiement FedaPay, le Support MEGAFIXA Tech reste joignable 7j/7.";
 
       } else if (lowerMsg.includes("directeur") || lowerMsg.includes("censeur") || lowerMsg.includes("direction")) {
         fallbackReply = "### Direction de l'Établissement & Pédagogie :\n\n" +
@@ -32764,18 +32816,21 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
           "• Pour tout souci informatique bloquant la validation, le **Support MEGAFIXA Tech (+229 01 61 10 79 18)** reste joignable.";
 
       } else if (lowerMsg.includes("admin") || lowerMsg.includes("administrateur") || lowerMsg.includes("mot de passe") || lowerMsg.includes("compte") || lowerMsg.includes("secretaire") || lowerMsg.includes("secretariat")) {
-        fallbackReply = "### Administration de l'Établissement & Secrétariat :\n\n" +
+        fallbackReply = `${greetingPrefix}### Administration de l'Établissement & Secrétariat :\n\n` +
           `• **Responsable en charge** : **${adminName}**\n` +
-          `• **Coordonnées** : ${adminContact}\n` +
+          `• **${schoolAdminEmailLine}**\n` +
+          (adminPhone ? `• **Téléphone** : **${adminPhone}**\n` : '') +
           "• **Champs de compétence** :\n" +
           "  - Création de nouveaux comptes (enseignants, surveillants, caissiers, parents).\n" +
           "  - Réinitialisation des mots de passe oubliés et génération des identifiants.\n" +
-          "  - Affectation des classes et matières aux professeurs.\n" +
+          "  - Rattachement d'un élève à un compte parent et affectation des classes.\n" +
           "  - Rectification d'erreurs d'orthographe ou de date de naissance sur les dossiers des apprenants.\n" +
           "  - Paramétrage de l'année scolaire et des options pédagogiques.\n\n" +
           "💡 **Propositions & Recommandations :**\n" +
-          "• Pour créer un compte, l'administrateur peut aller dans **Paramètres > Utilisateurs > Ajouter un utilisateur**.\n" +
-          "• En cas de difficulté avec les accès super-administrateur, contactez le **Support MEGAFIXA Tech (+229 01 61 10 79 18)**.";
+          (isParentUser
+            ? `• Écrivez à **${schoolEmail}** en précisant le nom complet de ${parentStudentLabel || 'votre enfant'} et l'objet de votre demande.\n`
+            : "• Pour créer un compte, l'administrateur peut aller dans **Paramètres > Utilisateurs > Ajouter un utilisateur**.\n") +
+          "• En cas de difficulté technique bloquante, contactez le **Support MEGAFIXA Tech (+229 01 61 10 79 18)**.";
 
       } else if (lowerMsg.includes("bulletin") || lowerMsg.includes("releve")) {
         fallbackReply = "### Édition & Gestion des Bulletins Officiels :\n" +
@@ -32852,20 +32907,36 @@ RÈGLE DE CONTEXTE : Pour les questions concernant l'établissement scolaire (in
           contactSupportBlock;
 
       } else {
-        fallbackReply = "Bonjour ! Je suis **MégafixaBot**, votre assistant expert officiel pour la plateforme **MégafixaEduc Pro**.\n\n" +
-          "Je peux vous renseigner et vous orienter avec précision sur TOUT le fonctionnement du système :\n" +
-          "1. 📊 **Pédagogie & Notes** : Saisie rapide, calcul des moyennes, perfectionnement, bulletins et banque d'épreuves.\n" +
-          "2. 💳 **Finances & Scolarité** : Échéanciers, encaissements, reçus QR Code et paiements Mobile Money FedaPay.\n" +
-          "3. 📅 **Emplois du temps** : Planning continu 7h-19h, fusion multi-heures, salles et autorisations.\n" +
-          "4. 🪪 **Élèves & Badges** : Inscriptions Excel, dossiers scolaires et cartes QR infalsifiables.\n" +
-          "5. 📄 **Secrétariat** : Certificats de scolarité, attestations, journal d'audit et sauvegardes SQL.\n\n" +
-          "💡 **Propositions d'actions :**\n" +
-          "• Que souhaitez-vous réaliser en ce moment ? (ex: Saisir des notes, imprimer des bulletins, enregistrer un paiement ?)\n" +
-          "• Si vous avez un doute pédagogique ou technique, je peux vous fournir la marche à suivre ou vous mettre en relation avec le bon interlocuteur." +
-          contactSupportBlock;
+        fallbackReply = isParentUser
+          ? `${parentGreeting} ! Je suis **MégafixaBot IA**, votre assistant dédié pour suivre la scolarité${parentStudentLabel ? ` de **${parentStudentLabel}**` : ''} sur **MégafixaEduc Pro**.\n\n` +
+            "Je peux vous accompagner sur :\n" +
+            "1. 📊 **Notes & Bulletins** : Consultation des moyennes par trimestre, plus fortes/faibles moyennes et téléchargement des bulletins officiels.\n" +
+            "2. 🏆 **Tableau d'honneur** : Consultation et téléchargement (lorsque déverrouillé par l'administration).\n" +
+            "3. 💳 **Scolarité & Paiements** : Suivi des versements, solde restant, reçus QR Code et paiement en ligne FedaPay.\n" +
+            "4. 📅 **Assiduité & Contacts** : Suivi des absences/retards et mise en relation directe avec l'administration de l'école.\n\n" +
+            "💡 **Propositions d'actions :**\n" +
+            `• Souhaitez-vous consulter les résultats ou l'échéancier${parentStudentLabel ? ` de **${parentStudentLabel}**` : ''} ?\n` +
+            `• Pour contacter directement l'administration de l'école, utilisez l'email : **${schoolEmail}**.` +
+            contactSupportBlock
+          : "Bonjour ! Je suis **MégafixaBot**, votre assistant expert officiel pour la plateforme **MégafixaEduc Pro**.\n\n" +
+            "Je peux vous renseigner et vous orienter avec précision sur TOUT le fonctionnement du système :\n" +
+            "1. 📊 **Pédagogie & Notes** : Saisie rapide, calcul des moyennes, perfectionnement, bulletins et banque d'épreuves.\n" +
+            "2. 💳 **Finances & Scolarité** : Échéanciers, encaissements, reçus QR Code et paiements Mobile Money FedaPay.\n" +
+            "3. 📅 **Emplois du temps** : Planning continu 7h-19h, fusion multi-heures, salles et autorisations.\n" +
+            "4. 🪪 **Élèves & Badges** : Inscriptions Excel, dossiers scolaires et cartes QR infalsifiables.\n" +
+            "5. 📄 **Secrétariat** : Certificats de scolarité, attestations, journal d'audit et sauvegardes SQL.\n\n" +
+            "💡 **Propositions d'actions :**\n" +
+            "• Que souhaitez-vous réaliser en ce moment ? (ex: Saisir des notes, imprimer des bulletins, enregistrer un paiement ?)\n" +
+            "• Si vous avez un doute pédagogique ou technique, je peux vous fournir la marche à suivre ou vous mettre en relation avec le bon interlocuteur." +
+            contactSupportBlock;
       }
 
-      return res.json({ reply: fallbackReply, source: "smart_knowledge_base" });
+      return res.json({
+        reply: fallbackReply,
+        source: "smart_knowledge_base",
+        schoolEmail: schoolEmailRaw || null,
+        parentStudentLabel: parentStudentLabel || null
+      });
     } catch (err: any) {
       console.error("AI Assistant Error:", err);
       return res.status(500).json({ error: "Erreur serveur de l'assistant IA: " + err.message });

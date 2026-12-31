@@ -789,7 +789,7 @@ export default function ParentGrades() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any) => !s.hasChildren).map((sg: any) => (
+                    {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any, _idx: number, arr: any[]) => !s.hasChildren && !arr.some((o: any) => Number(o.parent_id) === Number(s.matiere_id))).map((sg: any) => (
                       <tr key={sg.matiere_id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5 font-bold text-slate-900">{sg.matiere_nom}</td>
                         <td className="px-3 py-2.5 text-center">{sg.noteObtenue !== null && sg.noteObtenue !== undefined ? formatAverage(sg.noteObtenue) : '—'}</td>
@@ -839,9 +839,18 @@ export default function ParentGrades() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any) => !s.hasChildren).map((sg: any) => (
+                    {(activeTrimesterMetrics?.subjectsGrades || []).filter((s: any, _idx: number, arr: any[]) => !s.hasChildren && !arr.some((o: any) => Number(o.parent_id) === Number(s.matiere_id))).map((sg: any, _i: number, arr: any[]) => {
+                      const parentSub = sg.parent_id
+                        ? (activeTrimesterMetrics?.subjectsGrades || []).find((p: any) => Number(p.matiere_id) === Number(sg.parent_id))
+                        : null;
+                      return (
                       <tr key={sg.matiere_id} className="hover:bg-slate-50">
-                        <td className="px-4 py-2.5 font-bold text-slate-900">{sg.matiere_nom}</td>
+                        <td className="px-4 py-2.5 font-bold text-slate-900">
+                          <div>{sg.matiere_nom}</div>
+                          {parentSub?.matiere_nom && (
+                            <div className="text-[10px] font-medium text-slate-400">{parentSub.matiere_nom}</div>
+                          )}
+                        </td>
                         <td className="px-2 py-2.5 text-center">{sg.i1 !== null && sg.i1 !== undefined ? formatAverage(sg.i1) : '—'}</td>
                         <td className="px-2 py-2.5 text-center">{sg.i2 !== null && sg.i2 !== undefined ? formatAverage(sg.i2) : '—'}</td>
                         <td className="px-2 py-2.5 text-center">{sg.i3 !== null && sg.i3 !== undefined ? formatAverage(sg.i3) : '—'}</td>
@@ -865,7 +874,8 @@ export default function ParentGrades() {
                         <td className="px-2 py-2.5 text-center font-bold">{sg.rank ? (sg.rank === 1 ? '1er' : `${sg.rank}e`) : '—'}</td>
                         <td className="px-3 py-2.5 text-center">{sg.appreciation || '—'}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                   {activeTrimesterMetrics?.hasData && (
                     <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300">
